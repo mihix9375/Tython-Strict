@@ -1,0 +1,35 @@
+# Tython Strict Language Guide
+
+Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that compiles to clean Python 3.12+ code and `.pyi` stubs.
+
+## Core Syntax & Guarantees
+
+* **Immutable / Typed Bindings (`const` / `let`)**
+  * `const MAX = 10` (cannot be reassigned; emits `Final[int]`)
+  * `let count: int = 0` (mutable within its declared type)
+* **Strict Primitive Separation & `unknown`**
+  * `bool` is NOT assignable to `int` or `float`.
+  * No implicit `Any`; unknown values must be typed as `unknown` and narrowed via `isinstance(...)` before use.
+* **Structural Interfaces & Inline Dict Shapes**
+  * `interface Named:` emits `typing.Protocol` with structural checking.
+  * `{ "id": int, "name"?: str }` emits `typing.TypedDict` (with `NotRequired[str]`) and performs excess-property checking on literals.
+* **Visibility (`private` / `public`)**
+  * Class fields/methods and top-level declarations default to `public`.
+  * `private` restricts class member access to `self.` and prevents cross-module `import` (`TY211`), omitting private items from `.pyi` stubs.
+* **Control-Flow Narrowing & Exhaustive `match` / `case`**
+  * `if x is None: return` and `if isinstance(x, T):` automatically narrow subsequent code.
+  * `match` checks all tagged-union variants, `Literal`s, `bool`, and `None`, reporting `TY210` if incomplete.
+* **Safe Indexing & Forbidden Dynamic Calls**
+  * Generic `dict[K, V]` indexing and optional `TypedDict` keys require `key in d` narrowing or `.get()`.
+  * `eval`, `exec`, `setattr`, `getattr`, `globals`, `locals`, and bare `except:` are statically rejected.
+* **Runtime Boundary Protection (`@boundary`)**
+  * `@boundary` generates standalone `_tython_check(...)` guards at function entry to validate untrusted Python callers at runtime.
+
+## CLI Usage
+
+```bash
+tython check src/
+tython build src/ -o dist/ --emit-pyi
+tython run app.typy -- arg1
+tython lsp --stdio
+```

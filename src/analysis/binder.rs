@@ -1,0 +1,136 @@
+//! Top-level declaration binder and symbol pre-registration for Tython modules.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::analysis::_decl_bind::{resolve_class, resolve_func_type, resolve_interface};
+use crate::analysis::_import_bind::bind_import_stmt;
+use crate::analysis::module_loader::{real_file_path, CheckTypyFn, ModuleLoader};
+use crate::analysis::scope::{BindResult, ScopeTable, Symbol, SymbolKind};
+use crate::analysis::type_resolve::resolve_type_node;
+use crate::diagnostics::Diagnostic;
+use crate::syntax::ast::{ModuleNode, NodeId, Stmt, StmtKind};
+use crate::types::subtyping::TypeEnv;
+use crate::types::TType;
+
+pub use crate::analysis::_decl_bind::{
+    resolve_class as bind_resolve_class,
+    resolve_func_type as bind_resolve_func_type,
+    resolve_interface as bind_resolve_interface,
+    resolve_params,
+};
+pub use crate::analysis::_import_bind::{bind_import_stmt as bind_import, resolve_module_type};
+
+/// Pre-register and resolve all top-level declarations in a `ModuleNode`.
+pub fn bind_module(
+    module: &ModuleNode,
+    filename: &str,
+    loader: &mut ModuleLoader,
+    check_dep: Option<CheckTypyFn>,
+) -> BindResult
+{
+    let self_path = real_file_path(Some(filename));
+    let mut added_loading = false;
+    if let Some(ref p) = self_path
+    {
+        if loader.loading.insert(p.clone()) { added_loading = true; }
+    }
+    let prev_check = loader.check_dep;
+    if check_dep.is_some() { loader.check_dep = check_dep; }
+
+    let res = bind_module_body(module, filename, loader);
+
+    loader.check_dep = prev_check;
+    if added_loading
+    {
+        if let Some(ref p) = self_path { loader.loading.remove(p); }
+    }
+    res
+}
+
+fn decl_name(stmt: &Stmt) -> Option<(&str, bool, bool)>
+{
+    match &stmt.kind
+    {
+        StmtKind::TypeAlias { name, is_private, .. }
+        | StmtKind::InterfaceDef { name, is_private, .. }
+        | StmtKind::ClassDef { name, is_private, .. } => Some((name.as_str(), *is_private, false)),
+        StmtKind::FuncDef { name, is_private, .. } => Some((name.as_str(), *is_private, true)),
+        _ => None,
+    }
+}
+
+fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoader) -> BindResult
+{
+    let mut scopes = ScopeTable::new();
+    let root_scope = scopes.root();
+    let mut type_env: TypeEnv = HashMap::new();
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut primary_stmts: HashSet<NodeId> = HashSet::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut private_names: BTreeSet<String> = BTreeSet::new();
+
+    for stmt in &module.body
+    {
+        if matches!(&stmt.kind, StmtKind::Import { .. } | StmtKind::ImportFrom { .. })
+        {
+            bind_import_stmt(stmt, &mut scopes, root_scope, &mut type_env, &mut diagnostics, filename, loader);
+            continue;
+        }
+        if let StmtKind::VarDecl { name, is_private: true, .. } = &stmt.kind
+        {
+            private_names.insert(name.clone());
+            continue;
+        }
+        if let Some((name, is_priv, is_func)) = decl_name(stmt)
+        {
+            if !seen_names.insert(name.to_string())
+            {
+                diagnostics.push(Diagnostic::error(
+                    filename, stmt.span.line, stmt.span.col, "TY101",
+                    format!("Duplicate top-level definition '{name}'"),
+                ));
+                continue;
+            }
+            primary_stmts.insert(stmt.id);
+            if is_priv { private_names.insert(name.to_string()); }
+            if !is_func { type_env.insert(name.to_string(), TType::TypeRef(name.to_string())); }
+        }
+    }
+
+    for stmt in &module.body
+    {
+        if !primary_stmts.contains(&stmt.id) { continue; }
+        let (line, col) = (stmt.span.line, stmt.span.col);
+        match &stmt.kind
+        {
+            StmtKind::TypeAlias { name, type_params, value, is_private } =>
+            {
+                let tp: BTreeSet<String> = type_params.iter().cloned().collect();
+                let resolved = resolve_type_node(value, &type_env, &mut diagnostics, filename, &tp, Some(name));
+                type_env.insert(name.clone(), resolved.clone());
+                scopes.define(root_scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, line, col, *is_private));
+            }
+            StmtKind::InterfaceDef { name, type_params, fields, methods, is_private } =>
+            {
+                let iface = TType::Interface(resolve_interface(name, type_params, fields, methods, &type_env, &mut diagnostics, filename));
+                type_env.insert(name.clone(), iface.clone());
+                scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private));
+            }
+            StmtKind::ClassDef { name, type_params, bases, fields, methods, is_private, .. } =>
+            {
+                let cls = TType::Class(resolve_class(name, type_params, bases, fields, methods, &type_env, &mut diagnostics, filename));
+                type_env.insert(name.clone(), cls.clone());
+                scopes.define(root_scope, Symbol::new(name, cls, SymbolKind::Class, line, col, *is_private));
+            }
+            StmtKind::FuncDef { name, type_params, params, ret, is_private, .. } =>
+            {
+                let empty_tp = BTreeSet::new();
+                let fn_t = TType::Func(resolve_func_type(name, type_params, params, ret.as_ref(), &type_env, &mut diagnostics, filename, None, &empty_tp));
+                scopes.define(root_scope, Symbol::new(name, fn_t, SymbolKind::Func, line, col, *is_private));
+            }
+            _ => {}
+        }
+    }
+
+    BindResult { scopes, root_scope, type_env, private_names, diagnostics }
+}

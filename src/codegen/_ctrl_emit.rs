@@ -1,0 +1,161 @@
+//! Control-flow and declaration statement emission helpers for Python output.
+
+use crate::codegen::_stmt_emit::{is_docstring_stmt, StmtEmitter};
+use crate::codegen::boundary::{emit_boundary_checks, strip_boundary_decorators};
+use crate::codegen::emit_common::format_func_header;
+use crate::codegen::expr_emit::{emit_expr, emit_pattern};
+use crate::syntax::ast::{Expr, MatchCase, Stmt, StmtKind, TryHandler};
+
+pub(super) fn emit_if(
+    em: &mut StmtEmitter<'_, '_>,
+    test: &Expr,
+    body: &[Stmt],
+    orelse: &[Stmt],
+    indent: &str,
+    class_tp: &[String],
+) -> Vec<String>
+{
+    let sub_indent = format!("{indent}    ");
+    let mut lines = vec![format!("{indent}if {}:", emit_expr(test))];
+    lines.extend(em.emit_block(body, &sub_indent, class_tp));
+    let mut cur = orelse;
+    while cur.len() == 1
+    {
+        if let StmtKind::If { test: st, body: sb, orelse: so } = &cur[0].kind
+        {
+            lines.push(format!("{indent}elif {}:", emit_expr(st)));
+            lines.extend(em.emit_block(sb, &sub_indent, class_tp));
+            cur = so;
+            continue;
+        }
+        break;
+    }
+    if !cur.is_empty()
+    {
+        lines.push(format!("{indent}else:"));
+        lines.extend(em.emit_block(cur, &sub_indent, class_tp));
+    }
+    lines
+}
+
+pub(super) fn emit_try(
+    em: &mut StmtEmitter<'_, '_>,
+    body: &[Stmt],
+    handlers: &[TryHandler],
+    finalbody: &[Stmt],
+    indent: &str,
+    class_tp: &[String],
+) -> Vec<String>
+{
+    let sub_indent = format!("{indent}    ");
+    let mut lines = vec![format!("{indent}try:")];
+    lines.extend(em.emit_block(body, &sub_indent, class_tp));
+    for h in handlers
+    {
+        let hdr = match (&h.exc_type, &h.name)
+        {
+            (Some(exc), Some(nm)) => format!("{indent}except {} as {nm}:", emit_expr(exc)),
+            (Some(exc), None) => format!("{indent}except {}:", emit_expr(exc)),
+            (None, _) => format!("{indent}except:"),
+        };
+        lines.push(hdr);
+        lines.extend(em.emit_block(&h.body, &sub_indent, class_tp));
+    }
+    if !finalbody.is_empty()
+    {
+        lines.push(format!("{indent}finally:"));
+        lines.extend(em.emit_block(finalbody, &sub_indent, class_tp));
+    }
+    lines
+}
+
+pub(super) fn emit_match(
+    em: &mut StmtEmitter<'_, '_>,
+    subject: &Expr,
+    cases: &[MatchCase],
+    indent: &str,
+    class_tp: &[String],
+) -> Vec<String>
+{
+    let mut lines = vec![format!("{indent}match {}:", emit_expr(subject))];
+    let (c_indent, b_indent) = (format!("{indent}    "), format!("{indent}        "));
+    for c in cases
+    {
+        let guard = c.guard.as_ref().map(|g| format!(" if {}", emit_expr(g))).unwrap_or_default();
+        lines.push(format!("{c_indent}case {}{guard}:", emit_pattern(&c.pattern)));
+        lines.extend(em.emit_block(&c.body, &b_indent, class_tp));
+    }
+    lines
+}
+
+pub(super) fn emit_func(
+    em: &mut StmtEmitter<'_, '_>,
+    stmt: &Stmt,
+    indent: &str,
+    in_class: bool,
+    class_tp: &[String],
+) -> Vec<String>
+{
+    let StmtKind::FuncDef { name, type_params, params, ret, body, decorators, is_async, .. } = &stmt.kind
+    else { return Vec::new(); };
+    let (has_boundary, kept_decs) = strip_boundary_decorators(decorators);
+    let mut lines: Vec<String> = kept_decs.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    lines.push(format_func_header(
+        name, type_params, params, ret.as_ref(), em.ctx, indent, *is_async, in_class, false,
+    ));
+    let body_indent = format!("{indent}    ");
+    let checks = if has_boundary
+    {
+        let c = emit_boundary_checks(name, type_params, params, em.ctx.type_env, &body_indent, class_tp);
+        if !c.is_empty() { em.used_runtime = true; }
+        c
+    }
+    else { Vec::new() };
+    let mut rest = body.as_slice();
+    if !checks.is_empty() && !rest.is_empty() && is_docstring_stmt(&rest[0])
+    {
+        lines.extend(em.emit_stmt(&rest[0], &body_indent, false, class_tp));
+        rest = &rest[1..];
+    }
+    lines.extend(checks.iter().cloned());
+    if !rest.is_empty() { lines.extend(em.emit_block(rest, &body_indent, class_tp)); }
+    else if checks.is_empty() { lines.push(format!("{body_indent}pass")); }
+    lines
+}
+
+pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str) -> Vec<String>
+{
+    let StmtKind::ClassDef { name, type_params, bases, fields, body, decorators, .. } = &stmt.kind
+    else { return Vec::new(); };
+    let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
+    let bs = if bases.is_empty() { String::new() }
+    else { format!("({})", bases.iter().map(emit_expr).collect::<Vec<_>>().join(", ")) };
+    lines.push(format!("{indent}class {name}{tp}{bs}:"));
+    let body_indent = format!("{indent}    ");
+    let mut emitted = Vec::new();
+    let mut rest = body.as_slice();
+    if !rest.is_empty() && is_docstring_stmt(&rest[0])
+    {
+        emitted.extend(em.emit_stmt(&rest[0], &body_indent, false, &[]));
+        rest = &rest[1..];
+    }
+    let opt_fields: Vec<_> = fields.iter().filter(|f| f.optional).collect();
+    for s in rest.iter().filter(|s| !matches!(&s.kind, StmtKind::FuncDef { .. }))
+    {
+        if !opt_fields.is_empty() && matches!(&s.kind, StmtKind::Pass) { continue; }
+        emitted.extend(em.emit_stmt(s, &body_indent, true, type_params));
+    }
+    for fld in opt_fields
+    {
+        let t_str = em.ctx.emit_type_node(&fld.type_ann);
+        emitted.push(format!("{body_indent}{}: {t_str} | None = None", fld.name));
+    }
+    for m in rest.iter().filter(|s| matches!(&s.kind, StmtKind::FuncDef { .. }))
+    {
+        if !emitted.is_empty() { emitted.push(String::new()); }
+        emitted.extend(em.emit_stmt(m, &body_indent, true, type_params));
+    }
+    if emitted.is_empty() { lines.push(format!("{body_indent}pass")); } else { lines.extend(emitted); }
+    lines
+}

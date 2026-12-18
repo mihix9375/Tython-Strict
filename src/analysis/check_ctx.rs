@@ -1,0 +1,121 @@
+//! Shared mutable checking context passed between statement and expression checkers.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::analysis::narrowing::{empty_facts, NarrowFacts};
+use crate::analysis::scope::{ScopeId, ScopeTable};
+use crate::diagnostics::Diagnostic;
+use crate::syntax::ast::{Expr, NodeId};
+use crate::syntax::token::Span;
+use crate::types::subtyping::TypeEnv;
+use crate::types::typesys::{ParamType, TType};
+
+/// Saved context state when entering a function or method body.
+pub struct FuncState
+{
+    pub scope: ScopeId,
+    pub facts: NarrowFacts,
+    pub ret_type: Option<TType>,
+    pub in_class: Option<String>,
+    pub type_env: TypeEnv,
+}
+
+/// Carries lexical scope, narrowing facts, and output tables during checking.
+pub struct CheckContext
+{
+    pub filename: String,
+    pub scopes: ScopeTable,
+    pub scope: ScopeId,
+    pub type_env: TypeEnv,
+    pub diagnostics: Vec<Diagnostic>,
+    pub expr_types: HashMap<NodeId, TType>,
+    pub var_types: HashMap<NodeId, TType>,
+    pub facts: NarrowFacts,
+    pub ret_type: Option<TType>,
+    pub in_class: Option<String>,
+    pub dataclass_params: HashMap<String, Vec<ParamType>>,
+    pub exhausted_matches: HashSet<NodeId>,
+}
+
+impl CheckContext
+{
+    /// Construct a new `CheckContext` initialized from binder outputs.
+    pub fn new(
+        filename: impl Into<String>, scopes: ScopeTable, scope: ScopeId,
+        type_env: TypeEnv, diagnostics: Vec<Diagnostic>,
+    ) -> Self
+    {
+        Self
+        {
+            filename: filename.into(), scopes, scope, type_env, diagnostics,
+            expr_types: HashMap::new(), var_types: HashMap::new(), facts: empty_facts(),
+            ret_type: None, in_class: None, dataclass_params: HashMap::new(),
+            exhausted_matches: HashSet::new(),
+        }
+    }
+
+    /// Record a diagnostic at a 1-based line and column.
+    pub fn error(&mut self, line: usize, col: usize, code: &str, message: impl Into<String>)
+    {
+        self.diagnostics.push(Diagnostic::error(&self.filename, line, col, code, message));
+    }
+
+    /// Record a diagnostic at a `Span`'s start line and column.
+    pub fn span_error(&mut self, span: Span, code: &str, message: impl Into<String>)
+    {
+        self.error(span.line, span.col, code, message);
+    }
+
+    /// Record a diagnostic at an expression AST node's source position.
+    pub fn expr_error(&mut self, expr: &Expr, code: &str, message: impl Into<String>)
+    {
+        self.span_error(expr.span, code, message);
+    }
+
+    /// Look up a variable's narrowed type or declared symbol type.
+    pub fn lookup_var(&self, name: &str) -> Option<TType>
+    {
+        if let Some(t) = self.facts.var_types.get(name) { return Some(t.clone()); }
+        self.scopes.lookup(self.scope, name).map(|sym| sym.ty.clone())
+    }
+
+    /// Allocate a new child lexical scope under the current scope.
+    pub fn child_scope(&mut self) -> ScopeId
+    {
+        self.scopes.child(self.scope)
+    }
+
+    /// Run `f` with temporary `facts` and `scope`, restoring previous state afterwards.
+    pub fn with_facts_scope<R>(&mut self, scope: ScopeId, facts: NarrowFacts, f: impl FnOnce(&mut Self) -> R) -> R
+    {
+        let prev_scope = std::mem::replace(&mut self.scope, scope);
+        let prev_facts = std::mem::replace(&mut self.facts, facts);
+        let out = f(self);
+        self.scope = prev_scope;
+        self.facts = prev_facts;
+        out
+    }
+
+    /// Enter a function or method body, returning the saved outer state.
+    pub fn enter_func(&mut self, fn_scope: ScopeId, ret_type: TType, in_class: Option<String>, local_env: TypeEnv) -> FuncState
+    {
+        FuncState
+        {
+            scope: std::mem::replace(&mut self.scope, fn_scope),
+            facts: std::mem::replace(&mut self.facts, empty_facts()),
+            ret_type: self.ret_type.replace(ret_type),
+            in_class: std::mem::replace(&mut self.in_class, in_class),
+            type_env: std::mem::replace(&mut self.type_env, local_env),
+        }
+    }
+
+    /// Restore outer state after checking a function or method body.
+    pub fn exit_func(&mut self, prev: FuncState)
+    {
+        self.scope = prev.scope;
+        self.facts = prev.facts;
+        self.ret_type = prev.ret_type;
+        self.in_class = prev.in_class;
+        self.type_env = prev.type_env;
+    }
+}

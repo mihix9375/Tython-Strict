@@ -1,0 +1,99 @@
+//! Parser for Tython `class` declarations and class bodies.
+
+use crate::diagnostics::Diagnostic;
+use crate::syntax::_decl_parser::parse_interface_field;
+use crate::syntax::_vis_decl::{parse_opt_type_params, split_header_and_suite, split_visibility};
+use crate::syntax::ast::{Expr, InterfaceField, Stmt, StmtKind};
+use crate::syntax::expr_parser::parse_expr;
+use crate::syntax::stmt_parser::Parser;
+use crate::syntax::token::{find_matching_bracket, split_top_level, Span, Token};
+
+/// Parse `class Name[T](Bases):` into a `StmtKind::ClassDef`.
+pub(super) fn parse_class_def(
+    parser: &mut Parser<'_>,
+    line_tokens: &[Token],
+    decorators: Vec<Expr>,
+    span: Span,
+) -> Result<Stmt, Vec<Diagnostic>>
+{
+    let filename = parser.filename;
+    let (header, inline) = split_header_and_suite(line_tokens, filename)?;
+    if header.len() < 2 || !header[1].is_valid_ident()
+    {
+        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected class name")]);
+    }
+    let name = header[1].lexeme.clone();
+    let (type_params, mut idx) = parse_opt_type_params(header, 2, filename)?;
+    let mut bases = Vec::new();
+    if idx < header.len() && header[idx].is_op("(")
+    {
+        let Some(close_p) = find_matching_bracket(header, idx) else
+        {
+            return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Unclosed '(' in class bases")]);
+        };
+        let mut groups = split_top_level(&header[idx + 1..close_p], ",");
+        if groups.last().is_some_and(|g| g.is_empty()) { groups.pop(); }
+        for grp in groups
+        {
+            if grp.is_empty() { return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Empty base class expression")]); }
+            bases.push(parse_expr(grp, filename, &mut parser.next_id)?);
+        }
+        idx = close_p + 1;
+    }
+    if idx != header.len()
+    {
+        let t = &header[idx];
+        return Err(vec![Diagnostic::error(filename, t.span.line, t.span.col, "TY001", "Unexpected token in class header")]);
+    }
+    let (fields, methods, body) = parse_class_body(parser, &inline.to_vec())?;
+    let id = parser.alloc();
+    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private: false } })
+}
+
+fn parse_class_body(
+    parser: &mut Parser<'_>,
+    inline: &[Token],
+) -> Result<(Vec<InterfaceField>, Vec<Stmt>, Vec<Stmt>), Vec<Diagnostic>>
+{
+    let mut fields = Vec::new();
+    let mut methods = Vec::new();
+    let mut body = Vec::new();
+    if !inline.is_empty()
+    {
+        body.extend(parser.parse_suite(inline)?);
+        for stmt in &body
+        {
+            if let StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } = &stmt.kind
+            {
+                let fid = parser.alloc();
+                fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
+            }
+        }
+        return Ok((fields, methods, body));
+    }
+    parser.expect_indent()?;
+    while !parser.consume_dedent()
+    {
+        let toks = parser.peek_line()?.to_vec();
+        let (vis, rest) = split_visibility(&toks);
+        if rest.len() >= 3 && rest[0].is_valid_ident() && rest[1].is_op("?")
+        {
+            parser.read_logical_line()?;
+            fields.push(parse_interface_field(rest, parser.filename, vis == Some("private"), &mut parser.next_id)?);
+            continue;
+        }
+        let stmt = parser.parse_stmt()?;
+        match &stmt.kind
+        {
+            StmtKind::FuncDef { .. } => methods.push(stmt.clone()),
+            StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } =>
+            {
+                let fid = parser.alloc();
+                fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
+            }
+            _ => {}
+        }
+        body.push(stmt);
+    }
+    Ok((fields, methods, body))
+}

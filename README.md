@@ -1,6 +1,6 @@
 # Tython Strict (`tython-strict`)
 
-A strict TypeScript-like typed superset transpiler, static checker, and language server for Python (`*.typy` -> `*.py` / `*.pyi`).
+A strict TypeScript-like typed superset transpiler, static checker, and language server for Python (`*.typy` -> `*.py` / `*.pyi`), powered by a pure-Rust (`std`-only) native binary.
 
 ## Installation
 
@@ -8,7 +8,7 @@ A strict TypeScript-like typed superset transpiler, static checker, and language
 pip install tython-strict
 ```
 
-Requires Python 3.12+ with zero third-party runtime dependencies.
+Target output requires Python 3.12+ with zero third-party runtime dependencies. See [`docs/guide.md`](docs/guide.md) for the language reference.
 
 ## Why Tython?
 
@@ -21,6 +21,7 @@ Requires Python 3.12+ with zero third-party runtime dependencies.
 | Module/class `private` / `public` enforcement | Enforced at check time | Naming convention only | - |
 | Exhaustive tagged-union `match` / `case` | Enforced | Partial | - |
 | `@boundary` runtime validation | Transpiled automatically | Static only | - |
+| Native Rust compiler & built-in LSP | Single zero-dep binary | Node/Python/Rust | Rust (lint only) |
 
 ## Quickstart (`app.typy`)
 
@@ -49,7 +50,7 @@ class Service:
 @boundary
 def handle_user(payload: UserShape, svc: Greeter) -> Result:
     request_count += 1
-    name = payload.get("name")
+    let name = payload.get("name")
     if name is None:
         return {"kind": "err", "msg": "missing name"}
     return {"kind": "ok", "user": {"id": payload["id"], "name": svc.greet(name)}}
@@ -64,7 +65,7 @@ def render(res: Result) -> str:
 
 ## CLI Usage
 
-Both `tython` and `tython-strict` entry points are installed:
+Both `tython` and `tython-strict` native commands are installed:
 
 ```bash
 # Type-check .typy files or directories

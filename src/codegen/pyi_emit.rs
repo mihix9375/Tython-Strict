@@ -1,0 +1,140 @@
+//! Python stub (`.pyi`) code generator for Tython.
+
+use crate::analysis::checker::CheckResult;
+use crate::codegen::_import_filter::filter_used_imports;
+use crate::codegen::boundary::strip_boundary_decorators;
+use crate::codegen::emit_common::{
+    assemble_import_header, emit_interface, emit_type_alias, format_func_header,
+    split_leading_imports,
+};
+use crate::codegen::expr_emit::emit_expr;
+use crate::codegen::type_emit::{emit_typed_dict_lines, TypeEmitContext};
+use crate::syntax::ast::{Stmt, StmtKind};
+
+/// Emit a clean PEP 484 / PEP 695 `.pyi` stub file from a `CheckResult`.
+pub fn emit_pyi(result: &CheckResult) -> String
+{
+    let mut ctx = TypeEmitContext::new(&result.var_types, &result.type_env);
+    ctx.collect_module(&result.module);
+    let (leading_imports, rest_body) = split_leading_imports(&result.module.body);
+    let mut body_sections: Vec<Vec<String>> = Vec::new();
+    for stmt in rest_body
+    {
+        let sec = emit_stub_stmt(stmt, &mut ctx, "", false);
+        if !sec.is_empty() { body_sections.push(sec); }
+    }
+    let shapes = ctx.shape_defs.clone();
+    let shape_sections: Vec<Vec<String>> = shapes
+        .iter()
+        .map(|(name, fields)| emit_typed_dict_lines(name, &[], fields, &mut ctx))
+        .collect();
+    let used_text = shape_sections
+        .iter()
+        .chain(body_sections.iter())
+        .map(|sec| sec.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let used_imports = filter_used_imports(leading_imports, &used_text);
+    let header = assemble_import_header(&ctx, &used_imports, false);
+
+    let mut parts: Vec<String> = Vec::new();
+    if !header.is_empty() { parts.push(header.join("\n")); }
+    for sec in &shape_sections { parts.push(sec.join("\n")); }
+    for sec in &body_sections { parts.push(sec.join("\n")); }
+    if parts.is_empty() { return String::new(); }
+    format!("{}\n", parts.join("\n\n"))
+}
+
+fn is_stmt_private(stmt: &Stmt) -> bool
+{
+    match &stmt.kind
+    {
+        StmtKind::TypeAlias { is_private, .. }
+        | StmtKind::InterfaceDef { is_private, .. }
+        | StmtKind::FuncDef { is_private, .. }
+        | StmtKind::ClassDef { is_private, .. }
+        | StmtKind::VarDecl { is_private, .. } => *is_private,
+        _ => false,
+    }
+}
+
+fn emit_stub_stmt(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_class: bool) -> Vec<String>
+{
+    if is_stmt_private(stmt) { return Vec::new(); }
+    match &stmt.kind
+    {
+        StmtKind::TypeAlias { name, type_params, value, .. } =>
+        {
+            emit_type_alias(name, type_params, value, ctx)
+                .into_iter().map(|ln| format!("{indent}{ln}")).collect()
+        }
+        StmtKind::InterfaceDef { name, type_params, fields, methods, .. } =>
+        {
+            emit_interface(name, type_params, fields, methods, ctx)
+                .into_iter().map(|ln| format!("{indent}{ln}")).collect()
+        }
+        StmtKind::VarDecl { kind, name, type_ann, .. } =>
+        {
+            let ann = ctx.format_var_annotation(stmt.id, *kind, type_ann.as_ref());
+            vec![format!("{indent}{name}: {ann}")]
+        }
+        StmtKind::FuncDef { .. } => emit_stub_func(stmt, ctx, indent, in_class),
+        StmtKind::ClassDef { .. } => emit_stub_class(stmt, ctx, indent),
+        _ => Vec::new(),
+    }
+}
+
+fn emit_stub_func(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_class: bool) -> Vec<String>
+{
+    let StmtKind::FuncDef { name, type_params, params, ret, decorators, is_async, .. } = &stmt.kind
+    else { return Vec::new(); };
+    let (_, kept_decs) = strip_boundary_decorators(decorators);
+    let mut lines: Vec<String> = kept_decs.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    let hdr = format_func_header(
+        name, type_params, params, ret.as_ref(), ctx, indent, *is_async, in_class, true,
+    );
+    lines.push(format!("{hdr} ..."));
+    lines
+}
+
+fn emit_stub_class(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str) -> Vec<String>
+{
+    let StmtKind::ClassDef { name, type_params, bases, fields, body, decorators, .. } = &stmt.kind
+    else { return Vec::new(); };
+    let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
+    let bs = if bases.is_empty() { String::new() }
+    else { format!("({})", bases.iter().map(emit_expr).collect::<Vec<_>>().join(", ")) };
+    lines.push(format!("{indent}class {name}{tp}{bs}:"));
+    let body_indent = format!("{indent}    ");
+    let mut inner: Vec<String> = Vec::new();
+    for s in body
+    {
+        if let StmtKind::VarDecl { kind, name: vn, type_ann, is_private: false, .. } = &s.kind
+        {
+            let ann = ctx.format_var_annotation(s.id, *kind, type_ann.as_ref());
+            inner.push(format!("{body_indent}{vn}: {ann}"));
+        }
+    }
+    for fld in fields
+    {
+        if fld.optional && !fld.is_private
+        {
+            let t_str = ctx.emit_type_node(&fld.type_ann);
+            inner.push(format!("{body_indent}{}: {t_str} | None", fld.name));
+        }
+    }
+    for s in body
+    {
+        if matches!(&s.kind, StmtKind::FuncDef { is_private: false, .. })
+        {
+            inner.extend(emit_stub_func(s, ctx, &body_indent, true));
+        }
+    }
+    if inner.is_empty()
+    {
+        if let Some(last) = lines.last_mut() { last.push_str(" ..."); }
+    }
+    else { lines.extend(inner); }
+    lines
+}

@@ -1,0 +1,118 @@
+//! Python 3.12+ expression and pattern code emission.
+
+use crate::codegen::_expr_ops::{
+    binop_prec, binop_str, cmpop_str, emit_call, emit_float, emit_gens, emit_subscript, prec,
+};
+use crate::codegen::_py_repr::{emit_fstring, py_repr_bytes, py_repr_str};
+use crate::syntax::ast::{BoolOpKind, Expr, ExprKind, UnaryOp};
+
+pub use crate::codegen::_pat_emit::emit_pattern;
+pub use crate::codegen::_py_repr::{prim_name, py_repr_literal};
+
+/// Render an `Expr` AST node into a valid Python 3.12+ expression string.
+pub fn emit_expr(expr: &Expr) -> String
+{
+    emit_prec(expr, 0)
+}
+
+pub(super) fn emit_prec(expr: &Expr, min_prec: u8) -> String
+{
+    let p = prec(expr);
+    let inner = emit_raw(expr);
+    if p < min_prec { format!("({inner})") } else { inner }
+}
+
+fn emit_raw(expr: &Expr) -> String
+{
+    match &expr.kind
+    {
+        ExprKind::Bool(b) => if *b { "True".into() } else { "False".into() },
+        ExprKind::Int(n) => n.to_string(),
+        ExprKind::Float(f) => emit_float(*f),
+        ExprKind::Str(s) => py_repr_str(s),
+        ExprKind::Bytes(b) => py_repr_bytes(b),
+        ExprKind::NoneLit => "None".into(),
+        ExprKind::Ellipsis => "...".into(),
+        ExprKind::FString { parts } => emit_fstring(parts),
+        ExprKind::Name(n) => n.clone(),
+        ExprKind::Unary { op, operand } => match op
+        {
+            UnaryOp::Not => format!("not {}", emit_prec(operand, 5)),
+            UnaryOp::Neg => format!("-{}", emit_prec(operand, 13)),
+            UnaryOp::Pos => format!("+{}", emit_prec(operand, 13)),
+            UnaryOp::BitNot => format!("~{}", emit_prec(operand, 13)),
+        },
+        ExprKind::Binary { op, left, right } =>
+        {
+            let p = binop_prec(*op);
+            let (lp, rp) = if *op == crate::syntax::ast::BinOp::Pow { (p + 1, p) } else { (p, p + 1) };
+            format!("{} {} {}", emit_prec(left, lp), binop_str(*op), emit_prec(right, rp))
+        }
+        ExprKind::BoolOp { op, values } =>
+        {
+            let p = if *op == BoolOpKind::Or { 3 } else { 4 };
+            let sep = if *op == BoolOpKind::Or { " or " } else { " and " };
+            values.iter().map(|v| emit_prec(v, p + 1)).collect::<Vec<_>>().join(sep)
+        }
+        ExprKind::Compare { left, ops, comparators } =>
+        {
+            let mut out = emit_prec(left, 7);
+            for (op, rhs) in ops.iter().zip(comparators.iter())
+            {
+                out.push_str(&format!(" {} {}", cmpop_str(*op), emit_prec(rhs, 7)));
+            }
+            out
+        }
+        ExprKind::IfExp { test, body, orelse } =>
+        {
+            format!("{} if {} else {}", emit_prec(body, 3), emit_prec(test, 3), emit_prec(orelse, 2))
+        }
+        ExprKind::Attribute { value, attr } =>
+        {
+            let recv = if matches!(value.kind, ExprKind::Int(_))
+            {
+                format!("({})", emit_raw(value))
+            }
+            else { emit_prec(value, 16) };
+            format!("{recv}.{attr}")
+        }
+        ExprKind::Subscript { value, slice } => emit_subscript(value, slice),
+        ExprKind::Call { func, args, keywords } => emit_call(func, args, keywords),
+        ExprKind::List(xs) => format!("[{}]", join_exprs(xs)),
+        ExprKind::Set(xs) => if xs.is_empty() { "set()".into() } else { format!("{{{}}}", join_exprs(xs)) },
+        ExprKind::Tuple(xs) => match xs.len()
+        {
+            0 => "()".into(),
+            1 => format!("({},)", emit_expr(&xs[0])),
+            _ => format!("({})", join_exprs(xs)),
+        },
+        ExprKind::Dict(entries) =>
+        {
+            let parts: Vec<String> = entries.iter().map(|(k, v)| match k
+            {
+                Some(key) => format!("{}: {}", emit_expr(key), emit_expr(v)),
+                None => format!("**{}", emit_prec(v, 3)),
+            }).collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        ExprKind::ListComp { elt, generators } => format!("[{} {}]", emit_expr(elt), emit_gens(generators)),
+        ExprKind::SetComp { elt, generators } => format!("{{{} {}}}", emit_expr(elt), emit_gens(generators)),
+        ExprKind::GeneratorExp { elt, generators } => format!("({} {})", emit_expr(elt), emit_gens(generators)),
+        ExprKind::DictComp { key, value, generators } =>
+        {
+            format!("{{{}: {} {}}}", emit_expr(key), emit_expr(value), emit_gens(generators))
+        }
+        ExprKind::Lambda { params, body } =>
+        {
+            if params.is_empty() { format!("lambda: {}", emit_expr(body)) }
+            else { format!("lambda {}: {}", params.join(", "), emit_expr(body)) }
+        }
+        ExprKind::Await(inner) => format!("await {}", emit_prec(inner, 15)),
+        ExprKind::Starred(inner) => format!("*{}", emit_prec(inner, 3)),
+    }
+}
+
+fn join_exprs(xs: &[Expr]) -> String
+{
+    xs.iter().map(emit_expr).collect::<Vec<_>>().join(", ")
+}

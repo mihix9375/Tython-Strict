@@ -1,0 +1,62 @@
+//! Human-readable formatting for Tython static types.
+
+use crate::types::typesys::{LiteralVal, Primitive, TType};
+
+/// Format a `TType` into a concise human-readable diagnostic string.
+pub fn format_type(ty: &TType) -> String
+{
+    match ty
+    {
+        TType::Primitive(p) => match p
+        {
+            Primitive::Int => "int".to_string(),
+            Primitive::Float => "float".to_string(),
+            Primitive::Str => "str".to_string(),
+            Primitive::Bool => "bool".to_string(),
+            Primitive::Bytes => "bytes".to_string(),
+            Primitive::None => "None".to_string(),
+        },
+        TType::Unknown => "unknown".to_string(),
+        TType::Never => "never".to_string(),
+        TType::Literal(v) => match v
+        {
+            LiteralVal::Bool(true) => "Literal[True]".to_string(),
+            LiteralVal::Bool(false) => "Literal[False]".to_string(),
+            LiteralVal::Int(n) => format!("Literal[{n}]"),
+            LiteralVal::Str(s) => format!("Literal[{s:?}]"),
+        },
+        TType::TypeVar { name, .. } | TType::TypeRef(name) => name.clone(),
+        TType::List(e) => format!("list[{}]", format_type(e)),
+        TType::Set(e) => format!("set[{}]", format_type(e)),
+        TType::Dict(k, v) => format!("dict[{}, {}]", format_type(k), format_type(v)),
+        TType::Tuple { elems, variadic } =>
+        {
+            let inner: Vec<String> = elems.iter().map(format_type).collect();
+            if *variadic { format!("tuple[{}, ...]", inner.join(", ")) }
+            else { format!("tuple[{}]", inner.join(", ")) }
+        }
+        TType::Union(members) =>
+        {
+            let parts: Vec<String> = members.iter().map(format_type).collect();
+            parts.join(" | ")
+        }
+        TType::TypedDict(shape) =>
+        {
+            if let Some(name) = &shape.name { return name.clone(); }
+            let parts: Vec<String> = shape.fields.iter().map(|f|
+            {
+                let opt = if f.required { "" } else { "?" };
+                format!("{:?}{}: {}", f.name, opt, format_type(&f.ty))
+            }).collect();
+            format!("{{ {} }}", parts.join(", "))
+        }
+        TType::Func(fn_t) =>
+        {
+            let args: Vec<String> = fn_t.params.iter().map(|p| format_type(&p.ty)).collect();
+            format!("Callable[[{}], {}]", args.join(", "), format_type(&fn_t.ret))
+        }
+        TType::Interface(i) => i.name.clone(),
+        TType::Class(c) => c.name.clone(),
+        TType::Module(m) => format!("module {:?}", m.name),
+    }
+}

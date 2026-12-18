@@ -1,0 +1,40 @@
+//! Semantic analysis (binder, module loader, narrowing, type checker).
+
+mod _assign_check;
+mod _assign_sub;
+mod _attr_resolve;
+mod _builtin_calls;
+mod _comp_check;
+mod _container_methods;
+mod _ctrl_check;
+mod _decl_bind;
+mod _decl_check;
+mod _dict_get;
+mod _import_bind;
+mod _match_class;
+mod _match_map;
+mod _match_patterns;
+mod _match_seq;
+mod _module_fs;
+mod _narrow_rules;
+mod _ops_check;
+mod _pyi_class;
+mod _pyi_types;
+mod _union_lit;
+
+pub mod binder;
+pub mod builtins;
+pub mod call_check;
+pub mod check_ctx;
+pub mod checker;
+pub mod expr_check;
+pub mod lit_check;
+pub mod match_check;
+pub mod module_loader;
+pub mod narrowing;
+pub mod pyi_loader;
+pub mod scope;
+pub mod stmt_check;
+pub mod subscript_check;
+pub mod type_resolve;
+pub mod type_subst;

@@ -1,0 +1,191 @@
+//! Type expression resolution helpers for `.pyi` stub files.
+
+use std::collections::{BTreeSet, HashMap};
+
+use crate::analysis::type_subst::substitute_type_vars;
+use crate::syntax::ast::{BinOp, Expr, ExprKind, SubscriptSlice, TypeNode};
+use crate::syntax::parse_type_str;
+use crate::types::subtyping::TypeEnv;
+use crate::types::typesys::{make_union, FieldSpec, FuncType, LiteralVal, ParamType, TType, TypedDictShape};
+
+const WRAPPER_BASES: &[&str] = &["Annotated", "Final", "ClassVar", "Required", "NotRequired"];
+
+/// Strip `typing.`, `collections.abc.`, or `typing_extensions.` prefixes from a name.
+pub(super) fn strip_typing_prefix(name: &str) -> &str
+{
+    for prefix in ["typing.", "collections.abc.", "typing_extensions."]
+    {
+        if let Some(rest) = name.strip_prefix(prefix) { return rest; }
+    }
+    name
+}
+
+/// Flatten a `Name` or `Attribute` expression into a dotted string.
+pub(super) fn expr_chain(expr: &Expr) -> Option<String>
+{
+    match &expr.kind
+    {
+        ExprKind::Name(id) => Some(id.clone()),
+        ExprKind::Attribute { value, attr } => expr_chain(value).map(|h| format!("{h}.{attr}")),
+        _ => None,
+    }
+}
+
+/// Return the stripped top-level name of a `TypeNode`.
+pub(super) fn type_node_base_name(node: &TypeNode) -> String
+{
+    match node
+    {
+        TypeNode::Named { name, .. } => strip_typing_prefix(name).to_string(),
+        _ => String::new(),
+    }
+}
+
+fn pyi_primitive(name: &str) -> Option<TType>
+{
+    match name
+    {
+        "int" => Some(TType::int()), "float" => Some(TType::float()),
+        "str" => Some(TType::str()), "bool" => Some(TType::bool()),
+        "bytes" => Some(TType::bytes()), "None" => Some(TType::none()),
+        "Any" | "object" => Some(TType::Unknown), "Never" | "NoReturn" => Some(TType::Never),
+        _ => None,
+    }
+}
+
+fn resolve_pyi_list(nodes: &[TypeNode], env: &TypeEnv, tp: &BTreeSet<String>, st: Option<&TType>) -> Vec<TType>
+{
+    nodes.iter().map(|n| resolve_pyi_type_node(n, env, tp, st)).collect()
+}
+
+/// Resolve a parsed `TypeNode` from a `.pyi` stub into a `TType`.
+pub(super) fn resolve_pyi_type_node(
+    node: &TypeNode, type_env: &TypeEnv, type_params: &BTreeSet<String>, self_type: Option<&TType>,
+) -> TType
+{
+    match node
+    {
+        TypeNode::Literal { value, .. } => TType::Literal(value.clone()),
+        TypeNode::Union { members, .. } => make_union(resolve_pyi_list(members, type_env, type_params, self_type)),
+        TypeNode::DictShape { fields, .. } =>
+        {
+            let fs = fields.iter().map(|f| FieldSpec::new(
+                f.key.clone(), resolve_pyi_type_node(&f.type_node, type_env, type_params, self_type), f.required, false,
+            )).collect();
+            TType::TypedDict(TypedDictShape { name: None, fields: fs })
+        }
+        TypeNode::Callable { params, ret, .. } =>
+        {
+            let ps = if params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. })
+            {
+                vec![ParamType { name: "*args".into(), ty: TType::Unknown, has_default: true }]
+            }
+            else
+            {
+                resolve_pyi_list(params, type_env, type_params, self_type).into_iter().enumerate()
+                    .map(|(i, ty)| ParamType { name: format!("p{i}"), ty, has_default: false }).collect()
+            };
+            let rt = resolve_pyi_type_node(ret, type_env, type_params, self_type);
+            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new() })
+        }
+        TypeNode::Ellipsis { .. } => TType::Unknown,
+        TypeNode::Named { name, args, .. } => resolve_pyi_named(name, args, type_env, type_params, self_type),
+    }
+}
+
+fn resolve_pyi_named(
+    raw_name: &str, args: &[TypeNode], type_env: &TypeEnv, type_params: &BTreeSet<String>, self_type: Option<&TType>,
+) -> TType
+{
+    let name = strip_typing_prefix(raw_name);
+    if args.is_empty()
+    {
+        if name == "Self" { return self_type.cloned().unwrap_or(TType::Unknown); }
+        if type_params.contains(name) { return TType::TypeVar { name: name.to_string(), bound: None }; }
+        return pyi_primitive(name).or_else(|| type_env.get(name).cloned()).unwrap_or(TType::Unknown);
+    }
+    if WRAPPER_BASES.contains(&name) { return resolve_pyi_type_node(&args[0], type_env, type_params, self_type); }
+    if matches!(name, "list" | "List" | "set" | "Set") && args.len() == 1
+    {
+        let e = resolve_pyi_type_node(&args[0], type_env, type_params, self_type);
+        return if matches!(name, "list" | "List") { TType::List(Box::new(e)) } else { TType::Set(Box::new(e)) };
+    }
+    if matches!(name, "dict" | "Dict") && args.len() == 2
+    {
+        let k = resolve_pyi_type_node(&args[0], type_env, type_params, self_type);
+        let v = resolve_pyi_type_node(&args[1], type_env, type_params, self_type);
+        return TType::Dict(Box::new(k), Box::new(v));
+    }
+    if matches!(name, "tuple" | "Tuple")
+    {
+        if args.len() == 2 && matches!(args[1], TypeNode::Ellipsis { .. })
+        {
+            let e = resolve_pyi_type_node(&args[0], type_env, type_params, self_type);
+            return TType::Tuple { elems: vec![e], variadic: true };
+        }
+        return TType::Tuple { elems: resolve_pyi_list(args, type_env, type_params, self_type), variadic: false };
+    }
+    if name == "Union" { return make_union(resolve_pyi_list(args, type_env, type_params, self_type)); }
+    if name == "Optional" && args.len() == 1
+    {
+        return make_union(vec![resolve_pyi_type_node(&args[0], type_env, type_params, self_type), TType::none()]);
+    }
+    if let Some(target) = type_env.get(name)
+    {
+        let tp = match target
+        {
+            TType::Class(c) => &c.type_params, TType::Interface(i) => &i.type_params, _ => return target.clone(),
+        };
+        if tp.len() == args.len()
+        {
+            let map: HashMap<String, TType> = tp.iter().cloned().zip(resolve_pyi_list(args, type_env, type_params, self_type)).collect();
+            return substitute_type_vars(target, &map);
+        }
+        return target.clone();
+    }
+    TType::Unknown
+}
+
+/// Resolve an expression RHS of a `TypeAlias` annotation (`X: TypeAlias = ...`) in `.pyi`.
+pub(super) fn resolve_pyi_expr(
+    expr: &Expr, type_env: &TypeEnv, type_params: &BTreeSet<String>, self_type: Option<&TType>,
+) -> TType
+{
+    match &expr.kind
+    {
+        ExprKind::NoneLit => TType::none(),
+        ExprKind::Str(s) => parse_type_str(s, "<pyi>").map_or(TType::Unknown, |tn| resolve_pyi_type_node(&tn, type_env, type_params, self_type)),
+        ExprKind::Binary { op: BinOp::BitOr, left, right } => make_union(vec![
+            resolve_pyi_expr(left, type_env, type_params, self_type),
+            resolve_pyi_expr(right, type_env, type_params, self_type),
+        ]),
+        ExprKind::Name(_) | ExprKind::Attribute { .. } =>
+        {
+            resolve_pyi_named(&expr_chain(expr).unwrap_or_default(), &[], type_env, type_params, self_type)
+        }
+        ExprKind::Subscript { value, slice } =>
+        {
+            let raw = expr_chain(value).unwrap_or_default();
+            if strip_typing_prefix(&raw) == "Literal" { resolve_pyi_literal_slice(slice) } else { TType::Unknown }
+        }
+        _ => TType::Unknown,
+    }
+}
+
+fn resolve_pyi_literal_slice(slice: &SubscriptSlice) -> TType
+{
+    let SubscriptSlice::Index(idx_expr) = slice else { return TType::Unknown; };
+    let items = match &idx_expr.kind { ExprKind::Tuple(v) => v.as_slice(), _ => std::slice::from_ref(idx_expr.as_ref()) };
+    let mut lits = Vec::new();
+    for item in items
+    {
+        match &item.kind
+        {
+            ExprKind::Bool(b) => lits.push(TType::Literal(LiteralVal::Bool(*b))),
+            ExprKind::Int(n) => lits.push(TType::Literal(LiteralVal::Int(*n))),
+            ExprKind::Str(s) => lits.push(TType::Literal(LiteralVal::Str(s.clone()))),
+            _ => {}
+        }
+    }
+    if lits.is_empty() { TType::Unknown } else { make_union(lits) }
+}

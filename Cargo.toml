@@ -1,0 +1,22 @@
+[package]
+name = "tython-strict"
+version = "0.2.0"
+edition = "2021"
+description = "Strict TypeScript-like typed superset transpiler and checker for Python"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/mihix9375/Tython-Strict"
+
+[lib]
+name = "tython"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tython"
+path = "src/bin/tython.rs"
+
+[[bin]]
+name = "tython-strict"
+path = "src/bin/tython_strict.rs"
+
+[dependencies]
