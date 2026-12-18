@@ -1,6 +1,9 @@
 //! Core static type algebraic data types for Tython.
 
-use std::collections::BTreeSet;
+pub use crate::types::_members::{
+    ClassType, FieldSpec, FuncType, InterfaceType, ModuleType, ParamKind, ParamType, PropertySpec,
+    TypedDictShape,
+};
 
 /// Built-in primitive types with strict bool/int separation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,85 +22,8 @@ pub enum Primitive
 pub enum LiteralVal
 {
     Bool(bool),
-    Int(i64),
+    Int(i128),
     Str(String),
-}
-
-/// Field or attribute descriptor on shapes, interfaces, and classes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldSpec
-{
-    pub name: String,
-    pub ty: TType,
-    pub required: bool,
-    pub is_private: bool,
-}
-
-impl FieldSpec
-{
-    /// Construct a public field spec.
-    pub fn new(name: impl Into<String>, ty: TType, required: bool, is_private: bool) -> Self
-    {
-        Self { name: name.into(), ty, required, is_private }
-    }
-}
-
-/// Structural dictionary shape corresponding to `typing.TypedDict`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypedDictShape
-{
-    pub name: Option<String>,
-    pub fields: Vec<FieldSpec>,
-}
-
-/// Function parameter type element.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParamType
-{
-    pub name: String,
-    pub ty: TType,
-    pub has_default: bool,
-}
-
-/// Callable signature with optional generic type parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FuncType
-{
-    pub params: Vec<ParamType>,
-    pub ret: Box<TType>,
-    pub type_params: Vec<String>,
-}
-
-/// Structural object interface corresponding to `typing.Protocol`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceType
-{
-    pub name: String,
-    pub attrs: Vec<FieldSpec>,
-    pub methods: Vec<(String, FuncType)>,
-    pub type_params: Vec<String>,
-}
-
-/// Nominal class type with attributes, methods, base names, and private method set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClassType
-{
-    pub name: String,
-    pub attrs: Vec<FieldSpec>,
-    pub methods: Vec<(String, FuncType)>,
-    pub bases: Vec<String>,
-    pub type_params: Vec<String>,
-    pub private_methods: BTreeSet<String>,
-}
-
-/// Imported module namespace exposing public symbols and types.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModuleType
-{
-    pub name: String,
-    pub members: Vec<(String, TType)>,
-    pub types: Vec<(String, TType)>,
-    pub private_names: BTreeSet<String>,
 }
 
 /// Algebraic static type representation for Tython.
@@ -117,6 +43,12 @@ pub enum TType
     List(Box<TType>),
     Set(Box<TType>),
     Dict(Box<TType>, Box<TType>),
+    Range,
+    Iterable(Box<TType>),
+    Iterator(Box<TType>),
+    DictView(Box<TType>),
+    Awaitable(Box<TType>),
+    Type(Box<TType>),
     Tuple
     {
         elems: Vec<TType>,
@@ -128,6 +60,7 @@ pub enum TType
     Interface(InterfaceType),
     Class(ClassType),
     Module(ModuleType),
+    Super(String),
 }
 
 impl TType

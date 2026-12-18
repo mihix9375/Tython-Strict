@@ -51,14 +51,16 @@ pub fn diagnostic_to_lsp(diag: &Diagnostic) -> JsonValue
 /// Type-check document `text` for `uri` and return `(CheckResult, LSP diagnostics)`.
 pub fn analyze_document(uri: &str, text: &str) -> (CheckResult, Vec<JsonValue>)
 {
-    let result = check_source(text, &uri_to_path(uri));
+    let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let result = check_source(clean, &uri_to_path(uri));
     let lsp_diags = result.diagnostics.iter().map(diagnostic_to_lsp).collect();
     (result, lsp_diags)
 }
 
 fn word_at(text: &str, line: usize, character: usize) -> String
 {
-    let Some(src) = text.split('\n').nth(line) else { return String::new(); };
+    let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let Some(src) = clean.split('\n').nth(line) else { return String::new(); };
     let chars: Vec<char> = src.strip_suffix('\r').unwrap_or(src).chars().collect();
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     if character >= chars.len() || !is_ident(chars[character]) { return String::new(); }

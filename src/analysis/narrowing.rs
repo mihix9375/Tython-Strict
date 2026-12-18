@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::analysis::_narrow_rules::{narrow_compare_parts, narrow_isinstance};
 use crate::syntax::ast::{BoolOpKind, Expr, ExprKind, NodeId, PatternKind, Stmt, StmtKind, UnaryOp};
 use crate::types::subtyping::{narrow_none, resolve_type, TypeEnv};
-use crate::types::TType;
+use crate::types::typesys::{make_union, TType};
 
 pub use crate::analysis::_narrow_rules::{canonical_key, filter_type};
 
@@ -18,10 +18,7 @@ pub struct NarrowFacts
 }
 
 /// Return an empty `NarrowFacts` instance.
-pub fn empty_facts() -> NarrowFacts
-{
-    NarrowFacts::default()
-}
+pub fn empty_facts() -> NarrowFacts { NarrowFacts::default() }
 
 /// Merge `extra` narrowing facts on top of `base` facts.
 pub fn combine_facts(base: &NarrowFacts, extra: &NarrowFacts) -> NarrowFacts
@@ -30,18 +27,14 @@ pub fn combine_facts(base: &NarrowFacts, extra: &NarrowFacts) -> NarrowFacts
     let mut vt = base.var_types.clone();
     for (k, v) in &extra.var_types { vt.insert(k.clone(), v.clone()); }
     let mut dk = base.dict_keys.clone();
-    for (k, keys) in &extra.dict_keys
-    {
-        dk.entry(k.clone()).or_default().extend(keys.iter().cloned());
-    }
+    for (k, keys) in &extra.dict_keys { dk.entry(k.clone()).or_default().extend(keys.iter().cloned()); }
     NarrowFacts { var_types: vt, dict_keys: dk }
 }
 
 /// Invalidate narrowed type and key facts mentioning variable `name`.
 pub fn drop_var_facts(facts: &NarrowFacts, name: &str) -> NarrowFacts
 {
-    let vt = facts.var_types.iter().filter(|(k, _)| k.as_str() != name)
-        .map(|(k, v)| (k.clone(), v.clone())).collect();
+    let vt = facts.var_types.iter().filter(|(k, _)| k.as_str() != name).map(|(k, v)| (k.clone(), v.clone())).collect();
     let key_token = format!("name:{name}");
     let mut dk = HashMap::new();
     for (d_name, keys) in &facts.dict_keys
@@ -61,46 +54,35 @@ pub fn extract_narrowing(
     type_env: &TypeEnv,
 ) -> (NarrowFacts, NarrowFacts)
 {
-    match &test.kind
+    let mut invert = false;
+    let mut cur = test;
+    while let ExprKind::Unary { op: UnaryOp::Not, operand } = &cur.kind { invert = !invert; cur = operand; }
+    let (t_f, e_f) = match &cur.kind
     {
-        ExprKind::Unary { op: UnaryOp::Not, operand } =>
-        {
-            let (t_f, e_f) = extract_narrowing(operand, lookup_var, resolve_cls, type_env);
-            (e_f, t_f)
-        }
         ExprKind::BoolOp { op, values } => narrow_boolop(*op, values, lookup_var, resolve_cls, type_env),
-        ExprKind::Name(id) =>
+        ExprKind::Name(id) | ExprKind::NamedExpr { target: id, .. } =>
         {
-            if let Some(cur) = lookup_var(id)
+            let mut tf = empty_facts();
+            if let Some(c) = lookup_var(id)
             {
-                let narrowed = narrow_none(&resolve_type(&cur, type_env), false);
-                if narrowed != cur
-                {
-                    let mut vt = HashMap::new();
-                    vt.insert(id.clone(), narrowed);
-                    return (NarrowFacts { var_types: vt, dict_keys: HashMap::new() }, empty_facts());
-                }
+                let n = narrow_none(&resolve_type(&c, type_env), false);
+                if n != c { tf.var_types.insert(id.clone(), n); }
             }
-            (empty_facts(), empty_facts())
+            (tf, empty_facts())
         }
         ExprKind::Call { .. } =>
         {
-            let (pos, neg) = narrow_isinstance(test, lookup_var, resolve_cls, type_env);
-            (
-                NarrowFacts { var_types: pos, dict_keys: HashMap::new() },
-                NarrowFacts { var_types: neg, dict_keys: HashMap::new() },
-            )
+            let (pos, neg) = narrow_isinstance(cur, lookup_var, resolve_cls, type_env);
+            (NarrowFacts { var_types: pos, dict_keys: HashMap::new() }, NarrowFacts { var_types: neg, dict_keys: HashMap::new() })
         }
         ExprKind::Compare { .. } =>
         {
-            let (t_vt, e_vt, t_dk, e_dk) = narrow_compare_parts(test, lookup_var, type_env);
-            (
-                NarrowFacts { var_types: t_vt, dict_keys: t_dk },
-                NarrowFacts { var_types: e_vt, dict_keys: e_dk },
-            )
+            let (tv, ev, td, ed) = narrow_compare_parts(cur, lookup_var, type_env);
+            (NarrowFacts { var_types: tv, dict_keys: td }, NarrowFacts { var_types: ev, dict_keys: ed })
         }
         _ => (empty_facts(), empty_facts()),
-    }
+    };
+    if invert { (e_f, t_f) } else { (t_f, e_f) }
 }
 
 fn narrow_boolop(
@@ -113,65 +95,93 @@ fn narrow_boolop(
 {
     let mut acc = empty_facts();
     let is_and = op == BoolOpKind::And;
+    let mut or_thens: Vec<NarrowFacts> = Vec::new();
     for val in values
     {
-        let (t_f, e_f) = {
-            let cur_lookup = |name: &str| -> Option<TType>
-            {
-                acc.var_types.get(name).cloned().or_else(|| lookup_var(name))
-            };
+        let (t_f, e_f) =
+        {
+            let cur_lookup = |name: &str| acc.var_types.get(name).cloned().or_else(|| lookup_var(name));
             extract_narrowing(val, &cur_lookup, resolve_cls, type_env)
         };
+        if !is_and { or_thens.push(t_f.clone()); }
         acc = combine_facts(&acc, if is_and { &t_f } else { &e_f });
     }
-    if is_and { (acc, empty_facts()) } else { (empty_facts(), acc) }
+    if is_and { return (acc, empty_facts()); }
+    (join_or_then(&or_thens), acc)
+}
+
+fn join_or_then(branches: &[NarrowFacts]) -> NarrowFacts
+{
+    let Some(first) = branches.first() else { return empty_facts(); };
+    let vt = first.var_types.keys().filter(|k| branches.iter().all(|b| b.var_types.contains_key(*k)))
+        .map(|k| (k.clone(), make_union(branches.iter().filter_map(|b| b.var_types.get(k).cloned()).collect()))).collect();
+    let dk = first.dict_keys.iter().filter_map(|(d, fk)|
+    {
+        let c: BTreeSet<String> = fk.iter().filter(|k| branches.iter().all(|b| b.dict_keys.get(d).is_some_and(|ks| ks.contains(*k)))).cloned().collect();
+        if c.is_empty() { None } else { Some((d.clone(), c)) }
+    }).collect();
+    NarrowFacts { var_types: vt, dict_keys: dk }
+}
+
+pub(crate) fn contains_break(stmts: &[Stmt]) -> bool
+{
+    let mut stack: Vec<&Stmt> = stmts.iter().collect();
+    while let Some(s) = stack.pop()
+    {
+        match &s.kind
+        {
+            StmtKind::Break => return true,
+            StmtKind::If { body, orelse, .. } => { stack.extend(body.iter()); stack.extend(orelse.iter()); }
+            StmtKind::With { body, .. } => stack.extend(body.iter()),
+            StmtKind::Match { cases, .. } => for c in cases { stack.extend(c.body.iter()); },
+            StmtKind::Try { body, handlers, orelse, finalbody } =>
+            {
+                stack.extend(body.iter()); stack.extend(orelse.iter()); stack.extend(finalbody.iter());
+                for h in handlers { stack.extend(h.body.iter()); }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Return `true` if control flow cannot fall off the end of `stmts`.
 pub fn block_terminates(stmts: &[Stmt], exhausted_matches: &HashSet<NodeId>) -> bool
 {
+    block_terminates_inner(stmts, exhausted_matches, None)
+}
+
+/// Return `true` if control flow terminates via returns, raises, `Never` calls, or infinite loops.
+pub(crate) fn block_terminates_with_never(
+    stmts: &[Stmt],
+    exhausted_matches: &HashSet<NodeId>,
+    expr_types: &HashMap<NodeId, TType>,
+) -> bool
+{
+    block_terminates_inner(stmts, exhausted_matches, Some(expr_types))
+}
+
+fn block_terminates_inner(stmts: &[Stmt], ex: &HashSet<NodeId>, et: Option<&HashMap<NodeId, TType>>) -> bool
+{
     for stmt in stmts
     {
         match &stmt.kind
         {
-            StmtKind::Return { .. } | StmtKind::Raise { .. } | StmtKind::Break | StmtKind::Continue =>
+            StmtKind::Return { .. } | StmtKind::Raise { .. } | StmtKind::Break | StmtKind::Continue => return true,
+            StmtKind::ExprStmt(e) if et.and_then(|m| m.get(&e.id)).is_some_and(|t| matches!(t, TType::Never)) => return true,
+            StmtKind::While { test, body } if et.is_some() && matches!(test.kind, ExprKind::Bool(true)) && !contains_break(body) => return true,
+            StmtKind::With { body, .. } if block_terminates_inner(body, ex, et) => return true,
+            StmtKind::If { body, orelse, .. } if !orelse.is_empty() && block_terminates_inner(body, ex, et) && block_terminates_inner(orelse, ex, et) => return true,
+            StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
-                return true;
-            }
-            StmtKind::If { body, orelse, .. } =>
-            {
-                if !orelse.is_empty()
-                    && block_terminates(body, exhausted_matches)
-                    && block_terminates(orelse, exhausted_matches)
-                {
-                    return true;
-                }
-            }
-            StmtKind::Try { body, handlers, finalbody } =>
-            {
-                if !finalbody.is_empty() && block_terminates(finalbody, exhausted_matches)
-                {
-                    return true;
-                }
-                if block_terminates(body, exhausted_matches)
-                    && !handlers.is_empty()
-                    && handlers.iter().all(|h| block_terminates(&h.body, exhausted_matches))
-                {
-                    return true;
-                }
+                if !finalbody.is_empty() && block_terminates_inner(finalbody, ex, et) { return true; }
+                let norm = block_terminates_inner(body, ex, et) || (!orelse.is_empty() && block_terminates_inner(orelse, ex, et));
+                if norm && handlers.iter().all(|h| block_terminates_inner(&h.body, ex, et)) { return true; }
             }
             StmtKind::Match { cases, .. } =>
             {
-                let has_catchall = cases.iter().any(|c|
-                {
-                    c.guard.is_none() && matches!(&c.pattern.kind, PatternKind::MatchAs { pattern: None, .. })
-                });
-                if !cases.is_empty()
-                    && (exhausted_matches.contains(&stmt.id) || has_catchall)
-                    && cases.iter().all(|c| block_terminates(&c.body, exhausted_matches))
-                {
-                    return true;
-                }
+                let catchall = cases.iter().any(|c| c.guard.is_none() && matches!(&c.pattern.kind, PatternKind::MatchAs { pattern: None, .. }));
+                if !cases.is_empty() && (ex.contains(&stmt.id) || catchall) && cases.iter().all(|c| block_terminates_inner(&c.body, ex, et)) { return true; }
             }
             _ => {}
         }

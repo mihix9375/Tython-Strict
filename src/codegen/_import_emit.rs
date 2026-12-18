@@ -1,7 +1,8 @@
-//! Import statement formatting, ruff-compliant sorting, and `.pyi` unused-import filtering.
+//! Import statement formatting, ruff-compliant sorting, and `__future__` header emission.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::codegen::_import_filter::{format_from_line, join_import_groups, merge_import_group};
 use crate::codegen::_stdlib::is_stdlib_module;
 use crate::codegen::type_emit::TypeEmitContext;
 use crate::syntax::ast::{Stmt, StmtKind};
@@ -39,43 +40,23 @@ pub fn split_leading_imports(body: &[Stmt]) -> (&[Stmt], &[Stmt])
     (&body[..idx], &body[idx..])
 }
 
-fn format_from_line(mod_name: &str, names: &[String]) -> Vec<String>
-{
-    let line = format!("from {mod_name} import {}", names.join(", "));
-    if line.len() <= 100 { return vec![line]; }
-    let mut out = vec![format!("from {mod_name} import (")];
-    for n in names { out.push(format!("    {n},")); }
-    out.push(")".into());
-    out
-}
-
-/// Assemble sorted, ruff-compliant stdlib, third-party, and local import groups.
+/// Assemble sorted, ruff-compliant future, stdlib, third-party, and local import groups.
 pub fn assemble_import_header(
     ctx: &TypeEmitContext<'_>,
     user_imports: &[Stmt],
     include_runtime_import: bool,
+    emit_future: bool,
 ) -> Vec<String>
 {
-    let mut std_plain: BTreeSet<String> = BTreeSet::new();
+    let mut future_names: BTreeSet<String> = BTreeSet::new();
+    if emit_future { future_names.insert("annotations".into()); }
+    let (mut std_plain, mut other_plain) = (BTreeSet::new(), BTreeSet::new());
     let mut std_from: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut std_from_raw: Vec<(String, String)> = Vec::new();
-    let mut other_plain: BTreeSet<String> = BTreeSet::new();
     let mut other_from: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut other_from_raw: Vec<(String, String)> = Vec::new();
+    let (mut std_raw, mut other_raw) = (Vec::new(), Vec::new());
     let mut local_from: Vec<(usize, String, String)> = Vec::new();
+    let mut user_typing: BTreeSet<String> = BTreeSet::new();
 
-    if !ctx.needed_abc.is_empty()
-    {
-        std_from.entry("collections.abc".into()).or_default().extend(ctx.needed_abc.iter().cloned());
-    }
-    if ctx.needed_dataclasses
-    {
-        std_from.entry("dataclasses".into()).or_default().insert("dataclass".into());
-    }
-    if !ctx.needed_typing.is_empty()
-    {
-        std_from.entry("typing".into()).or_default().extend(ctx.needed_typing.iter().cloned());
-    }
     if include_runtime_import
     {
         local_from.push((0, "tython_runtime".into(), "from tython_runtime import _tython_check".into()));
@@ -100,6 +81,20 @@ pub fn assemble_import_header(
             StmtKind::ImportFrom { module, names, level } =>
             {
                 let root = module.split('.').next().unwrap_or(module);
+                if *level == 0 && module == "__future__"
+                {
+                    for (n, a) in names
+                    {
+                        if !emit_future && n == "annotations" { continue; }
+                        let entry = a.as_ref().map_or_else(|| n.clone(), |al| format!("{n} as {al}"));
+                        future_names.insert(entry);
+                    }
+                    continue;
+                }
+                if *level == 0 && module == "typing"
+                {
+                    for (n, a) in names { if a.is_none() { user_typing.insert(n.clone()); } }
+                }
                 if *level > 0 || root == "tython"
                 {
                     local_from.push((*level, module.clone(), format_import_stmt(imp)));
@@ -108,58 +103,58 @@ pub fn assemble_import_header(
                 {
                     std_from.entry(module.clone()).or_default().extend(names.iter().map(|(n, _)| n.clone()));
                 }
-                else if is_stdlib_module(root)
-                {
-                    std_from_raw.push((module.clone(), format_import_stmt(imp)));
-                }
+                else if is_stdlib_module(root) { std_raw.push((module.clone(), format_import_stmt(imp))); }
                 else if names.iter().all(|(_, a)| a.is_none())
                 {
                     other_from.entry(module.clone()).or_default().extend(names.iter().map(|(n, _)| n.clone()));
                 }
-                else { other_from_raw.push((module.clone(), format_import_stmt(imp))); }
+                else { other_raw.push((module.clone(), format_import_stmt(imp))); }
             }
             _ => {}
         }
     }
-    build_import_groups(std_plain, std_from, std_from_raw, other_plain, other_from, other_from_raw, local_from)
+    add_needed_imports(ctx, &user_typing, &mut std_from, &mut std_raw);
+    let fut: Vec<String> = future_names.into_iter().collect();
+    let future_lines = if fut.is_empty() { Vec::new() } else { format_from_line("__future__", &fut) };
+    let std_lines = merge_import_group(std_plain, std_from, std_raw);
+    let other_lines = merge_import_group(other_plain, other_from, other_raw);
+    local_from.sort();
+    let local_lines: Vec<String> = local_from.into_iter().map(|(_, _, l)| l).collect();
+    join_import_groups([future_lines, std_lines, other_lines, local_lines])
 }
 
-fn build_import_groups(
-    std_plain: BTreeSet<String>,
-    std_from: BTreeMap<String, BTreeSet<String>>,
-    mut std_from_raw: Vec<(String, String)>,
-    other_plain: BTreeSet<String>,
-    other_from: BTreeMap<String, BTreeSet<String>>,
-    mut other_from_raw: Vec<(String, String)>,
-    mut local_from: Vec<(usize, String, String)>,
-) -> Vec<String>
+fn add_needed_imports(
+    ctx: &TypeEmitContext<'_>,
+    user_typing: &BTreeSet<String>,
+    std_from: &mut BTreeMap<String, BTreeSet<String>>,
+    std_raw: &mut Vec<(String, String)>,
+)
 {
-    std_from_raw.sort();
-    other_from_raw.sort();
-    local_from.sort();
-    let mut std_lines: Vec<String> = std_plain.into_iter().collect();
-    for (mod_name, names) in std_from
+    for sym in &ctx.needed_abc
     {
-        let sorted_names: Vec<String> = names.into_iter().collect();
-        std_lines.extend(format_from_line(&mod_name, &sorted_names));
+        if ctx.collisions.contains(sym)
+        {
+            std_raw.push(("collections.abc".into(), format!("from collections.abc import {sym} as _tython_{sym}")));
+        }
+        else if !user_typing.contains(sym)
+        {
+            std_from.entry("collections.abc".into()).or_default().insert(sym.clone());
+        }
     }
-    std_lines.extend(std_from_raw.into_iter().map(|(_, line)| line));
-    let mut other_lines: Vec<String> = other_plain.into_iter().collect();
-    for (mod_name, names) in other_from
+    if ctx.needed_dataclasses
     {
-        let sorted_names: Vec<String> = names.into_iter().collect();
-        other_lines.extend(format_from_line(&mod_name, &sorted_names));
+        if ctx.collisions.contains("dataclass")
+        {
+            std_raw.push(("dataclasses".into(), "from dataclasses import dataclass as _tython_dataclass".into()));
+        }
+        else { std_from.entry("dataclasses".into()).or_default().insert("dataclass".into()); }
     }
-    other_lines.extend(other_from_raw.into_iter().map(|(_, line)| line));
-    let local_lines: Vec<String> = local_from.into_iter().map(|(_, _, line)| line).collect();
-
-    let groups: Vec<Vec<String>> = [std_lines, other_lines, local_lines]
-        .into_iter().filter(|g| !g.is_empty()).collect();
-    let mut out = Vec::new();
-    for (idx, grp) in groups.into_iter().enumerate()
+    for sym in &ctx.needed_typing
     {
-        if idx > 0 { out.push(String::new()); }
-        out.extend(grp);
+        if ctx.collisions.contains(sym)
+        {
+            std_raw.push(("typing".into(), format!("from typing import {sym} as _tython_{sym}")));
+        }
+        else { std_from.entry("typing".into()).or_default().insert(sym.clone()); }
     }
-    out
 }

@@ -2,12 +2,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::codegen::_collision::collect_user_collisions;
 use crate::codegen::_py_repr::py_repr_literal;
-use crate::codegen::_ttype_emit::{builtin_alias, emit_ttype_inner, typing_direct};
+use crate::codegen::_ttype_emit::{abc_direct, builtin_alias, emit_ttype_inner, typing_direct};
 use crate::codegen::shape_collect::collect_module_shapes;
 use crate::syntax::ast::{DictShapeField, ModuleNode, NodeId, TypeNode, VarKind};
 use crate::types::subtyping::TypeEnv;
 use crate::types::TType;
+
+pub use crate::codegen::_td_quote::emit_typed_dict_lines;
 
 /// Normalized `(key, emitted_type, required)` field tuple for shape deduplication.
 pub type ShapeField = (String, String, bool);
@@ -20,6 +23,8 @@ pub struct TypeEmitContext<'a>
     pub needed_abc: BTreeSet<String>,
     pub needed_typing: BTreeSet<String>,
     pub needed_dataclasses: bool,
+    pub collisions: BTreeSet<String>,
+    pub is_stub: bool,
     pub shape_map: HashMap<Vec<ShapeField>, String>,
     pub shape_defs: Vec<(String, Vec<ShapeField>)>,
 }
@@ -31,19 +36,35 @@ impl<'a> TypeEmitContext<'a>
     {
         Self
         {
-            var_types,
-            type_env,
-            needed_abc: BTreeSet::new(),
-            needed_typing: BTreeSet::new(),
-            needed_dataclasses: false,
-            shape_map: HashMap::new(),
-            shape_defs: Vec::new(),
+            var_types, type_env, needed_abc: BTreeSet::new(), needed_typing: BTreeSet::new(),
+            needed_dataclasses: false, collisions: BTreeSet::new(), is_stub: false,
+            shape_map: HashMap::new(), shape_defs: Vec::new(),
         }
     }
 
-    /// Pre-collect anonymous `DictShape` annotations and `@dataclass` usage across `module`.
+    /// Return the emitted identifier for a `typing` symbol (aliased on collision, #47).
+    pub fn typing_sym(&self, sym: &str) -> String
+    {
+        if self.collisions.contains(sym) { format!("_tython_{sym}") } else { sym.to_string() }
+    }
+
+    /// Return the emitted identifier for a `collections.abc` symbol (aliased on collision, #47).
+    pub fn abc_sym(&self, sym: &str) -> String
+    {
+        if self.collisions.contains(sym) { format!("_tython_{sym}") } else { sym.to_string() }
+    }
+
+    /// Return the emitted identifier for `dataclasses.dataclass` (aliased on collision, #47).
+    pub fn dataclass_sym(&self) -> String
+    {
+        if self.collisions.contains("dataclass") { "_tython_dataclass".into() }
+        else { "dataclass".into() }
+    }
+
+    /// Pre-collect collisions, anonymous `DictShape` annotations, and `@dataclass` usage.
     pub fn collect_module(&mut self, module: &ModuleNode)
     {
+        self.collisions = collect_user_collisions(module);
         self.needed_dataclasses = collect_module_shapes(module, &mut |fields| self.hoist_shape(fields));
     }
 
@@ -72,7 +93,7 @@ impl<'a> TypeEmitContext<'a>
             TypeNode::Literal { value, .. } =>
             {
                 self.needed_typing.insert("Literal".into());
-                format!("Literal[{}]", py_repr_literal(value))
+                format!("{}[{}]", self.typing_sym("Literal"), py_repr_literal(value))
             }
             TypeNode::Ellipsis { .. } => "...".to_string(),
             TypeNode::Union { members, .. } =>
@@ -85,7 +106,7 @@ impl<'a> TypeEmitContext<'a>
                         TypeNode::Literal { value, .. } => Some(py_repr_literal(value)),
                         _ => None,
                     }).collect();
-                    return format!("Literal[{}]", vals.join(", "));
+                    return format!("{}[{}]", self.typing_sym("Literal"), vals.join(", "));
                 }
                 members.iter().map(|m| self.emit_type_node(m)).collect::<Vec<_>>().join(" | ")
             }
@@ -101,7 +122,7 @@ impl<'a> TypeEmitContext<'a>
                     let ps: Vec<String> = params.iter().map(|p| self.emit_type_node(p)).collect();
                     format!("[{}]", ps.join(", "))
                 };
-                format!("Callable[{args_str}, {}]", self.emit_type_node(ret))
+                format!("{}[{args_str}, {}]", self.abc_sym("Callable"), self.emit_type_node(ret))
             }
             TypeNode::Named { name, args, .. } => self.emit_named(name, args),
         }
@@ -112,8 +133,12 @@ impl<'a> TypeEmitContext<'a>
         if name == "unknown" { return "object".to_string(); }
         if matches!(name, "never" | "Never" | "typing.Never" | "NoReturn" | "typing.NoReturn")
         {
-            self.needed_typing.insert("Never".into());
-            return "Never".to_string();
+            if name.starts_with("typing.") || !self.collisions.contains(name)
+            {
+                self.needed_typing.insert("Never".into());
+                return self.typing_sym("Never");
+            }
+            return name.to_string();
         }
         if matches!(name, "Union" | "typing.Union")
         {
@@ -125,20 +150,30 @@ impl<'a> TypeEmitContext<'a>
         }
         let base = if let Some(t) = typing_direct(name)
         {
-            self.needed_typing.insert(t.into());
-            t
+            if name.starts_with("typing.") || !self.collisions.contains(t)
+            {
+                self.needed_typing.insert(t.into());
+                self.typing_sym(t)
+            }
+            else { name.to_string() }
         }
-        else { builtin_alias(name).unwrap_or(name) };
-        if args.is_empty() { return base.to_string(); }
+        else if let Some(a) = abc_direct(name)
+        {
+            if name.contains('.') || !self.collisions.contains(a)
+            {
+                self.needed_abc.insert(a.into());
+                self.abc_sym(a)
+            }
+            else { name.to_string() }
+        }
+        else { builtin_alias(name).unwrap_or(name).to_string() };
+        if args.is_empty() { return base; }
         let rendered: Vec<String> = args.iter().map(|a| self.emit_type_node(a)).collect();
         format!("{base}[{}]", rendered.join(", "))
     }
 
     /// Render an inferred `TType` for variable annotations, or `None` if opaque.
-    pub fn emit_ttype(&mut self, t: &TType) -> Option<String>
-    {
-        emit_ttype_inner(self, t)
-    }
+    pub fn emit_ttype(&mut self, t: &TType) -> Option<String> { emit_ttype_inner(self, t) }
 
     /// Compute the emitted type annotation string for a `VarDecl` statement.
     pub fn format_var_annotation(&mut self, id: NodeId, kind: VarKind, ann: Option<&TypeNode>) -> String
@@ -149,32 +184,9 @@ impl<'a> TypeEmitContext<'a>
         if kind == VarKind::Const
         {
             self.needed_typing.insert("Final".into());
-            return match t_str { Some(s) => format!("Final[{s}]"), None => "Final".into() };
+            let fin = self.typing_sym("Final");
+            return match t_str { Some(s) => format!("{fin}[{s}]"), None => fin };
         }
         t_str.unwrap_or_else(|| "object".into())
     }
-}
-
-/// Render a `TypedDict` class definition from normalized `ShapeField` entries.
-pub fn emit_typed_dict_lines(
-    name: &str,
-    type_params: &[String],
-    fields: &[ShapeField],
-    ctx: &mut TypeEmitContext<'_>,
-) -> Vec<String>
-{
-    ctx.needed_typing.insert("TypedDict".into());
-    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
-    let mut lines = vec![format!("class {name}{tp}(TypedDict):")];
-    if fields.is_empty() { lines.push("    pass".into()); return lines; }
-    for (key, t_str, req) in fields
-    {
-        if !req
-        {
-            ctx.needed_typing.insert("NotRequired".into());
-            lines.push(format!("    {key}: NotRequired[{t_str}]"));
-        }
-        else { lines.push(format!("    {key}: {t_str}")); }
-    }
-    lines
 }

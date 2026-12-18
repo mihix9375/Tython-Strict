@@ -1,4 +1,4 @@
-//! Lexer cursor and numeric literal lexing helpers.
+//! Lexer cursor and arbitrary-precision numeric literal lexing helpers.
 
 use crate::diagnostics::Diagnostic;
 use crate::syntax::token::{Span, Token, TokenKind};
@@ -34,10 +34,7 @@ impl<'a> LexCursor<'a>
             self.line += 1;
             self.col = 1;
         }
-        else
-        {
-            self.col += 1;
-        }
+        else { self.col += 1; }
         Some(ch)
     }
 
@@ -47,7 +44,37 @@ impl<'a> LexCursor<'a>
     }
 }
 
-/// Lex an integer or floating-point numeric literal.
+/// Convert arbitrary-length base-`base` (`2`, `8`, `16`) digit string to canonical base-10 ASCII.
+pub(super) fn radix_to_decimal(digits: &str, base: u32) -> String
+{
+    let mut dec: Vec<u8> = vec![0];
+    for ch in digits.chars()
+    {
+        let Some(d) = ch.to_digit(base) else { continue; };
+        let mut carry = d;
+        for slot in &mut dec
+        {
+            let val = u32::from(*slot) * base + carry;
+            *slot = (val % 10) as u8;
+            carry = val / 10;
+        }
+        while carry > 0
+        {
+            dec.push((carry % 10) as u8);
+            carry /= 10;
+        }
+    }
+    while dec.len() > 1 && *dec.last().unwrap() == 0 { dec.pop(); }
+    dec.into_iter().rev().map(|d| (d + b'0') as char).collect()
+}
+
+fn canonical_decimal(clean: &str) -> String
+{
+    let trimmed = clean.trim_start_matches('0');
+    if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() }
+}
+
+/// Lex an arbitrary-precision integer or floating-point numeric literal.
 pub(super) fn lex_number(cur: &mut LexCursor<'_>) -> Result<Token, Diagnostic>
 {
     let (s_pos, s_line, s_col) = (cur.pos, cur.line, cur.col);
@@ -90,8 +117,11 @@ pub(super) fn lex_number(cur: &mut LexCursor<'_>) -> Result<Token, Diagnostic>
     }
     else
     {
-        let v: i64 = clean.parse().map_err(|_| cur.err(s_line, s_col, "Invalid int literal"))?;
-        TokenKind::Int(v)
+        if clean.is_empty() || !clean.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(cur.err(s_line, s_col, "Invalid int literal"));
+        }
+        TokenKind::Int(canonical_decimal(&clean))
     };
     Ok(Token { kind, lexeme, span })
 }
@@ -113,8 +143,7 @@ fn lex_radix(
         if c.is_digit(base) { clean.push(c); cur.advance(); } else { break; }
     }
     if clean.is_empty() { return Err(cur.err(s_line, s_col, "Invalid numeric literal")); }
-    let val = i64::from_str_radix(&clean, base)
-        .map_err(|_| cur.err(s_line, s_col, "Integer literal overflow"))?;
+    let val = radix_to_decimal(&clean, base);
     let lexeme = cur.src[s_pos..cur.pos].to_string();
     Ok(Token { kind: TokenKind::Int(val), lexeme, span: Span::new(s_line, s_col, cur.line, cur.col) })
 }

@@ -16,6 +16,18 @@ pub(super) fn parse_class_def(
     span: Span,
 ) -> Result<Stmt, Vec<Diagnostic>>
 {
+    let (name, type_params, bases, inline) = parse_class_header(parser, line_tokens, span)?;
+    let (fields, methods, body) = parse_class_body(parser, &inline, span)?;
+    let id = parser.alloc();
+    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private: false } })
+}
+
+fn parse_class_header(
+    parser: &mut Parser<'_>,
+    line_tokens: &[Token],
+    span: Span,
+) -> Result<(String, Vec<String>, Vec<Expr>, Vec<Token>), Vec<Diagnostic>>
+{
     let filename = parser.filename;
     let (header, inline) = split_header_and_suite(line_tokens, filename)?;
     if header.len() < 2 || !header[1].is_valid_ident()
@@ -45,55 +57,74 @@ pub(super) fn parse_class_def(
         let t = &header[idx];
         return Err(vec![Diagnostic::error(filename, t.span.line, t.span.col, "TY001", "Unexpected token in class header")]);
     }
-    let (fields, methods, body) = parse_class_body(parser, &inline.to_vec())?;
-    let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private: false } })
+    Ok((name, type_params, bases, inline.to_vec()))
 }
 
 fn parse_class_body(
     parser: &mut Parser<'_>,
     inline: &[Token],
+    span: Span,
 ) -> Result<(Vec<InterfaceField>, Vec<Stmt>, Vec<Stmt>), Vec<Diagnostic>>
 {
+    if !inline.is_empty() { return parse_class_inline(parser, inline); }
+    parser.enter_depth(span)?;
+    if let Err(e) = parser.expect_indent() { parser.exit_depth(); return Err(e); }
     let mut fields = Vec::new();
     let mut methods = Vec::new();
     let mut body = Vec::new();
-    if !inline.is_empty()
-    {
-        body.extend(parser.parse_suite(inline)?);
-        for stmt in &body
-        {
-            if let StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } = &stmt.kind
-            {
-                let fid = parser.alloc();
-                fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
-            }
-        }
-        return Ok((fields, methods, body));
-    }
-    parser.expect_indent()?;
     while !parser.consume_dedent()
     {
-        let toks = parser.peek_line()?.to_vec();
-        let (vis, rest) = split_visibility(&toks);
-        if rest.len() >= 3 && rest[0].is_valid_ident() && rest[1].is_op("?")
-        {
-            parser.read_logical_line()?;
-            fields.push(parse_interface_field(rest, parser.filename, vis == Some("private"), &mut parser.next_id)?);
-            continue;
-        }
-        let stmt = parser.parse_stmt()?;
-        match &stmt.kind
-        {
-            StmtKind::FuncDef { .. } => methods.push(stmt.clone()),
-            StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } =>
-            {
-                let fid = parser.alloc();
-                fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
-            }
-            _ => {}
-        }
-        body.push(stmt);
+        let res = parse_class_member(parser, &mut fields, &mut methods, &mut body);
+        if let Err(e) = res { parser.exit_depth(); return Err(e); }
     }
+    parser.exit_depth();
     Ok((fields, methods, body))
+}
+
+fn parse_class_inline(
+    parser: &mut Parser<'_>,
+    inline: &[Token],
+) -> Result<(Vec<InterfaceField>, Vec<Stmt>, Vec<Stmt>), Vec<Diagnostic>>
+{
+    let mut fields = Vec::new();
+    let body = parser.parse_suite(inline)?;
+    for stmt in &body
+    {
+        if let StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } = &stmt.kind
+        {
+            let fid = parser.alloc();
+            fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
+        }
+    }
+    Ok((fields, Vec::new(), body))
+}
+
+fn parse_class_member(
+    parser: &mut Parser<'_>,
+    fields: &mut Vec<InterfaceField>,
+    methods: &mut Vec<Stmt>,
+    body: &mut Vec<Stmt>,
+) -> Result<(), Vec<Diagnostic>>
+{
+    let toks = parser.peek_line()?.to_vec();
+    let (vis, rest) = split_visibility(&toks);
+    if rest.len() >= 3 && rest[0].is_valid_ident() && rest[1].is_op("?")
+    {
+        parser.read_logical_line()?;
+        fields.push(parse_interface_field(rest, parser.filename, vis == Some("private"), &mut parser.next_id)?);
+        return Ok(());
+    }
+    let stmt = parser.parse_stmt()?;
+    match &stmt.kind
+    {
+        StmtKind::FuncDef { .. } => methods.push(stmt.clone()),
+        StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } =>
+        {
+            let fid = parser.alloc();
+            fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
+        }
+        _ => {}
+    }
+    body.push(stmt);
+    Ok(())
 }

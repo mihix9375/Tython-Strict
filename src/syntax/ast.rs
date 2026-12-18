@@ -4,8 +4,8 @@ use crate::syntax::token::Span;
 
 pub use crate::syntax::_pattern_ast::{Pattern, PatternKind, SingletonVal};
 pub use crate::syntax::_stmt_ast::{
-    InterfaceField, InterfaceMethod, MatchCase, ModuleNode, ParamNode, Stmt, StmtKind, TryHandler,
-    VarKind,
+    InterfaceField, InterfaceMethod, MatchCase, ModuleNode, ParamKind, ParamNode, Stmt, StmtKind,
+    TryHandler, VarKind, WithItem,
 };
 pub use crate::syntax::_type_ast::{DictShapeField, TypeNode};
 
@@ -20,6 +20,7 @@ pub enum FStringPart
     Interp
     {
         expr: Box<Expr>,
+        conversion: Option<char>,
         fmt_spec: Option<String>,
     },
 }
@@ -81,9 +82,10 @@ pub struct Expr
 pub enum ExprKind
 {
     Bool(bool),
-    Int(i64),
+    Int(String),
     Float(f64),
     Str(String),
+    RawPyStr(String),
     Bytes(String),
     NoneLit,
     Ellipsis,
@@ -108,4 +110,5 @@ pub enum ExprKind
     Lambda { params: Vec<String>, body: Box<Expr> },
     Await(Box<Expr>),
     Starred(Box<Expr>),
+    NamedExpr { target: String, value: Box<Expr> },
 }

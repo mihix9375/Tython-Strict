@@ -1,8 +1,9 @@
 //! Control-flow and declaration statement emission helpers for Python output.
 
+use crate::codegen::_global_scan::analyze_func_scope;
 use crate::codegen::_stmt_emit::{is_docstring_stmt, StmtEmitter};
-use crate::codegen::boundary::{emit_boundary_checks, strip_boundary_decorators};
-use crate::codegen::emit_common::format_func_header;
+use crate::codegen::boundary::{emit_boundary_checks_with_thunks, strip_boundary_decorators};
+use crate::codegen::emit_common::{format_decorator, format_func_header};
 use crate::codegen::expr_emit::{emit_expr, emit_pattern};
 use crate::syntax::ast::{Expr, MatchCase, Stmt, StmtKind, TryHandler};
 
@@ -42,6 +43,7 @@ pub(super) fn emit_try(
     em: &mut StmtEmitter<'_, '_>,
     body: &[Stmt],
     handlers: &[TryHandler],
+    orelse: &[Stmt],
     finalbody: &[Stmt],
     indent: &str,
     class_tp: &[String],
@@ -60,6 +62,11 @@ pub(super) fn emit_try(
         };
         lines.push(hdr);
         lines.extend(em.emit_block(&h.body, &sub_indent, class_tp));
+    }
+    if !orelse.is_empty()
+    {
+        lines.push(format!("{indent}else:"));
+        lines.extend(em.emit_block(orelse, &sub_indent, class_tp));
     }
     if !finalbody.is_empty()
     {
@@ -103,23 +110,39 @@ pub(super) fn emit_func(
     lines.push(format_func_header(
         name, type_params, params, ret.as_ref(), em.ctx, indent, *is_async, in_class, false,
     ));
+    let hdr_len = lines.len();
     let body_indent = format!("{indent}    ");
+    let scope_info = analyze_func_scope(params, body, &em.module_globals, &em.enclosing_locals);
+    let mut scope_decls = Vec::new();
+    if !scope_info.auto_globals.is_empty()
+    {
+        scope_decls.push(format!("{body_indent}global {}", scope_info.auto_globals.join(", ")));
+    }
+    if !scope_info.auto_nonlocals.is_empty()
+    {
+        scope_decls.push(format!("{body_indent}nonlocal {}", scope_info.auto_nonlocals.join(", ")));
+    }
     let checks = if has_boundary
     {
-        let c = emit_boundary_checks(name, type_params, params, em.ctx.type_env, &body_indent, class_tp);
+        let c = emit_boundary_checks_with_thunks(
+            name, type_params, params, em.ctx.type_env, &body_indent, class_tp, &mut em.boundary_thunks,
+        );
         if !c.is_empty() { em.used_runtime = true; }
         c
     }
     else { Vec::new() };
     let mut rest = body.as_slice();
-    if !checks.is_empty() && !rest.is_empty() && is_docstring_stmt(&rest[0])
+    if (!checks.is_empty() || !scope_decls.is_empty()) && !rest.is_empty() && is_docstring_stmt(&rest[0])
     {
         lines.extend(em.emit_stmt(&rest[0], &body_indent, false, class_tp));
         rest = &rest[1..];
     }
-    lines.extend(checks.iter().cloned());
+    lines.extend(scope_decls);
+    lines.extend(checks);
+    let prev_enclosing = std::mem::replace(&mut em.enclosing_locals, scope_info.child_enclosing);
     if !rest.is_empty() { lines.extend(em.emit_block(rest, &body_indent, class_tp)); }
-    else if checks.is_empty() { lines.push(format!("{body_indent}pass")); }
+    else if lines.len() == hdr_len { lines.push(format!("{body_indent}pass")); }
+    em.enclosing_locals = prev_enclosing;
     lines
 }
 
@@ -127,7 +150,8 @@ pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str
 {
     let StmtKind::ClassDef { name, type_params, bases, fields, body, decorators, .. } = &stmt.kind
     else { return Vec::new(); };
-    let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    let mut lines: Vec<String> = decorators.iter()
+        .map(|d| format!("{indent}@{}", format_decorator(d, em.ctx))).collect();
     let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
     let bs = if bases.is_empty() { String::new() }
     else { format!("({})", bases.iter().map(emit_expr).collect::<Vec<_>>().join(", ")) };

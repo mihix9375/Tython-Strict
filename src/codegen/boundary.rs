@@ -1,11 +1,17 @@
 //! Runtime `@boundary` guard emission and `TType`-to-spec serialization.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::type_resolve::resolve_type_node;
+use crate::codegen::_boundary_lookup::{
+    collect_qualified_hints, lookup_alias, resolve_class_runtime_name,
+};
+use crate::codegen::_boundary_rec::{
+    check_seen_thunk, format_iface_spec, resolve_boundary_thunks,
+};
 use crate::codegen::_py_repr::{prim_name, py_repr_literal, py_repr_str};
 use crate::codegen::runtime::RUNTIME_HELPER_NAME;
-use crate::syntax::ast::{Expr, ExprKind, ParamNode};
+use crate::syntax::ast::{Expr, ExprKind, ParamKind, ParamNode};
 use crate::types::subtyping::TypeEnv;
 use crate::types::TType;
 
@@ -29,8 +35,7 @@ pub fn strip_boundary_decorators(decorators: &[Expr]) -> (bool, Vec<&Expr>)
     let mut found = false;
     for dec in decorators
     {
-        if is_boundary_decorator(dec) { found = true; }
-        else { kept.push(dec); }
+        if is_boundary_decorator(dec) { found = true; } else { kept.push(dec); }
     }
     (found, kept)
 }
@@ -38,32 +43,54 @@ pub fn strip_boundary_decorators(decorators: &[Expr]) -> (bool, Vec<&Expr>)
 /// Convert a `TType` into a Python runtime spec expression for `_tython_check`.
 pub fn ttype_to_spec(t: &TType, type_env: &TypeEnv, seen: &BTreeSet<String>) -> String
 {
+    let (mut ignored, hints) = (BTreeSet::new(), BTreeMap::new());
+    ttype_to_spec_rec(t, type_env, seen, &mut ignored, &hints)
+}
+
+/// Convert a `TType` into a Python runtime spec expression, tracking recursive alias thunks.
+pub(super) fn ttype_to_spec_rec(
+    t: &TType,
+    type_env: &TypeEnv,
+    seen: &BTreeSet<String>,
+    thunks: &mut BTreeSet<String>,
+    hints: &BTreeMap<String, String>,
+) -> String
+{
     match t
     {
         TType::Primitive(p) => prim_name(*p).to_string(),
-        TType::Unknown
-        | TType::Never
-        | TType::TypeVar { .. }
-        | TType::Func(_)
-        | TType::Interface(_)
-        | TType::Class(_)
-        | TType::Module(_) => "object".to_string(),
-        TType::Literal(v) => format!("('literal', {})", py_repr_literal(v)),
-        TType::List(elem) => format!("('list', {})", ttype_to_spec(elem, type_env, seen)),
-        TType::Set(elem) => format!("('set', {})", ttype_to_spec(elem, type_env, seen)),
-        TType::Dict(k, v) =>
+        TType::Range => "range".to_string(),
+        TType::Unknown | TType::Never | TType::TypeVar { .. } | TType::Func(_)
+        | TType::Module(_) | TType::Iterable(_) | TType::Iterator(_)
+        | TType::DictView(_) | TType::Awaitable(_) | TType::Super(_) => "object".to_string(),
+        TType::Type(inner) => format!("('type', {})", ttype_to_spec_rec(inner, type_env, seen, thunks, hints)),
+        TType::Class(c) => resolve_class_runtime_name(c, type_env, hints),
+        TType::Interface(iface) =>
         {
-            format!("('dict', {}, {})", ttype_to_spec(k, type_env, seen), ttype_to_spec(v, type_env, seen))
+            if let Some(r) = check_seen_thunk(&iface.name, seen, type_env, thunks) { return r; }
+            let mut next_seen = seen.clone();
+            next_seen.insert(iface.name.clone());
+            format_iface_spec(iface, type_env, &next_seen, thunks, hints)
         }
+        TType::Literal(v) => format!("('literal', {})", py_repr_literal(v)),
+        TType::List(e) => format!("('list', {})", ttype_to_spec_rec(e, type_env, seen, thunks, hints)),
+        TType::Set(e) => format!("('set', {})", ttype_to_spec_rec(e, type_env, seen, thunks, hints)),
+        TType::Dict(k, v) => format!(
+            "('dict', {}, {})",
+            ttype_to_spec_rec(k, type_env, seen, thunks, hints),
+            ttype_to_spec_rec(v, type_env, seen, thunks, hints),
+        ),
         TType::Tuple { elems, variadic } =>
         {
             if *variadic
             {
-                let e = elems.first().map(|x| ttype_to_spec(x, type_env, seen)).unwrap_or_else(|| "object".into());
+                let e = elems.first().map(|x| ttype_to_spec_rec(x, type_env, seen, thunks, hints))
+                    .unwrap_or_else(|| "object".into());
                 return format!("tuple[{e}, ...]");
             }
             if elems.is_empty() { return "tuple[()]".to_string(); }
-            let inner: Vec<String> = elems.iter().map(|e| ttype_to_spec(e, type_env, seen)).collect();
+            let inner: Vec<String> = elems.iter()
+                .map(|e| ttype_to_spec_rec(e, type_env, seen, thunks, hints)).collect();
             format!("tuple[{}]", inner.join(", "))
         }
         TType::Union(members) =>
@@ -75,7 +102,8 @@ pub fn ttype_to_spec(t: &TType, type_env: &TypeEnv, seen: &BTreeSet<String>) -> 
                     .collect();
                 return format!("('literal', {})", vals.join(", "));
             }
-            let parts: Vec<String> = members.iter().map(|m| ttype_to_spec(m, type_env, seen)).collect();
+            let parts: Vec<String> = members.iter()
+                .map(|m| ttype_to_spec_rec(m, type_env, seen, thunks, hints)).collect();
             format!("('union', {})", parts.join(", "))
         }
         TType::TypedDict(shape) =>
@@ -83,23 +111,24 @@ pub fn ttype_to_spec(t: &TType, type_env: &TypeEnv, seen: &BTreeSet<String>) -> 
             let mut next_seen = seen.clone();
             if let Some(name) = &shape.name
             {
-                if seen.contains(name) { return "object".to_string(); }
+                if let Some(r) = check_seen_thunk(name, seen, type_env, thunks) { return r; }
                 next_seen.insert(name.clone());
             }
             let entries: Vec<String> = shape.fields.iter().map(|f|
             {
                 let req = if f.required { "True" } else { "False" };
-                format!("{}: ({}, {req})", py_repr_str(&f.name), ttype_to_spec(&f.ty, type_env, &next_seen))
+                let fs = ttype_to_spec_rec(&f.ty, type_env, &next_seen, thunks, hints);
+                format!("{}: ({fs}, {req})", py_repr_str(&f.name))
             }).collect();
             format!("('shape', {{{}}})", entries.join(", "))
         }
         TType::TypeRef(name) =>
         {
-            if seen.contains(name) { return "object".to_string(); }
-            let Some(target) = type_env.get(name) else { return "object".to_string(); };
+            if let Some(r) = check_seen_thunk(name, seen, type_env, thunks) { return r; }
+            let Some(target) = lookup_alias(name, type_env) else { return "object".to_string(); };
             let mut next_seen = seen.clone();
             next_seen.insert(name.clone());
-            ttype_to_spec(target, type_env, &next_seen)
+            ttype_to_spec_rec(target, type_env, &next_seen, thunks, hints)
         }
     }
 }
@@ -114,8 +143,23 @@ pub fn emit_boundary_checks(
     class_tp: &[String],
 ) -> Vec<String>
 {
+    let mut ignored = BTreeMap::new();
+    emit_boundary_checks_with_thunks(fn_name, fn_type_params, params, type_env, indent, class_tp, &mut ignored)
+}
+
+pub(super) fn emit_boundary_checks_with_thunks(
+    fn_name: &str,
+    fn_type_params: &[String],
+    params: &[ParamNode],
+    type_env: &TypeEnv,
+    indent: &str,
+    class_tp: &[String],
+    thunks_out: &mut BTreeMap<String, String>,
+) -> Vec<String>
+{
     let mut tp: BTreeSet<String> = class_tp.iter().cloned().collect();
     tp.extend(fn_type_params.iter().cloned());
+    let mut requested = BTreeSet::new();
     let mut lines = Vec::new();
     for (idx, p) in params.iter().enumerate()
     {
@@ -124,24 +168,19 @@ pub fn emit_boundary_checks(
         let mut ignored = Vec::new();
         let resolved = resolve_type_node(type_ann, type_env, &mut ignored, "<emit>", &tp, None);
         if matches!(resolved, TType::Unknown) { continue; }
-        let mut spec = ttype_to_spec(&resolved, type_env, &BTreeSet::new());
-        let param_var = if let Some(rest) = p.name.strip_prefix("**")
+        let mut hints = BTreeMap::new();
+        collect_qualified_hints(type_ann, type_env, &mut hints);
+        let mut spec = ttype_to_spec_rec(&resolved, type_env, &BTreeSet::new(), &mut requested, &hints);
+        match p.kind
         {
-            spec = format!("('dict', str, {spec})");
-            rest
+            ParamKind::KwArgs => spec = format!("('dict', str, {spec})"),
+            ParamKind::VarArgs => spec = format!("tuple[{spec}, ...]"),
+            _ => {}
         }
-        else if let Some(rest) = p.name.strip_prefix('*')
-        {
-            spec = format!("tuple[{spec}, ...]");
-            rest
-        }
-        else { p.name.as_str() };
+        let param_var = p.name.as_str();
         let label = py_repr_str(&format!("{fn_name}({param_var})"));
         let single = format!("{indent}{RUNTIME_HELPER_NAME}({param_var}, {spec}, {label})");
-        if single.len() <= 100
-        {
-            lines.push(single);
-        }
+        if single.len() <= 100 { lines.push(single); }
         else
         {
             let inner = format!("{indent}    ");
@@ -152,5 +191,6 @@ pub fn emit_boundary_checks(
             lines.push(format!("{indent})"));
         }
     }
+    resolve_boundary_thunks(&requested, type_env, thunks_out);
     lines
 }

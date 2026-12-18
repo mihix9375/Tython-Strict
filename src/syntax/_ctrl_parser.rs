@@ -2,21 +2,21 @@
 
 use crate::diagnostics::Diagnostic;
 use crate::syntax::_vis_decl::split_header_and_suite;
-use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind, TryHandler};
+use crate::syntax::_with_parser::is_target_expr;
+use crate::syntax::ast::{Expr, Stmt, StmtKind, TryHandler};
 use crate::syntax::expr_parser::{parse_expr, parse_expr_or_tuple};
 use crate::syntax::stmt_parser::Parser;
 use crate::syntax::token::{find_top_level_op, Span, Token};
 
-fn is_target_expr(expr: &Expr) -> bool
+fn parse_else_suite(parser: &mut Parser<'_>) -> Result<Vec<Stmt>, Vec<Diagnostic>>
 {
-    matches!(
-        expr.kind,
-        ExprKind::Name(_)
-            | ExprKind::Attribute { .. }
-            | ExprKind::Subscript { .. }
-            | ExprKind::Tuple(_)
-            | ExprKind::List(_)
-    )
+    let el_toks = parser.read_logical_line()?.to_vec();
+    let (el_hdr, el_inl) = split_header_and_suite(&el_toks, parser.filename)?;
+    if el_hdr.len() != 1
+    {
+        return Err(vec![Diagnostic::error(parser.filename, el_toks[0].span.line, el_toks[0].span.col, "TY001", "Invalid else syntax")]);
+    }
+    parser.parse_suite(&el_inl.to_vec())
 }
 
 /// Parse `if` / `elif` / `else` into nested `StmtKind::If` nodes.
@@ -33,9 +33,20 @@ pub(super) fn parse_if(
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected condition in if statement")]);
     }
     let test = parse_expr(&hdr[1..], filename, &mut parser.next_id)?;
-    let inline_owned = inline.to_vec();
-    let body = parser.parse_suite(&inline_owned)?;
+    let body = parser.parse_suite(&inline.to_vec())?;
+    let orelse = if !parser.at_end() && !parser.at_dedent()
+        && matches!(parser.peek_lexeme(), "elif" | "else")
+    {
+        parse_if_tail(parser)?
+    }
+    else { Vec::new() };
+    let id = parser.alloc();
+    Ok(Stmt { id, span, kind: StmtKind::If { test, body, orelse } })
+}
 
+fn parse_if_tail(parser: &mut Parser<'_>) -> Result<Vec<Stmt>, Vec<Diagnostic>>
+{
+    let filename = parser.filename;
     let mut elifs: Vec<(Span, Expr, Vec<Stmt>)> = Vec::new();
     while !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "elif"
     {
@@ -50,26 +61,17 @@ pub(super) fn parse_if(
         let e_body = parser.parse_suite(&e_inl.to_vec())?;
         elifs.push((e_span, e_test, e_body));
     }
-
-    let mut orelse: Vec<Stmt> = Vec::new();
-    if !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "else"
+    let mut orelse = if !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "else"
     {
-        let el_toks = parser.read_logical_line()?.to_vec();
-        let (el_hdr, el_inl) = split_header_and_suite(&el_toks, filename)?;
-        if el_hdr.len() != 1
-        {
-            return Err(vec![Diagnostic::error(filename, el_toks[0].span.line, el_toks[0].span.col, "TY001", "Invalid else syntax")]);
-        }
-        orelse = parser.parse_suite(&el_inl.to_vec())?;
+        parse_else_suite(parser)?
     }
-
+    else { Vec::new() };
     for (e_span, e_test, e_body) in elifs.into_iter().rev()
     {
         let id = parser.alloc();
         orelse = vec![Stmt { id, span: e_span, kind: StmtKind::If { test: e_test, body: e_body, orelse } }];
     }
-    let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::If { test, body, orelse } })
+    Ok(orelse)
 }
 
 /// Parse `while cond:`.
@@ -90,7 +92,7 @@ pub(super) fn parse_while(
     Ok(Stmt { id, span, kind: StmtKind::While { test, body } })
 }
 
-/// Parse `for target in iter:`.
+/// Parse `for target in iter: ... [else: ...]`.
 pub(super) fn parse_for(
     parser: &mut Parser<'_>,
     line_toks: &[Token],
@@ -109,17 +111,22 @@ pub(super) fn parse_for(
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Invalid for-loop header")]);
     }
     let target = parse_expr_or_tuple(&clause[..in_idx], filename, &mut parser.next_id)?;
-    if !is_target_expr(&target)
+    if !is_target_expr(&target, true)
     {
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Invalid for-loop target")]);
     }
     let iter_expr = parse_expr_or_tuple(&clause[in_idx + 1..], filename, &mut parser.next_id)?;
     let body = parser.parse_suite(&inline.to_vec())?;
+    let orelse = if !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "else"
+    {
+        parse_else_suite(parser)?
+    }
+    else { Vec::new() };
     let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::For { target, iter_expr, body } })
+    Ok(Stmt { id, span, kind: StmtKind::For { target, iter_expr, body, orelse } })
 }
 
-/// Parse `try` / `except` / `finally`.
+/// Parse `try` / `except` / `else` / `finally`.
 pub(super) fn parse_try(
     parser: &mut Parser<'_>,
     line_toks: &[Token],
@@ -155,6 +162,16 @@ pub(super) fn parse_try(
         let hid = parser.alloc();
         handlers.push(TryHandler { id: hid, exc_type, name, body: h_body, span: h_span });
     }
+    let orelse = if !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "else"
+    {
+        if handlers.is_empty()
+        {
+            let sp = parser.peek_line()?[0].span;
+            return Err(vec![Diagnostic::error(filename, sp.line, sp.col, "TY001", "try 'else' requires at least one 'except'")]);
+        }
+        parse_else_suite(parser)?
+    }
+    else { Vec::new() };
     let mut finalbody = Vec::new();
     if !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "finally"
     {
@@ -171,5 +188,5 @@ pub(super) fn parse_try(
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "try block requires except or finally")]);
     }
     let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::Try { body, handlers, finalbody } })
+    Ok(Stmt { id, span, kind: StmtKind::Try { body, handlers, orelse, finalbody } })
 }

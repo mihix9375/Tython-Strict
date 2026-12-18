@@ -18,6 +18,13 @@ pub struct FuncState
     pub ret_type: Option<TType>,
     pub in_class: Option<String>,
     pub type_env: TypeEnv,
+    pub in_func: bool,
+    pub in_async: bool,
+    pub fn_scope: ScopeId,
+    pub fn_local_decls: HashSet<String>,
+    pub loop_depth: usize,
+    pub unassigned: HashSet<String>,
+    pub checking_top_level: bool,
 }
 
 /// Carries lexical scope, narrowing facts, and output tables during checking.
@@ -35,6 +42,14 @@ pub struct CheckContext
     pub in_class: Option<String>,
     pub dataclass_params: HashMap<String, Vec<ParamType>>,
     pub exhausted_matches: HashSet<NodeId>,
+    pub in_func: bool,
+    pub in_async: bool,
+    pub fn_scope: ScopeId,
+    pub fn_local_decls: HashSet<String>,
+    pub loop_depth: usize,
+    pub unassigned: HashSet<String>,
+    pub runtime_defined: HashSet<String>,
+    pub checking_top_level: bool,
 }
 
 impl CheckContext
@@ -51,6 +66,14 @@ impl CheckContext
             expr_types: HashMap::new(), var_types: HashMap::new(), facts: empty_facts(),
             ret_type: None, in_class: None, dataclass_params: HashMap::new(),
             exhausted_matches: HashSet::new(),
+            in_func: false,
+            in_async: false,
+            fn_scope: scope,
+            fn_local_decls: HashSet::new(),
+            loop_depth: 0,
+            unassigned: HashSet::new(),
+            runtime_defined: HashSet::new(),
+            checking_top_level: false,
         }
     }
 
@@ -106,6 +129,13 @@ impl CheckContext
             ret_type: self.ret_type.replace(ret_type),
             in_class: std::mem::replace(&mut self.in_class, in_class),
             type_env: std::mem::replace(&mut self.type_env, local_env),
+            in_func: std::mem::replace(&mut self.in_func, true),
+            in_async: std::mem::replace(&mut self.in_async, false),
+            fn_scope: std::mem::replace(&mut self.fn_scope, fn_scope),
+            fn_local_decls: std::mem::take(&mut self.fn_local_decls),
+            loop_depth: std::mem::replace(&mut self.loop_depth, 0),
+            unassigned: std::mem::take(&mut self.unassigned),
+            checking_top_level: std::mem::replace(&mut self.checking_top_level, false),
         }
     }
 
@@ -117,5 +147,12 @@ impl CheckContext
         self.ret_type = prev.ret_type;
         self.in_class = prev.in_class;
         self.type_env = prev.type_env;
+        self.in_func = prev.in_func;
+        self.in_async = prev.in_async;
+        self.fn_scope = prev.fn_scope;
+        self.fn_local_decls = prev.fn_local_decls;
+        self.loop_depth = prev.loop_depth;
+        self.unassigned = prev.unassigned;
+        self.checking_top_level = prev.checking_top_level;
     }
 }

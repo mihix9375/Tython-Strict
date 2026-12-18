@@ -1,194 +1,197 @@
-//! Variable declaration and assignment checking for Tython.
+//! Variable declaration, assignment, chained assignment, attribute, and `del` checking.
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_assign_sub::check_assign_subscript;
+use crate::analysis::_assign_sub::{assign_subscript_val, assign_unpack, aug_binop, check_assign_subscript, inspect_class_attr};
+use crate::analysis::_flow_merge::narrow_assigned_type;
 use crate::analysis::_ops_check::check_bin_op;
-use crate::analysis::builtins::{is_possibly_none, resolve_attribute};
+use crate::analysis::_scope_checks::check_not_const_rebind;
+use crate::analysis::builtins::{is_possibly_none, lookup_builtin_value, resolve_attribute};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::drop_var_facts;
 use crate::analysis::scope::{Symbol, SymbolKind};
+use crate::analysis::subscript_check::check_sub_usable;
 use crate::analysis::type_resolve::resolve_type_node;
-use crate::syntax::ast::{BinOp, Expr, ExprKind, Stmt, StmtKind, VarKind};
+use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind, SubscriptSlice, VarKind};
 use crate::syntax::token::Span;
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
-use crate::types::typesys::TType;
-
-fn aug_binop(op: &str) -> Option<BinOp>
-{
-    match op
-    {
-        "+=" => Some(BinOp::Add), "-=" => Some(BinOp::Sub), "*=" => Some(BinOp::Mult),
-        "/=" => Some(BinOp::Div), "//=" => Some(BinOp::FloorDiv), "%=" => Some(BinOp::Mod),
-        "**=" => Some(BinOp::Pow), "&=" => Some(BinOp::BitAnd), "|=" => Some(BinOp::BitOr),
-        "^=" => Some(BinOp::BitXor), ">>=" => Some(BinOp::RShift), "<<=" => Some(BinOp::LShift),
-        "@=" => Some(BinOp::MatMult),
-        _ => None,
-    }
-}
-
-fn kind_label(k: SymbolKind) -> &'static str
-{
-    match k
-    {
-        SymbolKind::Const => "const", SymbolKind::Let => "let", SymbolKind::Param => "param",
-        SymbolKind::Func => "func", SymbolKind::Class => "class", SymbolKind::Interface => "interface",
-        SymbolKind::TypeAlias => "type_alias", SymbolKind::Import => "import",
-    }
-}
+use crate::types::typesys::{Primitive, TType};
 
 /// Check a `const`/`let`/typed declaration and register it in `ctx.scopes`.
 pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
 {
     let StmtKind::VarDecl { kind, name, type_ann, value, is_private } = &stmt.kind else { return; };
     let empty_tp = BTreeSet::new();
-    let ann_t = type_ann.as_ref().map(|ann|
-    {
-        resolve_type_node(ann, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None)
-    });
+    let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None));
+    let mut narrowed_t = None;
     let var_t = if let Some(val) = value
     {
         let val_t = check_expr(val, ctx, ann_t.as_ref());
         if let Some(ref ann) = ann_t
         {
-            if !is_assignable(&val_t, ann, &ctx.type_env)
-            {
-                ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&val_t), format_type(ann)));
-            }
+            if !is_assignable(&val_t, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&val_t), format_type(ann))); }
+            else { narrowed_t = narrow_assigned_type(ann, &val_t, &ctx.type_env); }
             ann.clone()
         }
         else { val_t }
     }
     else { ann_t.unwrap_or(TType::Unknown) };
 
+    if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
     ctx.var_types.insert(stmt.id, var_t.clone());
     let skind = if *kind == VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
-    let sym = Symbol::new(name, var_t, skind, stmt.span.line, stmt.span.col, *is_private);
-    if !ctx.scopes.define(ctx.scope, sym)
+    if !ctx.scopes.define(ctx.scope, Symbol::new(name, var_t, skind, stmt.span.line, stmt.span.col, *is_private))
     {
         ctx.span_error(stmt.span, "TY101", format!("Duplicate variable '{name}' in scope"));
+        return;
     }
+    ctx.facts = drop_var_facts(&ctx.facts, name);
+    if value.is_some() { ctx.unassigned.remove(name); if let Some(nt) = narrowed_t { ctx.facts.var_types.insert(name.clone(), nt); } }
+    else { ctx.unassigned.insert(name.clone()); }
 }
 
 /// Check reassignment, augmented assignment, attribute/subscript, or tuple unpacking.
 pub(crate) fn check_assign(stmt: &Stmt, ctx: &mut CheckContext)
 {
     let StmtKind::Assign { target, value, op } = &stmt.kind else { return; };
+    let op_s = op.as_deref();
     match &target.kind
     {
-        ExprKind::Name(id) => assign_name(id, value, op.as_deref(), stmt.span, ctx),
-        ExprKind::Attribute { value: obj_expr, attr } => assign_attr(target, obj_expr, attr, value, ctx),
-        ExprKind::Subscript { value: cont, slice } => check_assign_subscript(cont, slice, value, stmt.span, ctx),
-        ExprKind::Tuple(elts) | ExprKind::List(elts) =>
-        {
-            let raw = check_expr(value, ctx, None);
-            let val_t = resolve_type(&raw, &ctx.type_env);
-            assign_unpack(elts, &val_t, stmt.span, ctx);
-        }
-        _ =>
-        {
-            check_expr(value, ctx, None);
-            ctx.span_error(stmt.span, "TY204", "Unsupported assignment target");
-        }
+        ExprKind::Name(id) => assign_name(id, Ok(value), op_s, stmt.span, ctx),
+        ExprKind::Attribute { value: obj, attr } => assign_attr(target, obj, attr, Ok(value), op_s, ctx),
+        ExprKind::Subscript { value: cont, slice } => check_assign_subscript(target, cont, slice, value, op_s, stmt.span, ctx),
+        ExprKind::Tuple(elts) | ExprKind::List(elts) => assign_unpack(elts, &resolve_type(&check_expr(value, ctx, None), &ctx.type_env), value, stmt.span, ctx),
+        _ => { check_expr(value, ctx, None); ctx.span_error(stmt.span, "TY204", "Unsupported assignment target"); }
     }
 }
 
-fn assign_name(id: &str, value: &Expr, op: Option<&str>, span: Span, ctx: &mut CheckContext)
+/// Check chained assignment `a = b = expr` (`#8`, `#32`).
+pub(crate) fn check_assign_chain(targets: &[Expr], value: &Expr, stmt_span: Span, ctx: &mut CheckContext)
+{
+    let val_t = resolve_type(&check_expr(value, ctx, None), &ctx.type_env);
+    for t in targets { assign_target_val(t, &val_t, value, stmt_span, ctx); }
+}
+
+pub(crate) fn assign_target_val(target: &Expr, val_t: &TType, val_expr: &Expr, span: Span, ctx: &mut CheckContext)
+{
+    match &target.kind
+    {
+        ExprKind::Name(id) => assign_name(id, Err((val_t, val_expr)), None, span, ctx),
+        ExprKind::Attribute { value: obj, attr } => assign_attr(target, obj, attr, Err((val_t, val_expr)), None, ctx),
+        ExprKind::Subscript { value: cont, slice } => assign_subscript_val(cont, slice, val_t, val_expr, span, ctx),
+        ExprKind::Tuple(elts) | ExprKind::List(elts) => assign_unpack(elts, val_t, val_expr, span, ctx),
+        _ => ctx.span_error(target.span, "TY204", "Unsupported assignment target"),
+    }
+}
+
+fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, span: Span, ctx: &mut CheckContext)
 {
     let Some(sym) = ctx.scopes.lookup(ctx.scope, id).cloned() else
     {
-        check_expr(value, ctx, None);
+        if let Ok(v) = rhs { check_expr(v, ctx, None); }
         ctx.span_error(span, "TY202", format!("Undeclared variable '{id}'"));
         return;
     };
-    if !matches!(sym.kind, SymbolKind::Let | SymbolKind::Param)
+    if !check_not_const_rebind(id, span, ctx) { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    let assigned_t = match (op, rhs)
     {
-        check_expr(value, ctx, None);
-        ctx.span_error(span, "TY203", format!("Cannot reassign {} '{id}'", kind_label(sym.kind)));
-        return;
-    }
-    if let Some(op_s) = op
-    {
-        let cur_t = ctx.lookup_var(id).unwrap_or_else(|| sym.ty.clone());
-        let val_t = check_expr(value, ctx, None);
-        let res_t = if let Some(bop) = aug_binop(op_s) { check_bin_op(bop, &cur_t, &val_t, value, ctx) } else { TType::Unknown };
-        if !is_assignable(&res_t, &sym.ty, &ctx.type_env)
+        (Some(op_s), Ok(val)) =>
         {
-            ctx.expr_error(value, "TY204", "Augmented assignment type mismatch");
+            if ctx.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound before assignment")); }
+            let (cur_t, vt) = (ctx.lookup_var(id).unwrap_or_else(|| sym.ty.clone()), check_expr(val, ctx, None));
+            let rt = aug_binop(op_s).map(|b| check_bin_op(b, &cur_t, &vt, val, val, ctx)).unwrap_or(TType::Unknown);
+            if !is_assignable(&rt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", "Augmented assignment type mismatch"); }
+            rt
         }
-    }
-    else
-    {
-        let val_t = check_expr(value, ctx, Some(&sym.ty));
-        if !is_assignable(&val_t, &sym.ty, &ctx.type_env)
+        (None, Ok(val)) =>
         {
-            ctx.expr_error(value, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(&val_t), format_type(&sym.ty)));
+            let vt = check_expr(val, ctx, Some(&sym.ty));
+            ctx.unassigned.remove(id);
+            if !is_assignable(&vt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(&vt), format_type(&sym.ty))); }
+            vt
         }
-    }
+        (_, Err((vt, ve))) =>
+        {
+            ctx.unassigned.remove(id);
+            if !is_assignable(vt, &sym.ty, &ctx.type_env) { ctx.expr_error(ve, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(vt), format_type(&sym.ty))); }
+            vt.clone()
+        }
+    };
     ctx.facts = drop_var_facts(&ctx.facts, id);
+    if let Some(nt) = narrow_assigned_type(&sym.ty, &assigned_t, &ctx.type_env) { ctx.facts.var_types.insert(id.to_string(), nt); }
 }
 
-fn check_target_usable(obj_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> bool
+fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_t: &TType, dst_t: &TType, target: &Expr, label: &str, ctx: &mut CheckContext)
 {
-    if matches!(obj_t, TType::Unknown)
+    let (vt, span_e) = match (op, rhs)
     {
-        ctx.expr_error(expr, "TY205", "Cannot mutate 'unknown' without narrowing");
-        return false;
-    }
-    if is_possibly_none(obj_t)
-    {
-        ctx.expr_error(expr, "TY206", "Cannot mutate possibly None value");
-        return false;
-    }
-    true
+        (Some(op_s), Ok(v)) => { let r = check_expr(v, ctx, None); (aug_binop(op_s).map(|b| check_bin_op(b, read_t, &r, v, target, ctx)).unwrap_or(TType::Unknown), v) }
+        (None, Ok(v)) => (check_expr(v, ctx, Some(dst_t)), v),
+        (_, Err((t, e))) => (t.clone(), e),
+    };
+    if !is_assignable(&vt, dst_t, &ctx.type_env) { ctx.expr_error(span_e, "TY204", format!("{label} expects '{}'", format_type(dst_t))); }
 }
 
-fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, value: &Expr, ctx: &mut CheckContext)
+fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, ctx: &mut CheckContext)
 {
-    let raw = check_expr(obj_expr, ctx, None);
-    let obj_t = resolve_type(&raw, &ctx.type_env);
-    if !check_target_usable(&obj_t, obj_expr, ctx)
+    let obj_t = resolve_type(&check_expr(obj_expr, ctx, None), &ctx.type_env);
+    let bad = matches!(obj_t, TType::Never)
+        || (matches!(obj_t, TType::Unknown) && { ctx.expr_error(obj_expr, "TY205", "Cannot mutate 'unknown' without narrowing"); true })
+        || (is_possibly_none(&obj_t) && { ctx.expr_error(obj_expr, "TY206", "Cannot mutate possibly None value"); true });
+    if bad { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    let (frozen, prop_opt) = inspect_class_attr(&obj_t, attr, &ctx.type_env, &mut BTreeSet::new());
+    if frozen { ctx.expr_error(target, "TY204", format!("Cannot assign to field '{attr}' of frozen dataclass")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    if let Some((owner, prop)) = prop_opt
     {
-        check_expr(value, ctx, None);
+        if prop.is_private && ctx.in_class.as_deref() != Some(owner.as_str()) { ctx.expr_error(target, "TY211", format!("Member '{attr}' is private to class '{owner}'")); }
+        if !prop.has_setter { ctx.expr_error(target, "TY204", format!("Property '{attr}' has no setter")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+        let set_t = prop.setter_ty.as_ref().unwrap_or(&prop.ty);
+        check_rhs_assign(rhs, op, &prop.ty, set_t, target, &format!("Property '{attr}'"), ctx);
         return;
     }
     let attr_t = resolve_attribute(&obj_t, attr, target, ctx);
-    if matches!(attr_t, TType::Never)
-    {
-        check_expr(value, ctx, None);
-        return;
-    }
-    let val_t = check_expr(value, ctx, Some(&attr_t));
-    if !is_assignable(&val_t, &attr_t, &ctx.type_env)
-    {
-        ctx.expr_error(value, "TY204", format!("Attribute '{attr}' expects '{}'", format_type(&attr_t)));
-    }
+    if matches!(attr_t, TType::Never) { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    check_rhs_assign(rhs, op, &attr_t, &attr_t, target, &format!("Attribute '{attr}'"), ctx);
 }
 
-fn assign_unpack(elts: &[Expr], val_t: &TType, span: Span, ctx: &mut CheckContext)
+/// Check `del target` (`#8`, `#26`, `#50`).
+pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
 {
-    let elem_ts: Vec<TType> = match val_t
+    match &target.kind
     {
-        TType::Tuple { elems, variadic: false } if elems.len() == elts.len() => elems.clone(),
-        _ => vec![TType::Unknown; elts.len()],
-    };
-    for (sub, et) in elts.iter().zip(elem_ts.iter())
-    {
-        if let ExprKind::Name(id) = &sub.kind
+        ExprKind::Name(id) =>
         {
-            match ctx.scopes.lookup(ctx.scope, id).cloned()
+            if !check_not_const_rebind(id, target.span, ctx) { return; }
+            if ctx.scopes.lookup(ctx.scope, id).is_none()
             {
-                None => ctx.span_error(span, "TY202", format!("Undeclared variable '{id}'")),
-                Some(sym) if sym.kind == SymbolKind::Const => ctx.span_error(span, "TY203", format!("Cannot reassign const '{id}'")),
-                Some(sym) if !is_assignable(et, &sym.ty, &ctx.type_env) =>
-                {
-                    ctx.span_error(span, "TY204", format!("Incompatible unpack type for '{id}'"));
-                }
-                _ => {}
+                if lookup_builtin_value(id).is_some() { ctx.expr_error(target, "TY203", format!("Cannot delete built-in '{id}'")); }
+                else { ctx.expr_error(target, "TY202", format!("Undeclared variable '{id}'")); }
             }
-            ctx.facts = drop_var_facts(&ctx.facts, id);
+            else { ctx.facts = drop_var_facts(&ctx.facts, id); ctx.unassigned.insert(id.clone()); }
         }
+        ExprKind::Subscript { value: cont, slice } =>
+        {
+            let Some(ct) = check_sub_usable(cont, "delete from", ctx) else { return; };
+            match slice.as_ref()
+            {
+                SubscriptSlice::Index(idx) => { check_expr(idx, ctx, None); }
+                SubscriptSlice::Slice { lower, upper, step } => for p in [lower, upper, step].into_iter().flatten() { check_expr(p, ctx, None); },
+            }
+            if matches!(ct, TType::Tuple { .. } | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes))
+            {
+                ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct)));
+            }
+            if let ExprKind::Name(d) = &cont.kind { ctx.facts.dict_keys.remove(d); }
+        }
+        ExprKind::Attribute { value: obj, attr } =>
+        {
+            let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env);
+            if inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new()).0 { ctx.expr_error(target, "TY204", format!("Cannot delete field '{attr}' of frozen dataclass")); }
+            else { resolve_attribute(&ot, attr, target, ctx); }
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => for e in es { check_del_target(e, ctx); },
+        _ => ctx.expr_error(target, "TY204", "Invalid del target"),
     }
 }

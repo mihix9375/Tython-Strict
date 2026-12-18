@@ -12,7 +12,7 @@ use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{Expr, ExprKind, StmtKind, TypeNode};
 use crate::syntax::parse_source;
 use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::TType;
+use crate::types::typesys::{FieldSpec, TType, TypedDictShape};
 
 /// Parse a `.pyi` stub file on disk into exported symbols, `TypeEnv`, and diagnostics.
 pub fn load_pyi_symbols(path: &Path) -> (HashMap<String, Symbol>, TypeEnv, Vec<Diagnostic>)
@@ -54,11 +54,12 @@ pub fn parse_pyi_str(source: &str, filename: &str) -> (HashMap<String, Symbol>, 
             }
             StmtKind::Assign { target, value, op: None } =>
             {
-                if let (ExprKind::Name(t_name), ExprKind::Call { func, .. }) =
-                    (&target.kind, &value.kind)
+                if let (ExprKind::Name(t_name), ExprKind::Call { func, .. }) = (&target.kind, &value.kind)
                 {
                     let head = expr_chain(func).unwrap_or_default();
-                    if strip_typing_prefix(&head) == "TypeVar" { known_tv.insert(t_name.clone()); }
+                    let stripped = strip_typing_prefix(&head);
+                    if stripped == "TypeVar" { known_tv.insert(t_name.clone()); }
+                    else if stripped == "TypedDict" { type_env.insert(t_name.clone(), TType::TypeRef(t_name.clone())); }
                 }
             }
             _ => {}
@@ -78,21 +79,29 @@ pub fn parse_pyi_str(source: &str, filename: &str) -> (HashMap<String, Symbol>, 
                 type_env.insert(name.clone(), ty.clone());
                 symbols.insert(name.clone(), Symbol::new(name, ty, SymbolKind::TypeAlias, line, col, false));
             }
+            StmtKind::Assign { target: Expr { kind: ExprKind::Name(t_name), .. }, value, op: None } =>
+            {
+                if let Some(td_ty) = try_functional_typed_dict(t_name, value, &type_env, &known_tv)
+                {
+                    type_env.insert(t_name.clone(), td_ty.clone());
+                    symbols.insert(t_name.clone(), Symbol::new(t_name, td_ty, SymbolKind::TypeAlias, line, col, false));
+                }
+            }
             StmtKind::VarDecl { name, type_ann: Some(ann), value, .. } =>
             {
                 bind_ann_var(name, ann, value.as_ref(), line, col, &mut type_env, &mut symbols, &known_tv);
             }
-            StmtKind::FuncDef { name, type_params, params, ret, .. } =>
+            StmtKind::FuncDef { name, type_params, params, ret, is_async, .. } =>
             {
-                let fn_t = resolve_pyi_func(name, type_params, params, ret.as_ref(), &type_env, &known_tv, None);
+                let fn_t = resolve_pyi_func(name, type_params, params, ret.as_ref(), *is_async, false, false, &type_env, &known_tv, None);
                 symbols.insert(name.clone(), Symbol::new(name, TType::Func(fn_t), SymbolKind::Func, line, col, false));
             }
-            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, .. } =>
+            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, .. } =>
             {
-                let (cls_t, kind) =
-                    resolve_pyi_class(name, type_params, bases, fields, methods, body, &type_env, &known_tv);
+                let (cls_t, kind) = resolve_pyi_class(name, type_params, bases, fields, methods, body, decorators, &type_env, &known_tv);
                 type_env.insert(name.clone(), cls_t.clone());
-                symbols.insert(name.clone(), Symbol::new(name, cls_t, kind, line, col, false));
+                let sym_t = if kind == SymbolKind::Class { TType::Type(Box::new(cls_t)) } else { cls_t };
+                symbols.insert(name.clone(), Symbol::new(name, sym_t, kind, line, col, false));
             }
             _ => {}
         }
@@ -100,16 +109,32 @@ pub fn parse_pyi_str(source: &str, filename: &str) -> (HashMap<String, Symbol>, 
     (symbols, type_env, Vec::new())
 }
 
+fn try_functional_typed_dict(
+    name: &str, value: &Expr, type_env: &TypeEnv, known_tv: &BTreeSet<String>,
+) -> Option<TType>
+{
+    let ExprKind::Call { func, args, keywords } = &value.kind else { return None; };
+    let head = expr_chain(func)?;
+    if strip_typing_prefix(&head) != "TypedDict" || args.len() < 2 { return None; }
+    let ExprKind::Dict(entries) = &args[1].kind else { return None; };
+    let total = !keywords.iter().any(|(k, v)|
+    {
+        k.as_deref() == Some("total") && matches!(&v.kind, ExprKind::Bool(false))
+    });
+    let mut fields = Vec::new();
+    for (k_opt, val_expr) in entries
+    {
+        let Some(Expr { kind: ExprKind::Str(key_s), .. }) = k_opt else { continue; };
+        let ft = resolve_pyi_expr(val_expr, type_env, known_tv, None);
+        fields.push(FieldSpec::new(key_s.clone(), ft, total, false));
+    }
+    Some(TType::TypedDict(TypedDictShape { name: Some(name.to_string()), fields }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bind_ann_var(
-    name: &str,
-    ann: &TypeNode,
-    value: Option<&Expr>,
-    line: usize,
-    col: usize,
-    type_env: &mut TypeEnv,
-    symbols: &mut HashMap<String, Symbol>,
-    known_tv: &BTreeSet<String>,
+    name: &str, ann: &TypeNode, value: Option<&Expr>, line: usize, col: usize,
+    type_env: &mut TypeEnv, symbols: &mut HashMap<String, Symbol>, known_tv: &BTreeSet<String>,
 )
 {
     let base = type_node_base_name(ann);

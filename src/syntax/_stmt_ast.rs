@@ -12,12 +12,24 @@ pub enum VarKind
     Let,
 }
 
+/// Calling-convention kind of a function or method parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamKind
+{
+    PosOnly,
+    PosOrKw,
+    VarArgs,
+    KwOnly,
+    KwArgs,
+}
+
 /// Function or method parameter AST node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamNode
 {
     pub id: NodeId,
     pub name: String,
+    pub kind: ParamKind,
     pub type_ann: Option<TypeNode>,
     pub default: Option<Expr>,
     pub span: Span,
@@ -69,6 +81,14 @@ pub struct MatchCase
     pub span: Span,
 }
 
+/// Single `context [as target]` item inside a `with` statement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WithItem
+{
+    pub context: Expr,
+    pub target: Option<Expr>,
+}
+
 /// Statement AST node with unique `NodeId` and 1-based `Span`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stmt
@@ -82,16 +102,8 @@ pub struct Stmt
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind
 {
-    Import
-    {
-        names: Vec<(String, Option<String>)>,
-    },
-    ImportFrom
-    {
-        module: String,
-        names: Vec<(String, Option<String>)>,
-        level: usize,
-    },
+    Import { names: Vec<(String, Option<String>)> },
+    ImportFrom { module: String, names: Vec<(String, Option<String>)>, level: usize },
     TypeAlias
     {
         name: String,
@@ -137,48 +149,20 @@ pub enum StmtKind
         value: Option<Expr>,
         is_private: bool,
     },
-    Assign
-    {
-        target: Expr,
-        value: Expr,
-        op: Option<String>,
-    },
-    Return
-    {
-        value: Option<Expr>,
-    },
-    Raise
-    {
-        exc: Option<Expr>,
-    },
-    If
-    {
-        test: Expr,
-        body: Vec<Stmt>,
-        orelse: Vec<Stmt>,
-    },
-    While
-    {
-        test: Expr,
-        body: Vec<Stmt>,
-    },
-    For
-    {
-        target: Expr,
-        iter_expr: Expr,
-        body: Vec<Stmt>,
-    },
-    Try
-    {
-        body: Vec<Stmt>,
-        handlers: Vec<TryHandler>,
-        finalbody: Vec<Stmt>,
-    },
-    Match
-    {
-        subject: Expr,
-        cases: Vec<MatchCase>,
-    },
+    Assign { target: Expr, value: Expr, op: Option<String> },
+    AssignChain { targets: Vec<Expr>, value: Expr },
+    Return { value: Option<Expr> },
+    Raise { exc: Option<Expr>, cause: Option<Expr> },
+    Assert { test: Expr, msg: Option<Expr> },
+    Del { targets: Vec<Expr> },
+    Global(Vec<String>),
+    Nonlocal(Vec<String>),
+    With { items: Vec<WithItem>, body: Vec<Stmt> },
+    If { test: Expr, body: Vec<Stmt>, orelse: Vec<Stmt> },
+    While { test: Expr, body: Vec<Stmt> },
+    For { target: Expr, iter_expr: Expr, body: Vec<Stmt>, orelse: Vec<Stmt> },
+    Try { body: Vec<Stmt>, handlers: Vec<TryHandler>, orelse: Vec<Stmt>, finalbody: Vec<Stmt> },
+    Match { subject: Expr, cases: Vec<MatchCase> },
     ExprStmt(Expr),
     Pass,
     Break,

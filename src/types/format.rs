@@ -29,6 +29,12 @@ pub fn format_type(ty: &TType) -> String
         TType::List(e) => format!("list[{}]", format_type(e)),
         TType::Set(e) => format!("set[{}]", format_type(e)),
         TType::Dict(k, v) => format!("dict[{}, {}]", format_type(k), format_type(v)),
+        TType::Range => "range".to_string(),
+        TType::Iterable(e) => format!("Iterable[{}]", format_type(e)),
+        TType::Iterator(e) => format!("Iterator[{}]", format_type(e)),
+        TType::DictView(e) => format!("DictView[{}]", format_type(e)),
+        TType::Awaitable(e) => format!("Awaitable[{}]", format_type(e)),
+        TType::Type(e) => format!("type[{}]", format_type(e)),
         TType::Tuple { elems, variadic } =>
         {
             let inner: Vec<String> = elems.iter().map(format_type).collect();
@@ -53,10 +59,13 @@ pub fn format_type(ty: &TType) -> String
         TType::Func(fn_t) =>
         {
             let args: Vec<String> = fn_t.params.iter().map(|p| format_type(&p.ty)).collect();
-            format!("Callable[[{}], {}]", args.join(", "), format_type(&fn_t.ret))
+            let ret_s = if fn_t.is_async { format!("Awaitable[{}]", format_type(&fn_t.ret)) }
+            else { format_type(&fn_t.ret) };
+            format!("Callable[[{}], {ret_s}]", args.join(", "))
         }
         TType::Interface(i) => i.name.clone(),
         TType::Class(c) => c.name.clone(),
         TType::Module(m) => format!("module {:?}", m.name),
+        TType::Super(name) => format!("super[{name}]"),
     }
 }

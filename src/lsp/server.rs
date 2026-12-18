@@ -175,9 +175,20 @@ fn initialize_payload() -> JsonValue
     JsonValue::obj(vec![("capabilities", caps), ("serverInfo", info)])
 }
 
-/// Run `TythonLanguageServer` over buffered standard `stdin` and `stdout`.
+/// Run `TythonLanguageServer` over buffered standard `stdin` and `stdout` (16 MiB stack).
 pub fn serve_stdio() -> i32
 {
-    let (stdin, stdout) = (io::stdin(), io::stdout());
-    TythonLanguageServer::new(BufReader::new(stdin.lock()), BufWriter::new(stdout.lock())).serve()
+    let run = ||
+    {
+        let (stdin, stdout) = (io::stdin(), io::stdout());
+        TythonLanguageServer::new(BufReader::new(stdin.lock()), BufWriter::new(stdout.lock())).serve()
+    };
+    match std::thread::Builder::new()
+        .name("tython-lsp".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run)
+    {
+        Ok(handle) => handle.join().unwrap_or(1),
+        Err(_) => run(),
+    }
 }

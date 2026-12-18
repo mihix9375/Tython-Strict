@@ -80,6 +80,21 @@ pub(super) fn parse_interface(
     }
     let mut fields = Vec::new();
     let mut methods = Vec::new();
+    parser.enter_depth(span)?;
+    let res = parse_interface_body(parser, &mut fields, &mut methods);
+    parser.exit_depth();
+    res?;
+    let id = parser.alloc();
+    Ok(Stmt { id, span, kind: StmtKind::InterfaceDef { name, type_params, fields, methods, is_private: false } })
+}
+
+fn parse_interface_body(
+    parser: &mut Parser<'_>,
+    fields: &mut Vec<InterfaceField>,
+    methods: &mut Vec<InterfaceMethod>,
+) -> Result<(), Vec<Diagnostic>>
+{
+    let filename = parser.filename;
     parser.expect_indent()?;
     while !parser.consume_dedent()
     {
@@ -92,8 +107,8 @@ pub(super) fn parse_interface(
         if rest.len() == 1 && rest[0].lexeme == "pass" { continue; }
         if rest[0].lexeme == "def"
         {
-            let fn_stmt = parse_func_def(parser, rest, vec![], false, rest[0].span)?;
-            if let StmtKind::FuncDef { name: mname, params, ret, body, .. } = fn_stmt.kind
+            let mut fn_stmt = parse_func_def(parser, rest, vec![], false, rest[0].span)?;
+            if let StmtKind::FuncDef { name: mname, params, ret, body, .. } = std::mem::replace(&mut fn_stmt.kind, StmtKind::Pass)
             {
                 if !is_valid_interface_body(&body)
                 {
@@ -105,6 +120,5 @@ pub(super) fn parse_interface(
         }
         else { fields.push(parse_interface_field(rest, filename, false, &mut parser.next_id)?); }
     }
-    let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::InterfaceDef { name, type_params, fields, methods, is_private: false } })
+    Ok(())
 }

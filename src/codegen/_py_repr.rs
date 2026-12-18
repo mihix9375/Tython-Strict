@@ -1,7 +1,7 @@
 //! Python literal, string, bytes, and f-string formatting helpers.
 
 use crate::codegen::expr_emit::emit_expr;
-use crate::syntax::ast::FStringPart;
+use crate::syntax::ast::{ExprKind, FStringPart};
 use crate::types::{LiteralVal, Primitive};
 
 /// Return the canonical Python runtime/annotation name for a `Primitive`.
@@ -83,22 +83,19 @@ pub fn emit_fstring(parts: &[FStringPart]) -> String
     {
         match part
         {
-            FStringPart::Literal(lit) =>
+            FStringPart::Literal(lit) => emit_fstring_lit(lit, &mut out),
+            FStringPart::Interp { expr, conversion, fmt_spec } =>
             {
-                for ch in lit.chars()
+                let mut rendered = emit_expr(expr);
+                if matches!(&expr.kind, ExprKind::Lambda { .. })
                 {
-                    if ch == '{' { out.push_str("{{"); }
-                    else if ch == '}' { out.push_str("}}"); }
-                    else { push_escaped_char(&mut out, ch, '"', false); }
+                    rendered = format!("({rendered})");
                 }
-            }
-            FStringPart::Interp { expr, fmt_spec } =>
-            {
-                let rendered = emit_expr(expr);
                 out.push('{');
                 if rendered.starts_with('{') { out.push(' '); }
                 out.push_str(&rendered);
-                if rendered.starts_with('{') { out.push(' '); }
+                if rendered.ends_with('}') { out.push(' '); }
+                if let Some(conv) = conversion { out.push('!'); out.push(*conv); }
                 if let Some(spec) = fmt_spec
                 {
                     out.push(':');
@@ -110,6 +107,35 @@ pub fn emit_fstring(parts: &[FStringPart]) -> String
     }
     out.push('"');
     out
+}
+
+fn emit_fstring_lit(lit: &str, out: &mut String)
+{
+    let bytes = lit.as_bytes();
+    let mut i = 0;
+    while i < bytes.len()
+    {
+        if lit[i..].starts_with("\\N{")
+        {
+            if let Some(rel) = lit[i + 3..].find('}')
+            {
+                let name = &lit[i + 3..i + 3 + rel];
+                let valid = !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-');
+                if valid
+                {
+                    out.push_str(&lit[i..=i + 3 + rel]);
+                    i += 4 + rel;
+                    continue;
+                }
+            }
+        }
+        let ch = lit[i..].chars().next().unwrap_or('\0');
+        if ch == '{' { out.push_str("{{"); }
+        else if ch == '}' { out.push_str("}}"); }
+        else { push_escaped_char(out, ch, '"', false); }
+        i += ch.len_utf8();
+    }
 }
 
 fn push_escaped_char(out: &mut String, ch: char, quote: char, ascii_only: bool)

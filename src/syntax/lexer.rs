@@ -7,7 +7,7 @@ use crate::syntax::token::{Span, Token, TokenKind};
 
 const THREE_OPS: &[&str] = &["...", "//=", "**=", ">>=", "<<="];
 const TWO_OPS: &[&str] = &[
-    "->", "//", "**", "==", "!=", "<=", ">=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=",
+    "->", ":=", "//", "**", "==", "!=", "<=", ">=", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=",
     "|=", "^=", "@=",
 ];
 const ONE_OPS: &[char] = &[
@@ -18,7 +18,7 @@ const ONE_OPS: &[char] = &[
 /// Tokenize a Tython source string into a stream ending with `TokenKind::Eof`.
 pub fn tokenize(source: &str, filename: &str) -> Result<Vec<Token>, Vec<Diagnostic>>
 {
-    let norm = source.replace("\r\n", "\n").replace('\r', "\n");
+    let norm = source.strip_prefix('\u{FEFF}').unwrap_or(source).replace("\r\n", "\n").replace('\r', "\n");
     let mut cur = LexCursor { src: &norm, pos: 0, line: 1, col: 1, filename };
     let mut tokens: Vec<Token> = Vec::new();
     let mut indents: Vec<usize> = vec![0];

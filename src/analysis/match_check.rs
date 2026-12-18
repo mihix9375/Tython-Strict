@@ -1,14 +1,13 @@
 //! Type checking and exhaustiveness analysis for Tython `match` / `case` statements.
 
-use std::collections::HashSet;
-
-use crate::analysis::_ctrl_check::assigned_names;
-use crate::analysis::_match_patterns::analyze_pattern;
+use crate::analysis::_flow_merge::{filter_flow_to_scope, join_flow, save_flow, FlowState};
+use crate::analysis::_match_patterns::{analyze_pattern, covers_all_int, strip_covered_int};
+use crate::analysis::_scope_checks::check_not_const_rebind;
 use crate::analysis::builtins::resolve_type_expr;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::module_loader::ModuleLoader;
-use crate::analysis::narrowing::{combine_facts, drop_var_facts, extract_narrowing};
+use crate::analysis::narrowing::{block_terminates_with_never, combine_facts, extract_narrowing};
 use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::stmt_check::check_block;
 use crate::syntax::ast::{ExprKind, Stmt, StmtKind};
@@ -16,67 +15,76 @@ use crate::types::format::format_type;
 use crate::types::subtyping::resolve_type;
 use crate::types::typesys::TType;
 
-/// Check a `StmtKind::Match`, narrow subject and bindings, and verify exhaustiveness (`TY210`).
+/// Check a `StmtKind::Match`, narrow subject and bindings, join branch facts, and verify `TY210`.
 pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
 {
     let StmtKind::Match { subject, cases } = &stmt.kind else { return; };
     let raw_subj = check_expr(subject, ctx, None);
-    let subj_t = resolve_type(&raw_subj, &ctx.type_env);
-    let mut remaining = subj_t;
-    let subj_name = match &subject.kind
-    {
-        ExprKind::Name(id) => Some(id.clone()),
-        _ => None,
-    };
-    let mut assigned: HashSet<String> = HashSet::new();
-    let base_facts = ctx.facts.clone();
+    let mut remaining = resolve_type(&raw_subj, &ctx.type_env);
+    let subj_name = match &subject.kind { ExprKind::Name(id) => Some(id.clone()), _ => None };
+    let base_flow = save_flow(ctx);
+    let mut non_term_flows: Vec<FlowState> = Vec::new();
+    let mut int_cov = false;
 
     for case in cases
     {
         let res = analyze_pattern(&case.pattern, &remaining, ctx);
         let case_scope = ctx.child_scope();
+        let mut arm_unassigned = base_flow.unassigned.clone();
         for (b_name, b_type) in &res.bindings
         {
-            ctx.scopes.define(
-                case_scope,
-                Symbol::new(b_name, b_type.clone(), SymbolKind::Let, case.span.line, case.span.col, false),
-            );
-        }
-        let mut facts = base_facts.clone();
-        if let Some(ref sname) = subj_name
-        {
-            facts.var_types.insert(sname.clone(), res.matched.clone());
-            if !res.dict_keys.is_empty()
+            if check_not_const_rebind(b_name, case.pattern.span, ctx)
             {
-                facts.dict_keys.entry(sname.clone()).or_default().extend(res.dict_keys.iter().cloned());
+                arm_unassigned.remove(b_name);
+                ctx.scopes.define(case_scope, Symbol::new(b_name, b_type.clone(), SymbolKind::Let, case.span.line, case.span.col, false));
             }
         }
-        ctx.with_facts_scope(case_scope, facts, |c|
+        let mut arm_facts = base_flow.facts.clone();
+        if let Some(ref sname) = subj_name
+        {
+            if !matches!(res.matched, TType::Never) { arm_facts.var_types.insert(sname.clone(), res.matched.clone()); }
+            if !res.dict_keys.is_empty() { arm_facts.dict_keys.entry(sname.clone()).or_default().extend(res.dict_keys.iter().cloned()); }
+        }
+        ctx.unassigned = arm_unassigned;
+        let arm_exit = ctx.with_facts_scope(case_scope, arm_facts, |c|
         {
             if let Some(guard) = &case.guard
             {
                 check_expr(guard, c, None);
-                let (then_f, _) = extract_narrowing(
-                    guard, &|n| c.lookup_var(n), &|e| resolve_type_expr(e, c), &c.type_env,
-                );
-                c.facts = combine_facts(&c.facts, &then_f);
+                let (tf, _) = extract_narrowing(guard, &|n| c.lookup_var(n), &|e| resolve_type_expr(e, c), &c.type_env);
+                c.facts = combine_facts(&c.facts, &tf);
             }
             check_block(&case.body, c, loader);
+            save_flow(c)
         });
-        if case.guard.is_none() { remaining = res.remaining; }
-        assigned.extend(assigned_names(&case.body));
+        let arm_term = block_terminates_with_never(&case.body, &ctx.exhausted_matches, &ctx.expr_types);
+        if !arm_term
+        {
+            non_term_flows.push(filter_flow_to_scope(arm_exit, case_scope, &base_flow.unassigned, ctx));
+        }
+        if case.guard.is_none()
+        {
+            if covers_all_int(&case.pattern, ctx) { int_cov = true; }
+            remaining = res.remaining;
+            if int_cov { remaining = strip_covered_int(remaining, &ctx.type_env); }
+        }
     }
 
-    if !matches!(remaining, TType::Never)
+    let exhausted = matches!(remaining, TType::Never);
+    if !exhausted
     {
         ctx.span_error(stmt.span, "TY210", format!("Non-exhaustive match; unhandled type: {}", format_type(&remaining)));
+        let mut fall = base_flow.clone();
+        if let Some(ref sname) = subj_name { fall.facts.var_types.insert(sname.clone(), remaining); }
+        non_term_flows.push(fall);
     }
-    else
-    {
-        ctx.exhausted_matches.insert(stmt.id);
-    }
+    else { ctx.exhausted_matches.insert(stmt.id); }
 
-    let mut next_facts = base_facts;
-    for name in assigned { next_facts = drop_var_facts(&next_facts, &name); }
-    ctx.facts = next_facts;
+    let merged = if let Some((first, rest)) = non_term_flows.split_first()
+    {
+        rest.iter().fold(first.clone(), |acc, f| join_flow(&acc, f, ctx))
+    }
+    else { base_flow };
+    ctx.facts = merged.facts;
+    ctx.unassigned = merged.unassigned;
 }

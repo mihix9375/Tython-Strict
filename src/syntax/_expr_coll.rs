@@ -9,8 +9,17 @@ use crate::syntax::expr_parser::parse_single_expr;
 /// Parse `(...)`: empty tuple, grouped expr, tuple, or generator expression.
 pub(super) fn parse_paren_expr(c: &mut TokCursor<'_>) -> Result<ExprKind, Vec<Diagnostic>>
 {
+    let span = c.prev_span();
+    let mut g = c.guard_depth(span)?;
+    let c = &mut *g;
     if c.match_op(")") { return Ok(ExprKind::Tuple(Vec::new())); }
-    let first = parse_star_or_expr(c)?;
+    let mut first = if c.match_op("*") { parse_starred(c)? } else { parse_single_expr(c)? };
+    if c.match_op(")") { return Ok(std::mem::replace(&mut first.kind, ExprKind::NoneLit)); }
+    finish_paren_tail(c, first)
+}
+
+fn finish_paren_tail(c: &mut TokCursor<'_>, first: Expr) -> Result<ExprKind, Vec<Diagnostic>>
+{
     if matches!(c.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
     {
         let gens = parse_comprehensions(c)?;
@@ -28,14 +37,24 @@ pub(super) fn parse_paren_expr(c: &mut TokCursor<'_>) -> Result<ExprKind, Vec<Di
         return Ok(ExprKind::Tuple(items));
     }
     c.expect_op(")")?;
-    Ok(first.kind)
+    let mut e = first;
+    Ok(std::mem::replace(&mut e.kind, ExprKind::NoneLit))
 }
 
 /// Parse `[...]`: list literal or list comprehension.
 pub(super) fn parse_list_expr(c: &mut TokCursor<'_>) -> Result<ExprKind, Vec<Diagnostic>>
 {
+    let span = c.prev_span();
+    let mut g = c.guard_depth(span)?;
+    let c = &mut *g;
     if c.match_op("]") { return Ok(ExprKind::List(Vec::new())); }
-    let first = parse_star_or_expr(c)?;
+    let first = if c.match_op("*") { parse_starred(c)? } else { parse_single_expr(c)? };
+    if c.match_op("]") { return Ok(ExprKind::List(vec![first])); }
+    finish_list_tail(c, first)
+}
+
+fn finish_list_tail(c: &mut TokCursor<'_>, first: Expr) -> Result<ExprKind, Vec<Diagnostic>>
+{
     if matches!(c.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
     {
         let gens = parse_comprehensions(c)?;
@@ -55,24 +74,34 @@ pub(super) fn parse_list_expr(c: &mut TokCursor<'_>) -> Result<ExprKind, Vec<Dia
 /// Parse `{...}`: empty dict, dict literal, dict comprehension, set, or set comprehension.
 pub(super) fn parse_brace_expr(c: &mut TokCursor<'_>) -> Result<ExprKind, Vec<Diagnostic>>
 {
-    if c.match_op("}") { return Ok(ExprKind::Dict(Vec::new())); }
-    if c.match_op("**")
+    let span = c.prev_span();
+    let mut g = c.guard_depth(span)?;
+    if g.match_op("}") { return Ok(ExprKind::Dict(Vec::new())); }
+    if g.match_op("**")
     {
-        let val = parse_single_expr(c)?;
-        return finish_dict_items(c, vec![(None, val)]);
+        let val = parse_single_expr(&mut g)?;
+        return finish_dict_items(&mut g, vec![(None, val)]);
     }
-    let first = parse_star_or_expr(c)?;
-    if c.match_op(":")
+    let first = if g.match_op("*") { parse_starred(&mut g)? } else { parse_single_expr(&mut g)? };
+    if g.match_op(":") { return parse_dict_after_colon(&mut g, first); }
+    finish_set_tail(&mut g, first)
+}
+
+fn parse_dict_after_colon(c: &mut TokCursor<'_>, first: Expr) -> Result<ExprKind, Vec<Diagnostic>>
+{
+    let val = parse_single_expr(c)?;
+    if c.match_op("}") { return Ok(ExprKind::Dict(vec![(Some(first), val)])); }
+    if matches!(c.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
     {
-        let val = parse_single_expr(c)?;
-        if matches!(c.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
-        {
-            let gens = parse_comprehensions(c)?;
-            c.expect_op("}")?;
-            return Ok(ExprKind::DictComp { key: Box::new(first), value: Box::new(val), generators: gens });
-        }
-        return finish_dict_items(c, vec![(Some(first), val)]);
+        let gens = parse_comprehensions(c)?;
+        c.expect_op("}")?;
+        return Ok(ExprKind::DictComp { key: Box::new(first), value: Box::new(val), generators: gens });
     }
+    finish_dict_items(c, vec![(Some(first), val)])
+}
+
+fn finish_set_tail(c: &mut TokCursor<'_>, first: Expr) -> Result<ExprKind, Vec<Diagnostic>>
+{
     if matches!(c.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
     {
         let gens = parse_comprehensions(c)?;
@@ -97,10 +126,7 @@ fn finish_dict_items(
     while c.match_op(",")
     {
         if c.match_op("}") { return Ok(ExprKind::Dict(entries)); }
-        if c.match_op("**")
-        {
-            entries.push((None, parse_single_expr(c)?));
-        }
+        if c.match_op("**") { entries.push((None, parse_single_expr(c)?)); }
         else
         {
             let k = parse_single_expr(c)?;
@@ -113,15 +139,17 @@ fn finish_dict_items(
     Ok(ExprKind::Dict(entries))
 }
 
+fn parse_starred(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+{
+    let s = c.prev_span();
+    let inner = parse_single_expr(c)?;
+    let span = s.to(inner.span);
+    let id = c.alloc();
+    Ok(Expr { id, span, kind: ExprKind::Starred(Box::new(inner)) })
+}
+
 fn parse_star_or_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
-    if c.match_op("*")
-    {
-        let s = c.prev_span();
-        let inner = parse_single_expr(c)?;
-        let span = s.to(inner.span);
-        let id = c.alloc();
-        return Ok(Expr { id, span, kind: ExprKind::Starred(Box::new(inner)) });
-    }
+    if c.match_op("*") { return parse_starred(c); }
     parse_single_expr(c)
 }

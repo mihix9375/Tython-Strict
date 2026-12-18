@@ -3,19 +3,58 @@
 use std::collections::HashMap;
 
 use crate::analysis::_ops_check::widen_literal;
-use crate::analysis::builtins::is_possibly_none;
+use crate::analysis::builtins::{is_possibly_none, resolve_type_expr};
+use crate::analysis::call_check::check_call_expr;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
+use crate::analysis::narrowing::filter_type;
+use crate::analysis::type_subst::collect_class_members;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, FieldSpec, Primitive, TType};
+
+fn single_iter_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
+{
+    match widen_literal(&resolve_type(ty, env))
+    {
+        TType::Never => Some(TType::Never),
+        TType::List(e) | TType::Set(e) | TType::Iterable(e)
+        | TType::Iterator(e) | TType::DictView(e) => Some(*e),
+        TType::Dict(k, _) => Some(*k),
+        TType::Range | TType::Primitive(Primitive::Bytes) => Some(TType::int()),
+        TType::TypedDict(_) | TType::Primitive(Primitive::Str) => Some(TType::str()),
+        TType::Tuple { elems, .. } => Some(if elems.is_empty() { TType::Never } else { make_union(elems) }),
+        TType::Union(ms) =>
+        {
+            let mut out = Vec::with_capacity(ms.len());
+            for m in ms { out.push(single_iter_elem(&m, env)?); }
+            Some(make_union(out))
+        }
+        other @ (TType::Class(_) | TType::Interface(_)) =>
+        {
+            let (_, methods) = collect_class_members(&other, env);
+            let iter_fn = methods.get("__iter__")?;
+            let ret = resolve_type(&iter_fn.ret, env);
+            match ret
+            {
+                TType::Iterator(e) | TType::Iterable(e) | TType::List(e)
+                | TType::Set(e) | TType::DictView(e) => Some(*e),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
 
 /// Extract element type of an iterable or emit `TY205`/`TY206`/`TY204`.
 pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     let res = widen_literal(&resolve_type(ty, &ctx.type_env));
-    if matches!(res, TType::Unknown)
+    if matches!(res, TType::Never) { return TType::Never; }
+    let has_unk = matches!(res, TType::Unknown)
+        || matches!(&res, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Unknown)));
+    if has_unk
     {
         ctx.expr_error(expr, "TY205", "Cannot iterate over 'unknown' without narrowing");
         return TType::Unknown;
@@ -25,19 +64,9 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
         ctx.expr_error(expr, "TY206", format!("Cannot iterate over possibly None '{}'", format_type(&res)));
         return TType::Unknown;
     }
-    match res
-    {
-        TType::List(e) | TType::Set(e) => *e,
-        TType::Dict(k, _) => *k,
-        TType::TypedDict(_) | TType::Primitive(Primitive::Str) => TType::str(),
-        TType::Primitive(Primitive::Bytes) => TType::int(),
-        TType::Tuple { elems, .. } => if elems.is_empty() { TType::Never } else { make_union(elems) },
-        other =>
-        {
-            ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&other)));
-            TType::Unknown
-        }
-    }
+    if let Some(elem) = single_iter_elem(&res, &ctx.type_env) { return elem; }
+    ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
+    TType::Unknown
 }
 
 /// Special-case `dict.get()` and `TypedDictShape.get()` for accurate optional return types.
@@ -98,4 +127,56 @@ pub(crate) fn check_dict_get(
         }
         _ => None,
     }
+}
+
+/// Check `await expr`: require `ctx.in_async` and unwrap `Awaitable[T]` (`#35`).
+pub(crate) fn check_await(sub: &Expr, expr: &Expr, ctx: &mut CheckContext) -> TType
+{
+    if !ctx.in_async { ctx.expr_error(expr, "TY204", "'await' outside async function"); }
+    let res = resolve_type(&check_expr(sub, ctx, None), &ctx.type_env);
+    match res
+    {
+        TType::Never => TType::Never,
+        TType::Awaitable(inner) => *inner,
+        TType::Union(ms) if ms.iter().all(|m| matches!(resolve_type(m, &ctx.type_env), TType::Awaitable(_))) =>
+            make_union(ms.into_iter().filter_map(|m| if let TType::Awaitable(i) = resolve_type(&m, &ctx.type_env) { Some(*i) } else { None }).collect()),
+        other => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not awaitable", format_type(&other))); TType::Never }
+    }
+}
+
+/// Check call expression and run post-call dict invalidation (`#26`) & impossible `isinstance` (`#9`).
+pub(crate) fn check_call_and_post(
+    expr: &Expr, func: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    ctx: &mut CheckContext, expected: Option<&TType>,
+) -> TType
+{
+    let res = check_call_expr(expr, func, args, keywords, ctx, expected);
+    if let ExprKind::Attribute { value, attr } = &func.kind
+    {
+        if matches!(attr.as_str(), "pop" | "clear" | "popitem")
+        {
+            if let ExprKind::Name(d) = &value.kind { ctx.facts.dict_keys.remove(d); }
+        }
+    }
+    if let ExprKind::Name(fn_name) = &func.kind
+    {
+        if fn_name == "isinstance" && args.len() == 2 && keywords.is_empty()
+        {
+            if let Some(arg_t) = ctx.expr_types.get(&args[0].id).cloned()
+            {
+                let cur_r = resolve_type(&arg_t, &ctx.type_env);
+                if !matches!(cur_r, TType::Unknown | TType::Never | TType::TypeVar { .. })
+                {
+                    if let Some(tgt) = resolve_type_expr(&args[1], ctx)
+                    {
+                        if matches!(filter_type(&cur_r, &tgt, &ctx.type_env, true), TType::Never)
+                        {
+                            ctx.expr_error(expr, "TY204", format!("Impossible isinstance check: '{}' is never '{}'", format_type(&cur_r), format_type(&tgt)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    res
 }

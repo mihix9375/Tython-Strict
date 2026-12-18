@@ -74,10 +74,20 @@ pub fn bind_import_stmt(
         }
         StmtKind::ImportFrom { module, names, level } =>
         {
+            let before = diagnostics.len();
             if let Some(exp) = loader.resolve(module, *level, Some(filename), diagnostics, line, col)
             {
                 bind_from_exports(&exp, module, names, line, col, scopes, scope, type_env, diagnostics, filename);
                 return;
+            }
+            let emitted_cycle = diagnostics[before..].iter().any(|d| d.code == "TY103");
+            if *level > 0 && !module.is_empty() && !emitted_cycle
+            {
+                let dots = ".".repeat(*level);
+                diagnostics.push(Diagnostic::error(
+                    filename, line, col, "TY104",
+                    format!("Cannot resolve relative module '{dots}{module}'"),
+                ));
             }
             for (name, alias) in names
             {
@@ -86,12 +96,21 @@ pub fn bind_import_stmt(
                 let mut sym_t = TType::Unknown;
                 if module.is_empty() && *level > 0
                 {
+                    let sub_before = diagnostics.len();
                     if let Some(sub) = loader.resolve(name, *level, Some(filename), diagnostics, line, col)
                     {
                         merge_diags(diagnostics, &sub.diagnostics);
                         let mod_t = TType::Module(sub.to_module_type());
                         type_env.insert(bound.clone(), mod_t.clone());
                         sym_t = mod_t;
+                    }
+                    else if !emitted_cycle && !diagnostics[sub_before..].iter().any(|d| d.code == "TY103")
+                    {
+                        let dots = ".".repeat(*level);
+                        diagnostics.push(Diagnostic::error(
+                            filename, line, col, "TY104",
+                            format!("Cannot resolve relative module '{dots}{name}'"),
+                        ));
                     }
                 }
                 define_import(scopes, scope, bound, sym_t, line, col, diagnostics, filename);

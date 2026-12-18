@@ -79,7 +79,7 @@ pub(crate) fn match_sequence(
                 }
                 else { rem.push(m); }
             }
-            TType::Tuple { .. } | TType::List(_) | TType::Unknown =>
+            TType::Tuple { .. } | TType::List(_) | TType::Range | TType::Unknown =>
             {
                 let et = seq_elem_type(&m);
                 let (binds, ok) = match_var_seq(pats, &et, ctx, analyze);
@@ -111,6 +111,7 @@ fn seq_elem_type(ty: &TType) -> TType
     match ty
     {
         TType::List(e) => (**e).clone(),
+        TType::Range => TType::int(),
         TType::Tuple { elems, .. } => elems.first().cloned().unwrap_or(TType::Unknown),
         _ => TType::Unknown,
     }

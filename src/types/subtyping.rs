@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::types::_collection_sub::collection_assignable;
 use crate::types::struct_sub::{
     fields_assignable, func_assignable, interface_assignable, is_subclass, tuple_assignable,
 };
@@ -122,7 +123,8 @@ pub(crate) fn is_assignable_inner(
         }
         (TType::TypedDict(ss), TType::TypedDict(ds)) =>
         {
-            fields_assignable(&ss.fields, &ds.fields, env, visited)
+            let src_is_literal = ss.name.is_none();
+            fields_assignable(&ss.fields, &ds.fields, src_is_literal, env, visited)
         }
         (TType::Func(sf), TType::Func(df)) => func_assignable(sf, df, env, visited),
         (TType::Class(_) | TType::Interface(_), TType::Interface(di)) =>
@@ -134,7 +136,8 @@ pub(crate) fn is_assignable_inner(
             let mut seen = BTreeSet::new();
             is_subclass(sc, dc, env, &mut seen)
         }
-        _ => false,
+        (TType::Super(a), TType::Super(b)) => a == b,
+        _ => collection_assignable(&src, &dst, env, visited),
     }
 }
 

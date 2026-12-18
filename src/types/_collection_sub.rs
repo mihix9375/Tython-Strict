@@ -1,0 +1,81 @@
+//! Subtyping rules for `Range`, `Iterable`, `Iterator`, `DictView`, `Awaitable`, and `Type`.
+
+use crate::types::subtyping::{is_assignable_inner, TypeEnv, VisitedSet};
+use crate::types::typesys::{Primitive, TType};
+
+/// Check fixed and variadic tuple assignability.
+pub fn tuple_assignable(
+    s_elems: &[TType],
+    s_var: bool,
+    d_elems: &[TType],
+    d_var: bool,
+    env: &TypeEnv,
+    visited: &mut VisitedSet,
+) -> bool
+{
+    if s_var && d_var
+    {
+        return s_elems.len() == 1
+            && d_elems.len() == 1
+            && is_assignable_inner(&s_elems[0], &d_elems[0], env, visited);
+    }
+    if !s_var && d_var
+    {
+        return d_elems.len() == 1
+            && s_elems.iter().all(|s| is_assignable_inner(s, &d_elems[0], env, visited));
+    }
+    if s_var { return false; }
+    s_elems.len() == d_elems.len()
+        && s_elems.iter().zip(d_elems.iter()).all(|(s, d)| is_assignable_inner(s, d, env, visited))
+}
+
+/// Check assignability for protocol-like collections, `Awaitable[T]`, and `type[T]`.
+pub(crate) fn collection_assignable(
+    src: &TType,
+    dst: &TType,
+    env: &TypeEnv,
+    visited: &mut VisitedSet,
+) -> bool
+{
+    match (src, dst)
+    {
+        (TType::Range, TType::Range) => true,
+        (s, TType::Iterable(du)) => iterable_elem_assignable(s, du, env, visited),
+        (TType::Iterator(se), TType::Iterator(de)) => is_assignable_inner(se, de, env, visited),
+        (TType::DictView(se), TType::DictView(de)) => is_assignable_inner(se, de, env, visited),
+        (TType::Awaitable(se), TType::Awaitable(de)) => is_assignable_inner(se, de, env, visited),
+        (TType::Type(se), TType::Type(de)) => is_assignable_inner(se, de, env, visited),
+        _ => false,
+    }
+}
+
+fn iterable_elem_assignable(
+    src: &TType,
+    dst_elem: &TType,
+    env: &TypeEnv,
+    visited: &mut VisitedSet,
+) -> bool
+{
+    match src
+    {
+        TType::Range | TType::Primitive(Primitive::Bytes) =>
+        {
+            is_assignable_inner(&TType::int(), dst_elem, env, visited)
+        }
+        TType::Primitive(Primitive::Str) | TType::TypedDict(_) =>
+        {
+            is_assignable_inner(&TType::str(), dst_elem, env, visited)
+        }
+        TType::List(se)
+        | TType::Set(se)
+        | TType::Dict(se, _)
+        | TType::Iterator(se)
+        | TType::DictView(se)
+        | TType::Iterable(se) => is_assignable_inner(se, dst_elem, env, visited),
+        TType::Tuple { elems, .. } =>
+        {
+            elems.iter().all(|e| is_assignable_inner(e, dst_elem, env, visited))
+        }
+        _ => false,
+    }
+}

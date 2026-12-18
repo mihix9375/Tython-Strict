@@ -103,12 +103,48 @@ impl ScopeTable
         if let Some(node) = self.nodes.get_mut(scope.0) { node.symbols.insert(sym.name.clone(), sym); }
     }
 
+    /// Return the enclosing parent `ScopeId` of `scope`, if any.
+    pub fn parent(&self, scope: ScopeId) -> Option<ScopeId>
+    {
+        self.nodes.get(scope.0)?.parent
+    }
+
     /// Look up `name` in `scope` or any enclosing ancestor scope.
     pub fn lookup(&self, scope: ScopeId, name: &str) -> Option<&Symbol>
     {
         let mut cur = Some(scope);
         while let Some(id) = cur
         {
+            let node = self.nodes.get(id.0)?;
+            if let Some(sym) = node.symbols.get(name) { return Some(sym); }
+            cur = node.parent;
+        }
+        None
+    }
+
+    /// Look up `name` walking from `scope` up to and including `fn_scope`, stopping there.
+    /// Returns `None` if `scope` is not inside `fn_scope`.
+    pub fn lookup_since(&self, scope: ScopeId, fn_scope: ScopeId, name: &str) -> Option<&Symbol>
+    {
+        let mut cur = Some(scope);
+        let mut found: Option<&Symbol> = None;
+        while let Some(id) = cur
+        {
+            let node = self.nodes.get(id.0)?;
+            if found.is_none() { found = node.symbols.get(name); }
+            if id == fn_scope { return found; }
+            cur = node.parent;
+        }
+        None
+    }
+
+    /// Look up `name` strictly below `stop_at` starting from `scope` (excluding `stop_at`).
+    pub fn lookup_below(&self, scope: ScopeId, stop_at: ScopeId, name: &str) -> Option<&Symbol>
+    {
+        let mut cur = Some(scope);
+        while let Some(id) = cur
+        {
+            if id == stop_at { return None; }
             let node = self.nodes.get(id.0)?;
             if let Some(sym) = node.symbols.get(name) { return Some(sym); }
             cur = node.parent;

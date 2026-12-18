@@ -2,14 +2,15 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use crate::analysis::checker::{check_source_with_loader, CheckResult};
 use crate::analysis::module_loader::ModuleLoader;
-use crate::codegen::{emit_pyi, emit_python, get_standalone_runtime_source};
+use crate::codegen::emit_python;
 use crate::diagnostics::Diagnostic;
 
+use super::_build_plan::plan_build;
 use super::_fs_run::{build_pythonpath, collect_typy_files, emit_run_deps, find_python_command, TempDirGuard};
 
 /// Type-check all files with a shared `ModuleLoader` and print deduplicated errors to stderr.
@@ -59,30 +60,23 @@ pub fn cmd_check(paths: &[String]) -> i32
 }
 
 /// Execute `tython build <paths...>`.
-pub fn cmd_build(paths: &[String], out_dir: Option<&str>, emit_stub: bool, standalone_runtime: bool) -> i32
+pub fn cmd_build(
+    paths: &[String],
+    out_dir: Option<&str>,
+    emit_stub: bool,
+    standalone_runtime: bool,
+    force: bool,
+) -> i32
 {
     let Some(files) = collect_typy_files(paths) else { return 1; };
     let Some(checked) = check_all(&files) else { return 1; };
     let out_root = out_dir.map(PathBuf::from);
-    let mut wrote_shared_rt = false;
+    let Ok(plan) = plan_build(&checked, out_root.as_deref(), emit_stub, standalone_runtime, force)
+    else { return 1; };
 
-    for (src_path, root_dir, res) in &checked
+    for (dest, content) in &plan.writes
     {
-        let dest_base = match &out_root
-        {
-            Some(out_r) =>
-            {
-                let rel = match root_dir
-                {
-                    Some(r) => src_path.strip_prefix(r).unwrap_or(src_path.as_path()).to_path_buf(),
-                    None => PathBuf::from(src_path.file_name().unwrap_or_default()),
-                };
-                out_r.join(rel)
-            }
-            None => src_path.clone(),
-        };
-        let py_path = dest_base.with_extension("py");
-        if let Some(parent) = py_path.parent()
+        if let Some(parent) = dest.parent()
         {
             if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err()
             {
@@ -90,34 +84,13 @@ pub fn cmd_build(paths: &[String], out_dir: Option<&str>, emit_stub: bool, stand
                 return 1;
             }
         }
-        let py_code = emit_python(res, standalone_runtime);
-        if !standalone_runtime && !wrote_shared_rt && py_code.contains("from tython_runtime import _tython_check")
+        if let Err(err) = fs::write(dest, content)
         {
-            let rt_dir = out_root.as_deref().or_else(|| py_path.parent()).unwrap_or_else(|| Path::new("."));
-            let rt_path = rt_dir.join("tython_runtime.py");
-            if let Err(err) = fs::write(&rt_path, get_standalone_runtime_source())
-            {
-                eprintln!("error: failed to write {}: {err}", rt_path.display());
-                return 1;
-            }
-            wrote_shared_rt = true;
-        }
-        if let Err(err) = fs::write(&py_path, py_code)
-        {
-            eprintln!("error: failed to write {}: {err}", py_path.display());
+            eprintln!("error: failed to write {}: {err}", dest.display());
             return 1;
         }
-        if emit_stub
-        {
-            let pyi_path = dest_base.with_extension("pyi");
-            if let Err(err) = fs::write(&pyi_path, emit_pyi(res))
-            {
-                eprintln!("error: failed to write {}: {err}", pyi_path.display());
-                return 1;
-            }
-        }
     }
-    println!("Built {} file(s)", checked.len());
+    println!("Built {} file(s)", plan.count);
     0
 }
 

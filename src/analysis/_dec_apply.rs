@@ -1,0 +1,99 @@
+//! Decorator type evaluation and return-type propagation for Tython.
+
+use std::collections::HashMap;
+
+use crate::analysis::builtins::BUILTIN_DECORATORS;
+use crate::analysis::call_check::unify_tv;
+use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::expr_check::check_expr;
+use crate::analysis::type_subst::{collect_class_members, substitute_type_vars};
+use crate::syntax::ast::{Expr, ExprKind};
+use crate::types::format::format_type;
+use crate::types::struct_sub::strip_self_for;
+use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::typesys::{ParamKind, TType};
+
+/// Evaluate decorators bottom-up (`#37`), returning `(transformed_type, used_user_decorator)`.
+pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut CheckContext) -> (TType, bool)
+{
+    let mut used_user = false;
+    for dec in decorators.iter().rev()
+    {
+        let is_builtin = match &dec.kind
+        {
+            ExprKind::Name(id) => BUILTIN_DECORATORS.contains(&id.as_str()),
+            ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter"),
+            ExprKind::Call { func, .. } => matches!(&func.kind, ExprKind::Name(id) if BUILTIN_DECORATORS.contains(&id.as_str())),
+            _ => false,
+        };
+        if is_builtin
+        {
+            if let ExprKind::Call { args, keywords, .. } = &dec.kind
+            {
+                for a in args { check_expr(a, ctx, None); }
+                for (_, kv) in keywords { check_expr(kv, ctx, None); }
+            }
+            continue;
+        }
+        used_user = true;
+        let dec_t = resolve_type(&check_expr(dec, ctx, None), &ctx.type_env);
+        cur = apply_single_dec(dec, &dec_t, &cur, ctx);
+    }
+    (cur, used_user)
+}
+
+fn apply_single_dec(dec: &Expr, dec_t: &TType, cur: &TType, ctx: &mut CheckContext) -> TType
+{
+    match dec_t
+    {
+        TType::Never => TType::Never,
+        TType::Unknown => TType::Unknown,
+        TType::Func(df) =>
+        {
+            let Some(p0) = df.params.first() else
+            {
+                ctx.expr_error(dec, "TY204", "Decorator takes 0 arguments");
+                return TType::Unknown;
+            };
+            if matches!(p0.kind, ParamKind::KwOnly | ParamKind::KwArgs)
+            {
+                ctx.expr_error(dec, "TY204", "Decorator cannot take positional target");
+                return TType::Unknown;
+            }
+            let mut map = HashMap::new();
+            if !df.type_params.is_empty() { unify_tv(&p0.ty, cur, &mut map, &ctx.type_env); }
+            let exp0 = if map.is_empty() { p0.ty.clone() } else { substitute_type_vars(&p0.ty, &map) };
+            if !is_assignable(cur, &exp0, &ctx.type_env)
+            {
+                ctx.expr_error(dec, "TY204", format!("Decorator expects '{}', got '{}'", format_type(&exp0), format_type(cur)));
+            }
+            if df.params[1..].iter().any(|p| !p.has_default && !matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs))
+            {
+                ctx.expr_error(dec, "TY204", "Decorator requires additional args");
+            }
+            if map.is_empty() { (*df.ret).clone() } else { substitute_type_vars(&df.ret, &map) }
+        }
+        TType::Type(inner) =>
+        {
+            let res = resolve_type(inner, &ctx.type_env);
+            if let TType::Class(_) = &res
+            {
+                if let Some(init) = collect_class_members(&res, &ctx.type_env).1.get("__init__")
+                {
+                    if strip_self_for(init, false).params.first().is_some_and(|p0| !is_assignable(cur, &p0.ty, &ctx.type_env))
+                    {
+                        ctx.expr_error(dec, "TY204", "Class decorator '__init__' incompatible with target");
+                    }
+                }
+                return res;
+            }
+            ctx.expr_error(dec, "TY204", format!("Decorator '{}' is not callable", format_type(dec_t)));
+            TType::Unknown
+        }
+        _ =>
+        {
+            ctx.expr_error(dec, "TY204", format!("Decorator '{}' is not callable", format_type(dec_t)));
+            TType::Unknown
+        }
+    }
+}

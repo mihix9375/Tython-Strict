@@ -2,26 +2,41 @@
 
 use crate::codegen::expr_emit::emit_expr;
 use crate::codegen::type_emit::{emit_typed_dict_lines, ShapeField, TypeEmitContext};
-use crate::syntax::ast::{InterfaceField, InterfaceMethod, ParamNode, TypeNode};
+use crate::syntax::ast::{Expr, ExprKind, InterfaceField, InterfaceMethod, ParamKind, ParamNode, TypeNode};
 
 pub use crate::codegen::_import_emit::{
     assemble_import_header, format_import_stmt, split_leading_imports,
 };
 
-/// Format function or method parameters into a Python signature list.
+/// Format function or method parameters into a Python signature list (`#3`).
 pub fn format_params(params: &[ParamNode], ctx: &mut TypeEmitContext<'_>, stub_defaults: bool) -> String
 {
-    let parts: Vec<String> = params.iter().map(|p|
+    let mut parts: Vec<String> = Vec::new();
+    let last_pos_only = params.iter().rposition(|p| p.kind == ParamKind::PosOnly);
+    let mut seen_star = false;
+    for (idx, p) in params.iter().enumerate()
     {
-        let mut item = p.name.clone();
+        if p.kind == ParamKind::KwOnly && !seen_star
+        {
+            parts.push("*".to_string());
+            seen_star = true;
+        }
+        if p.kind == ParamKind::VarArgs { seen_star = true; }
+        let mut item = match p.kind
+        {
+            ParamKind::VarArgs => format!("*{}", p.name),
+            ParamKind::KwArgs => format!("**{}", p.name),
+            _ => p.name.clone(),
+        };
         if let Some(ann) = &p.type_ann { item = format!("{item}: {}", ctx.emit_type_node(ann)); }
         if let Some(def_val) = &p.default
         {
             let def_src = if stub_defaults { "...".into() } else { emit_expr(def_val) };
             item = format!("{item} = {def_src}");
         }
-        item
-    }).collect();
+        parts.push(item);
+        if last_pos_only == Some(idx) { parts.push("/".to_string()); }
+    }
     parts.join(", ")
 }
 
@@ -78,8 +93,9 @@ pub fn emit_interface(
 ) -> Vec<String>
 {
     ctx.needed_typing.insert("Protocol".into());
+    let proto_sym = ctx.typing_sym("Protocol");
     let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
-    let mut lines = vec![format!("class {name}{tp}(Protocol):")];
+    let mut lines = vec![format!("class {name}{tp}({proto_sym}):")];
     if fields.is_empty() && methods.is_empty()
     {
         lines.push("    pass".into());
@@ -97,4 +113,32 @@ pub fn emit_interface(
         lines.push(format!("{hdr} ..."));
     }
     lines
+}
+
+/// Format a decorator expression, applying `@_tython_dataclass` if `dataclass` collides (#47).
+pub(super) fn format_decorator(dec: &Expr, ctx: &TypeEmitContext<'_>) -> String
+{
+    if ctx.collisions.contains("dataclass")
+    {
+        match &dec.kind
+        {
+            ExprKind::Name(id) if id == "dataclass" => return ctx.dataclass_sym(),
+            ExprKind::Call { func, args, keywords }
+                if matches!(&func.kind, ExprKind::Name(id) if id == "dataclass") =>
+            {
+                let mut parts: Vec<String> = args.iter().map(emit_expr).collect();
+                for (kw, val) in keywords
+                {
+                    match kw
+                    {
+                        Some(n) => parts.push(format!("{n}={}", emit_expr(val))),
+                        None => parts.push(format!("**{}", emit_expr(val))),
+                    }
+                }
+                return format!("{}({})", ctx.dataclass_sym(), parts.join(", "));
+            }
+            _ => {}
+        }
+    }
+    emit_expr(dec)
 }

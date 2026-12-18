@@ -4,12 +4,41 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::analysis::_match_map::{match_class, match_mapping};
 use crate::analysis::_match_seq::{match_sequence, merge_bindings, union_members, MatchResult};
+use crate::analysis::builtins::resolve_type_expr;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::filter_type;
 use crate::syntax::ast::{Expr, ExprKind, Pattern, PatternKind, SingletonVal, UnaryOp};
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, LiteralVal, Primitive, TType};
+
+/// Return `true` if unguarded `pat` matches every runtime `int` value.
+pub(crate) fn covers_all_int(pat: &Pattern, ctx: &CheckContext) -> bool
+{
+    match &pat.kind
+    {
+        PatternKind::MatchAs { pattern: None, .. } => true,
+        PatternKind::MatchAs { pattern: Some(p), .. } => covers_all_int(p, ctx),
+        PatternKind::MatchOr(ps) => ps.iter().any(|p| covers_all_int(p, ctx)),
+        PatternKind::MatchClass { cls, patterns, kwd_attrs, .. } if patterns.is_empty() && kwd_attrs.is_empty() =>
+        {
+            resolve_type_expr(cls, ctx).is_some_and(|t|
+            {
+                matches!(t, TType::Primitive(Primitive::Int) | TType::Unknown)
+                    || matches!(&t, TType::Class(c) if c.name == "object")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Remove `TType::int()` from `rem` when `int` was already exhaustively covered (`#30`).
+pub(crate) fn strip_covered_int(rem: TType, env: &TypeEnv) -> TType
+{
+    let members = union_members(&rem, env);
+    let kept: Vec<TType> = members.into_iter().filter(|m| !matches!(m, TType::Primitive(Primitive::Int))).collect();
+    make_union(kept)
+}
 
 /// Analyze `pat` against `target`, returning matched, remaining, bindings, and `dict_keys`.
 pub(crate) fn analyze_pattern(pat: &Pattern, target: &TType, ctx: &mut CheckContext) -> MatchResult
@@ -78,13 +107,14 @@ fn extract_literal(expr: &Expr) -> Option<Result<LiteralVal, ()>>
     match &expr.kind
     {
         ExprKind::Bool(b) => Some(Ok(LiteralVal::Bool(*b))),
-        ExprKind::Int(n) => Some(Ok(LiteralVal::Int(*n))),
+        ExprKind::Int(n) => n.parse::<i128>().ok().map(|v| Ok(LiteralVal::Int(v))),
         ExprKind::Str(s) => Some(Ok(LiteralVal::Str(s.clone()))),
         ExprKind::Bytes(_) => Some(Err(())),
-        ExprKind::Unary { op: UnaryOp::Neg, operand } =>
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => match &operand.kind
         {
-            if let ExprKind::Int(n) = operand.kind { Some(Ok(LiteralVal::Int(-n))) } else { None }
-        }
+            ExprKind::Int(n) => format!("-{n}").parse::<i128>().ok().map(|v| Ok(LiteralVal::Int(v))),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -136,13 +166,16 @@ fn match_or(patterns: &[Pattern], target: &TType, ctx: &mut CheckContext) -> Mat
 {
     let (mut m_parts, mut bind_list, mut key_sets) = (Vec::new(), Vec::new(), Vec::new());
     let mut cur_rem = target.clone();
+    let mut int_cov = false;
     for p in patterns
     {
         let res_m = analyze_pattern(p, target, ctx);
         m_parts.push(res_m.matched);
         bind_list.push(res_m.bindings);
         key_sets.push(res_m.dict_keys);
+        if covers_all_int(p, ctx) { int_cov = true; }
         cur_rem = analyze_pattern(p, &cur_rem, ctx).remaining;
+        if int_cov { cur_rem = strip_covered_int(cur_rem, &ctx.type_env); }
     }
     let common_keys = key_sets.split_first()
         .map(|(first, rest)| first.iter().filter(|k| rest.iter().all(|s| s.contains(*k))).cloned().collect())

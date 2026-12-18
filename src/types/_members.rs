@@ -1,0 +1,144 @@
+//! Composite member, parameter, property, callable, interface, class, and module types.
+
+use std::collections::BTreeSet;
+
+use crate::types::typesys::TType;
+
+/// Field or attribute descriptor on shapes, interfaces, and classes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldSpec
+{
+    pub name: String,
+    pub ty: TType,
+    pub required: bool,
+    pub is_private: bool,
+    pub has_default: bool,
+}
+
+impl FieldSpec
+{
+    /// Construct a field spec (`has_default` defaults to `false`).
+    pub fn new(name: impl Into<String>, ty: TType, required: bool, is_private: bool) -> Self
+    {
+        Self { name: name.into(), ty, required, is_private, has_default: false }
+    }
+
+    /// Construct a field spec with an explicit `has_default` flag.
+    pub fn with_default(
+        name: impl Into<String>,
+        ty: TType,
+        required: bool,
+        is_private: bool,
+        has_default: bool,
+    ) -> Self
+    {
+        Self { name: name.into(), ty, required, is_private, has_default }
+    }
+}
+
+/// Structural dictionary shape corresponding to `typing.TypedDict`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedDictShape
+{
+    pub name: Option<String>,
+    pub fields: Vec<FieldSpec>,
+}
+
+/// Calling-convention kind of a function or method parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParamKind
+{
+    PosOnly,
+    PosOrKw,
+    VarArgs,
+    KwOnly,
+    KwArgs,
+}
+
+/// Function parameter type element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamType
+{
+    pub name: String,
+    pub ty: TType,
+    pub has_default: bool,
+    pub kind: ParamKind,
+}
+
+impl ParamType
+{
+    /// Construct a standard positional-or-keyword parameter.
+    pub fn new(name: impl Into<String>, ty: TType, has_default: bool) -> Self
+    {
+        Self { name: name.into(), ty, has_default, kind: ParamKind::PosOrKw }
+    }
+
+    /// Construct a parameter with an explicit `ParamKind`.
+    pub fn with_kind(
+        name: impl Into<String>,
+        ty: TType,
+        has_default: bool,
+        kind: ParamKind,
+    ) -> Self
+    {
+        Self { name: name.into(), ty, has_default, kind }
+    }
+}
+
+/// Class `@property` descriptor with optional setter type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertySpec
+{
+    pub name: String,
+    pub ty: TType,
+    pub has_setter: bool,
+    pub setter_ty: Option<TType>,
+    pub is_private: bool,
+}
+
+/// Callable signature with optional generic type parameters and async marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuncType
+{
+    pub params: Vec<ParamType>,
+    pub ret: Box<TType>,
+    pub type_params: Vec<String>,
+    pub is_async: bool,
+}
+
+/// Structural object interface corresponding to `typing.Protocol`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceType
+{
+    pub name: String,
+    pub attrs: Vec<FieldSpec>,
+    pub methods: Vec<(String, FuncType)>,
+    pub type_params: Vec<String>,
+}
+
+/// Nominal class type with attributes, methods, properties, bases, and modifiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassType
+{
+    pub name: String,
+    pub attrs: Vec<FieldSpec>,
+    pub methods: Vec<(String, FuncType)>,
+    pub bases: Vec<String>,
+    pub base_types: Vec<TType>,
+    pub type_params: Vec<String>,
+    pub private_methods: BTreeSet<String>,
+    pub properties: Vec<PropertySpec>,
+    pub static_methods: BTreeSet<String>,
+    pub class_methods: BTreeSet<String>,
+    pub is_frozen: bool,
+}
+
+/// Imported module namespace exposing public symbols and types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleType
+{
+    pub name: String,
+    pub members: Vec<(String, TType)>,
+    pub types: Vec<(String, TType)>,
+    pub private_names: BTreeSet<String>,
+}

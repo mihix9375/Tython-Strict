@@ -1,8 +1,9 @@
-//! AST statement, pattern, and expression span walker for LSP hover.
+//! AST statement, pattern, and iterative expression span walker for LSP hover.
 
 use crate::analysis::checker::CheckResult;
 use crate::syntax::ast::{
-    Comprehension, Expr, ExprKind, FStringPart, Pattern, PatternKind, Stmt, StmtKind, SubscriptSlice,
+    Comprehension, Expr, ExprKind, FStringPart, Pattern, PatternKind, Stmt, StmtKind,
+    SubscriptSlice,
 };
 use crate::syntax::token::Span;
 
@@ -21,32 +22,54 @@ fn span_size(s: Span) -> (usize, usize)
     (d_line, d_col)
 }
 
+fn push_gens<'b>(gens: &'b [Comprehension], stack: &mut Vec<&'b Expr>)
+{
+    for g in gens
+    {
+        stack.push(&g.target);
+        stack.push(&g.iter);
+        stack.extend(g.ifs.iter());
+    }
+}
+
 impl<'a, 'b> WalkCtx<'a, 'b>
 {
     fn stmts(&mut self, stmts: &'b [Stmt]) { for s in stmts { self.stmt(s); } }
 
     fn exprs(&mut self, exprs: &'b [Expr]) { for e in exprs { self.expr(e); } }
 
-    /// Recursively walk `stmt` to update `best` with the smallest typed `Expr` covering `(line, col)`.
+    /// Walk `stmt` to update `best` with the smallest typed `Expr` covering `(line, col)`.
     pub(super) fn stmt(&mut self, stmt: &'b Stmt)
     {
         match &stmt.kind
         {
             StmtKind::VarDecl { value: Some(v), .. } | StmtKind::ExprStmt(v)
-            | StmtKind::Return { value: Some(v) } | StmtKind::Raise { exc: Some(v) } => self.expr(v),
+            | StmtKind::Return { value: Some(v) } => self.expr(v),
+            StmtKind::Raise { exc, cause } =>
+            {
+                if let Some(e) = exc { self.expr(e); }
+                if let Some(c) = cause { self.expr(c); }
+            }
+            StmtKind::Assert { test, msg } => { self.expr(test); if let Some(m) = msg { self.expr(m); } }
+            StmtKind::Del { targets } => self.exprs(targets),
             StmtKind::Assign { target, value, .. } => { self.expr(target); self.expr(value); }
+            StmtKind::AssignChain { targets, value } => { self.exprs(targets); self.expr(value); }
+            StmtKind::With { items, body } =>
+            {
+                for it in items { self.expr(&it.context); if let Some(t) = &it.target { self.expr(t); } }
+                self.stmts(body);
+            }
             StmtKind::If { test, body, orelse } => { self.expr(test); self.stmts(body); self.stmts(orelse); }
             StmtKind::While { test, body } => { self.expr(test); self.stmts(body); }
-            StmtKind::For { target, iter_expr, body } => { self.expr(target); self.expr(iter_expr); self.stmts(body); }
-            StmtKind::Try { body, handlers, finalbody } =>
+            StmtKind::For { target, iter_expr, body, orelse } =>
+            {
+                self.expr(target); self.expr(iter_expr); self.stmts(body); self.stmts(orelse);
+            }
+            StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
                 self.stmts(body);
-                for h in handlers
-                {
-                    if let Some(e) = &h.exc_type { self.expr(e); }
-                    self.stmts(&h.body);
-                }
-                self.stmts(finalbody);
+                for h in handlers { if let Some(e) = &h.exc_type { self.expr(e); } self.stmts(&h.body); }
+                self.stmts(orelse); self.stmts(finalbody);
             }
             StmtKind::Match { subject, cases } =>
             {
@@ -64,12 +87,7 @@ impl<'a, 'b> WalkCtx<'a, 'b>
                 for p in params { if let Some(d) = &p.default { self.expr(d); } }
                 self.stmts(body);
             }
-            StmtKind::ClassDef { decorators, bases, body, .. } =>
-            {
-                self.exprs(decorators);
-                self.exprs(bases);
-                self.stmts(body);
-            }
+            StmtKind::ClassDef { decorators, bases, body, .. } => { self.exprs(decorators); self.exprs(bases); self.stmts(body); }
             _ => {}
         }
     }
@@ -98,78 +116,65 @@ impl<'a, 'b> WalkCtx<'a, 'b>
         }
     }
 
-    fn gens(&mut self, gens: &'b [Comprehension])
+    fn expr(&mut self, root: &'b Expr)
     {
-        for g in gens
+        let mut stack = vec![root];
+        while let Some(expr) = stack.pop()
         {
-            self.expr(&g.target);
-            self.expr(&g.iter);
-            self.exprs(&g.ifs);
-        }
-    }
-
-    fn expr(&mut self, expr: &'b Expr)
-    {
-        let s = expr.span;
-        let in_span = (s.line, s.col) <= (self.line, self.col) && (self.line, self.col) < (s.end_line, s.end_col);
-        if in_span && self.res.expr_types.contains_key(&expr.id)
-        {
-            let sz = span_size(s);
-            if self.best.is_none_or(|(_, b_sz)| sz < b_sz) { self.best = Some((expr, sz)); }
-        }
-        match &expr.kind
-        {
-            ExprKind::FString { parts } =>
+            let s = expr.span;
+            let in_span = (s.line, s.col) <= (self.line, self.col)
+                && (self.line, self.col) < (s.end_line, s.end_col);
+            if in_span && self.res.expr_types.contains_key(&expr.id)
             {
-                for p in parts { if let FStringPart::Interp { expr: e, .. } = p { self.expr(e); } }
+                let sz = span_size(s);
+                if self.best.is_none_or(|(_, b_sz)| sz < b_sz) { self.best = Some((expr, sz)); }
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Attribute { value: operand, .. }
-            | ExprKind::Lambda { body: operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand) =>
+            match &expr.kind
             {
-                self.expr(operand);
-            }
-            ExprKind::Binary { left, right, .. } => { self.expr(left); self.expr(right); }
-            ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Set(values) | ExprKind::Tuple(values) =>
-            {
-                self.exprs(values);
-            }
-            ExprKind::Compare { left, comparators, .. } => { self.expr(left); self.exprs(comparators); }
-            ExprKind::IfExp { test, body, orelse } => { self.expr(test); self.expr(body); self.expr(orelse); }
-            ExprKind::Subscript { value, slice } =>
-            {
-                self.expr(value);
-                match slice.as_ref()
+                ExprKind::FString { parts } =>
                 {
-                    SubscriptSlice::Index(e) => self.expr(e),
-                    SubscriptSlice::Slice { lower, upper, step } =>
+                    for p in parts { if let FStringPart::Interp { expr: e, .. } = p { stack.push(e); } }
+                }
+                ExprKind::Unary { operand, .. } | ExprKind::Attribute { value: operand, .. }
+                | ExprKind::Lambda { body: operand, .. } | ExprKind::Await(operand)
+                | ExprKind::Starred(operand) | ExprKind::NamedExpr { value: operand, .. } => stack.push(operand),
+                ExprKind::Binary { left, right, .. } => { stack.push(right); stack.push(left); }
+                ExprKind::BoolOp { values, .. } | ExprKind::List(values)
+                | ExprKind::Set(values) | ExprKind::Tuple(values) => stack.extend(values.iter()),
+                ExprKind::Compare { left, comparators, .. } => { stack.push(left); stack.extend(comparators.iter()); }
+                ExprKind::IfExp { test, body, orelse } => { stack.push(test); stack.push(body); stack.push(orelse); }
+                ExprKind::Subscript { value, slice } =>
+                {
+                    stack.push(value);
+                    match slice.as_ref()
                     {
-                        for e in [lower, upper, step].into_iter().flatten() { self.expr(e); }
+                        SubscriptSlice::Index(e) => stack.push(e),
+                        SubscriptSlice::Slice { lower, upper, step } =>
+                        {
+                            for e in [lower, upper, step].into_iter().flatten() { stack.push(e); }
+                        }
                     }
                 }
-            }
-            ExprKind::Call { func, args, keywords } =>
-            {
-                self.expr(func);
-                self.exprs(args);
-                for (_, v) in keywords { self.expr(v); }
-            }
-            ExprKind::Dict(entries) =>
-            {
-                for (k, v) in entries
+                ExprKind::Call { func, args, keywords } =>
                 {
-                    if let Some(ke) = k { self.expr(ke); }
-                    self.expr(v);
+                    stack.push(func);
+                    stack.extend(args.iter());
+                    for (_, v) in keywords { stack.push(v); }
                 }
+                ExprKind::Dict(entries) =>
+                {
+                    for (k, v) in entries { if let Some(ke) = k { stack.push(ke); } stack.push(v); }
+                }
+                ExprKind::ListComp { elt, generators } | ExprKind::SetComp { elt, generators }
+                | ExprKind::GeneratorExp { elt, generators } => { stack.push(elt); push_gens(generators, &mut stack); }
+                ExprKind::DictComp { key, value, generators } =>
+                {
+                    stack.push(key);
+                    stack.push(value);
+                    push_gens(generators, &mut stack);
+                }
+                _ => {}
             }
-            ExprKind::ListComp { elt, generators } | ExprKind::SetComp { elt, generators }
-            | ExprKind::GeneratorExp { elt, generators } => { self.expr(elt); self.gens(generators); }
-            ExprKind::DictComp { key, value, generators } =>
-            {
-                self.expr(key);
-                self.expr(value);
-                self.gens(generators);
-            }
-            _ => {}
         }
     }
 }

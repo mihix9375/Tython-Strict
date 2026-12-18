@@ -1,15 +1,18 @@
 //! Syntax analysis (lexer, AST, type parser, expression parser, statement parser).
 
+mod _ast_drop;
 mod _class_parser;
 mod _ctrl_parser;
 mod _decl_parser;
 mod _expr_atom;
 mod _expr_coll;
+mod _expr_logic;
 mod _expr_ops;
 mod _expr_postfix;
 mod _fstring;
 mod _func_parser;
 mod _import_parser;
+mod _lex_esc;
 mod _lex_lit;
 mod _lex_str;
 mod _match_parser;
@@ -17,9 +20,12 @@ mod _pat_atom;
 mod _pattern_ast;
 mod _simple_stmt;
 mod _stmt_ast;
+mod _stmt_drop;
+mod _stmt_extra;
 mod _tok_cursor;
 mod _type_ast;
 mod _vis_decl;
+mod _with_parser;
 pub mod ast;
 pub mod expr_parser;
 pub mod lexer;

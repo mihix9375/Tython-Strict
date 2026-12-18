@@ -1,8 +1,8 @@
 //! Container literal checking (lists, sets, tuples, dicts) for Tython.
 
-use std::collections::{HashMap, HashSet};
-
-use crate::analysis::_union_lit::check_dict_against_union;
+use crate::analysis::_dict_get::iter_elem_type;
+use crate::analysis::_union_lit::{check_dict_against_union, check_typed_dict_lit, unpack_dict_entry};
+use crate::analysis::builtins::is_hashable;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::syntax::ast::{Expr, ExprKind};
@@ -11,48 +11,61 @@ use crate::types::subtyping::{is_assignable, narrow_none, resolve_type};
 use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
 /// Sequence literal kind.
-pub(crate) enum SeqKind
+pub(crate) enum SeqKind { List, Set, Tuple }
+
+fn check_seq_elem(e: &Expr, exp: Option<&TType>, ctx: &mut CheckContext) -> TType
 {
-    List, Set, Tuple,
+    if let ExprKind::Starred(inner) = &e.kind
+    {
+        let it = check_expr(inner, ctx, None);
+        let et = iter_elem_type(&it, inner, ctx);
+        ctx.expr_types.insert(e.id, et.clone());
+        return et;
+    }
+    check_expr(e, ctx, exp)
 }
 
-/// Check list, set, and tuple literal expressions.
-pub(crate) fn check_seq(
-    kind: SeqKind,
-    elts: &[Expr],
-    expr: &Expr,
-    ctx: &mut CheckContext,
-    expected: Option<&TType>,
-) -> TType
+fn check_tuple_lit(elts: &[Expr], res_exp: Option<&TType>, ctx: &mut CheckContext) -> TType
 {
-    let res_exp = expected.map(|e| narrow_none(&resolve_type(e, &ctx.type_env), false));
-    if matches!(kind, SeqKind::Tuple)
+    if !elts.iter().any(|e| matches!(e.kind, ExprKind::Starred(_)))
     {
-        if let Some(TType::Tuple { elems: exp_elems, variadic: false }) = &res_exp
+        if let Some(TType::Tuple { elems: exp_elems, variadic: false }) = res_exp
         {
             if exp_elems.len() == elts.len()
             {
-                let out: Vec<TType> = elts.iter().zip(exp_elems.iter()).map(|(e, et)| check_expr(e, ctx, Some(et))).collect();
+                let out = elts.iter().zip(exp_elems.iter()).map(|(e, et)| check_expr(e, ctx, Some(et))).collect();
                 return TType::Tuple { elems: out, variadic: false };
             }
         }
-        let el_exp = match &res_exp
-        {
-            Some(TType::Tuple { elems, variadic: true }) => elems.first().cloned(),
-            _ => None,
-        };
-        let out: Vec<TType> = elts.iter().map(|e| check_expr(e, ctx, el_exp.as_ref())).collect();
+        let el_exp = match res_exp { Some(TType::Tuple { elems, variadic: true }) => elems.first().cloned(), _ => None };
+        let out = elts.iter().map(|e| check_expr(e, ctx, el_exp.as_ref())).collect();
         return TType::Tuple { elems: out, variadic: false };
     }
+    let (mut out, mut variadic) = (Vec::new(), false);
+    for e in elts
+    {
+        if let ExprKind::Starred(inner) = &e.kind
+        {
+            let raw = check_expr(inner, ctx, None);
+            if let TType::Tuple { elems, variadic: false } = resolve_type(&raw, &ctx.type_env) { out.extend(elems); }
+            else { variadic = true; out.push(iter_elem_type(&raw, inner, ctx)); }
+        }
+        else { out.push(check_expr(e, ctx, None)); }
+    }
+    if variadic { TType::Tuple { elems: vec![if out.is_empty() { TType::Never } else { make_union(out) }], variadic: true } }
+    else { TType::Tuple { elems: out, variadic: false } }
+}
+
+/// Check list, set, and tuple literal expressions (`#38`, `#63`).
+pub(crate) fn check_seq(kind: SeqKind, elts: &[Expr], expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
+{
+    let res_exp = expected.map(|e| narrow_none(&resolve_type(e, &ctx.type_env), false));
+    if matches!(kind, SeqKind::Tuple) { return check_tuple_lit(elts, res_exp.as_ref(), ctx); }
     let is_list = matches!(kind, SeqKind::List);
     if elts.is_empty()
     {
         let ok = if is_list { matches!(res_exp, Some(TType::List(_))) } else { matches!(res_exp, Some(TType::Set(_))) };
-        if !ok
-        {
-            let label = if is_list { "list" } else { "set" };
-            ctx.expr_error(expr, "TY201", format!("Empty {label} literal requires a type annotation"));
-        }
+        if !ok { ctx.expr_error(expr, "TY201", format!("Empty {} literal requires a type annotation", if is_list { "list" } else { "set" })); }
         return if is_list { TType::List(Box::new(TType::Never)) } else { TType::Set(Box::new(TType::Never)) };
     }
     let elem_exp = match (&res_exp, is_list)
@@ -60,7 +73,16 @@ pub(crate) fn check_seq(
         (Some(TType::List(el)), true) | (Some(TType::Set(el)), false) => Some((**el).clone()),
         _ => None,
     };
-    let elt_types: Vec<TType> = elts.iter().map(|e| check_expr(e, ctx, elem_exp.as_ref())).collect();
+    let mut elt_types = Vec::with_capacity(elts.len());
+    for e in elts
+    {
+        let et = check_seq_elem(e, elem_exp.as_ref(), ctx);
+        if !is_list && !matches!(et, TType::Never) && !is_hashable(&et, &ctx.type_env)
+        {
+            ctx.expr_error(e, "TY204", format!("Unhashable set element type '{}'", format_type(&et)));
+        }
+        elt_types.push(et);
+    }
     if let Some(ref ee) = elem_exp
     {
         if elt_types.iter().all(|et| is_assignable(et, ee, &ctx.type_env))
@@ -72,13 +94,28 @@ pub(crate) fn check_seq(
     if is_list { TType::List(Box::new(u)) } else { TType::Set(Box::new(u)) }
 }
 
-/// Check dict literals against `Dict`, `TypedDictShape`, or infer structural shape.
-pub(crate) fn check_dict_lit(
-    entries: &[(Option<Expr>, Expr)],
-    expr: &Expr,
-    ctx: &mut CheckContext,
-    expected: Option<&TType>,
-) -> TType
+fn collect_dict_entries(entries: &[(Option<Expr>, Expr)], dk: Option<&TType>, dv: Option<&TType>, ctx: &mut CheckContext) -> (Vec<TType>, Vec<TType>)
+{
+    let (mut kt, mut vt) = (Vec::new(), Vec::new());
+    for (k_opt, v) in entries
+    {
+        if let Some(ke) = k_opt
+        {
+            let k = check_expr(ke, ctx, dk);
+            if !matches!(k, TType::Never) && !is_hashable(&k, &ctx.type_env)
+            {
+                ctx.expr_error(ke, "TY204", format!("Unhashable dict key type '{}'", format_type(&k)));
+            }
+            kt.push(k);
+            vt.push(check_expr(v, ctx, dv));
+        }
+        else { let (sk, sv) = unpack_dict_entry(v, ctx); kt.push(sk); vt.push(sv); }
+    }
+    (kt, vt)
+}
+
+/// Check dict literals against `Dict`, `TypedDictShape`, or infer structural shape (`#38`, `#63`).
+pub(crate) fn check_dict_lit(entries: &[(Option<Expr>, Expr)], expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let res_exp = expected.map(|e| narrow_none(&resolve_type(e, &ctx.type_env), false));
     match &res_exp
@@ -111,78 +148,21 @@ pub(crate) fn check_dict_lit(
             let Some(k) = k_opt else { continue; };
             let ExprKind::Str(key_s) = &k.kind else { continue; };
             ctx.expr_types.insert(k.id, TType::str());
-            let vt = check_expr(v, ctx, None);
-            fields.push(FieldSpec::new(key_s.clone(), vt, true, false));
+            fields.push(FieldSpec::new(key_s.clone(), check_expr(v, ctx, None), true, false));
         }
         return TType::TypedDict(TypedDictShape { name: None, fields });
     }
-    let kts: Vec<TType> = entries.iter().filter_map(|(k, _)| k.as_ref().map(|ke| check_expr(ke, ctx, None))).collect();
-    let vts: Vec<TType> = entries.iter().map(|(_, v)| check_expr(v, ctx, None)).collect();
+    let (kts, vts) = collect_dict_entries(entries, None, None, ctx);
     TType::Dict(Box::new(make_union(kts)), Box::new(make_union(vts)))
 }
 
-fn check_homogeneous_dict_lit(
-    entries: &[(Option<Expr>, Expr)],
-    dk: &TType,
-    dv: &TType,
-    ctx: &mut CheckContext,
-) -> TType
+fn check_homogeneous_dict_lit(entries: &[(Option<Expr>, Expr)], dk: &TType, dv: &TType, ctx: &mut CheckContext) -> TType
 {
-    let kt: Vec<TType> = entries.iter().filter_map(|(k, _)| k.as_ref().map(|ke| check_expr(ke, ctx, Some(dk)))).collect();
-    let vt: Vec<TType> = entries.iter().map(|(_, v)| check_expr(v, ctx, Some(dv))).collect();
     if entries.is_empty() { return TType::Dict(Box::new(TType::Never), Box::new(TType::Never)); }
+    let (kt, vt) = collect_dict_entries(entries, Some(dk), Some(dv), ctx);
     if kt.iter().all(|k| is_assignable(k, dk, &ctx.type_env)) && vt.iter().all(|v| is_assignable(v, dv, &ctx.type_env))
     {
         return TType::Dict(Box::new(dk.clone()), Box::new(dv.clone()));
     }
     TType::Dict(Box::new(make_union(kt)), Box::new(make_union(vt)))
-}
-
-fn check_typed_dict_lit(
-    entries: &[(Option<Expr>, Expr)],
-    shape: &TypedDictShape,
-    expr: &Expr,
-    ctx: &mut CheckContext,
-) -> TType
-{
-    let f_map: HashMap<&str, &FieldSpec> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();
-    let mut seen: HashSet<String> = HashSet::new();
-    for (k_opt, v) in entries
-    {
-        let Some(k) = k_opt else
-        {
-            check_expr(v, ctx, None);
-            ctx.expr_error(expr, "TY204", "TypedDict keys must be string literals");
-            continue;
-        };
-        let ExprKind::Str(key) = &k.kind else
-        {
-            check_expr(k, ctx, None);
-            check_expr(v, ctx, None);
-            ctx.expr_error(expr, "TY204", "TypedDict keys must be string literals");
-            continue;
-        };
-        ctx.expr_types.insert(k.id, TType::str());
-        seen.insert(key.clone());
-        let Some(spec) = f_map.get(key.as_str()) else
-        {
-            check_expr(v, ctx, None);
-            let label = shape.name.as_deref().unwrap_or("dict shape");
-            ctx.expr_error(k, "TY209", format!("Excess property '{key}' not in {label}"));
-            continue;
-        };
-        let vt = check_expr(v, ctx, Some(&spec.ty));
-        if !is_assignable(&vt, &spec.ty, &ctx.type_env)
-        {
-            ctx.expr_error(v, "TY204", format!("Field '{key}' expects '{}', got '{}'", format_type(&spec.ty), format_type(&vt)));
-        }
-    }
-    for f in &shape.fields
-    {
-        if f.required && !seen.contains(&f.name)
-        {
-            ctx.expr_error(expr, "TY204", format!("Missing required key '{}'", f.name));
-        }
-    }
-    TType::TypedDict(shape.clone())
 }

@@ -1,13 +1,20 @@
-//! Python 3.12+ expression and pattern code emission.
+//! Python 3.12+ expression and pattern code emission (with iterative binary/unary chains).
 
 use crate::codegen::_expr_ops::{
     binop_prec, binop_str, cmpop_str, emit_call, emit_float, emit_gens, emit_subscript, prec,
 };
 use crate::codegen::_py_repr::{emit_fstring, py_repr_bytes, py_repr_str};
-use crate::syntax::ast::{BoolOpKind, Expr, ExprKind, UnaryOp};
+use crate::syntax::ast::{BinOp, BoolOpKind, Expr, ExprKind, UnaryOp};
 
 pub use crate::codegen::_pat_emit::emit_pattern;
 pub use crate::codegen::_py_repr::{prim_name, py_repr_literal};
+
+enum OpFrame<'a>
+{
+    Eval(&'a Expr, u8),
+    FinishBin { op_str: &'static str, need_parens: bool },
+    FinishUnary { prefix: &'static str, need_parens: bool },
+}
 
 /// Render an `Expr` AST node into a valid Python 3.12+ expression string.
 pub fn emit_expr(expr: &Expr) -> String
@@ -17,9 +24,68 @@ pub fn emit_expr(expr: &Expr) -> String
 
 pub(super) fn emit_prec(expr: &Expr, min_prec: u8) -> String
 {
-    let p = prec(expr);
-    let inner = emit_raw(expr);
-    if p < min_prec { format!("({inner})") } else { inner }
+    if !matches!(&expr.kind, ExprKind::Binary { .. } | ExprKind::Unary { .. })
+    {
+        let p = prec(expr);
+        let inner = emit_raw(expr);
+        return if p < min_prec { format!("({inner})") } else { inner };
+    }
+    let mut work = vec![OpFrame::Eval(expr, min_prec)];
+    let mut out: Vec<String> = Vec::new();
+    while let Some(frame) = work.pop()
+    {
+        match frame
+        {
+            OpFrame::Eval(cur, req_prec) => match &cur.kind
+            {
+                ExprKind::Binary { op, left, right } =>
+                {
+                    let p = binop_prec(*op);
+                    let need_parens = p < req_prec;
+                    let (lp, rp) = if *op == BinOp::Pow { (p + 1, p) } else { (p, p + 1) };
+                    work.push(OpFrame::FinishBin { op_str: binop_str(*op), need_parens });
+                    work.push(OpFrame::Eval(right, rp));
+                    work.push(OpFrame::Eval(left, lp));
+                }
+                ExprKind::Unary { op, operand } =>
+                {
+                    let p = if *op == UnaryOp::Not { 5 } else { 13 };
+                    let need_parens = p < req_prec;
+                    let prefix = match op
+                    {
+                        UnaryOp::Not => "not ",
+                        UnaryOp::Neg => "-",
+                        UnaryOp::Pos => "+",
+                        UnaryOp::BitNot => "~",
+                    };
+                    work.push(OpFrame::FinishUnary { prefix, need_parens });
+                    work.push(OpFrame::Eval(operand, p));
+                }
+                _ =>
+                {
+                    let p = prec(cur);
+                    let inner = emit_raw(cur);
+                    out.push(if p < req_prec { format!("({inner})") } else { inner });
+                }
+            },
+            OpFrame::FinishBin { op_str, need_parens } =>
+            {
+                let right = out.pop().unwrap_or_default();
+                let left = out.pop().unwrap_or_default();
+                let s = if need_parens { format!("({left} {op_str} {right})") }
+                else { format!("{left} {op_str} {right}") };
+                out.push(s);
+            }
+            OpFrame::FinishUnary { prefix, need_parens } =>
+            {
+                let inner = out.pop().unwrap_or_default();
+                let s = if need_parens { format!("({prefix}{inner})") }
+                else { format!("{prefix}{inner}") };
+                out.push(s);
+            }
+        }
+    }
+    out.pop().unwrap_or_default()
 }
 
 fn emit_raw(expr: &Expr) -> String
@@ -27,27 +93,16 @@ fn emit_raw(expr: &Expr) -> String
     match &expr.kind
     {
         ExprKind::Bool(b) => if *b { "True".into() } else { "False".into() },
-        ExprKind::Int(n) => n.to_string(),
+        ExprKind::Int(n) => n.clone(),
         ExprKind::Float(f) => emit_float(*f),
         ExprKind::Str(s) => py_repr_str(s),
+        ExprKind::RawPyStr(raw) => raw.clone(),
         ExprKind::Bytes(b) => py_repr_bytes(b),
         ExprKind::NoneLit => "None".into(),
         ExprKind::Ellipsis => "...".into(),
         ExprKind::FString { parts } => emit_fstring(parts),
         ExprKind::Name(n) => n.clone(),
-        ExprKind::Unary { op, operand } => match op
-        {
-            UnaryOp::Not => format!("not {}", emit_prec(operand, 5)),
-            UnaryOp::Neg => format!("-{}", emit_prec(operand, 13)),
-            UnaryOp::Pos => format!("+{}", emit_prec(operand, 13)),
-            UnaryOp::BitNot => format!("~{}", emit_prec(operand, 13)),
-        },
-        ExprKind::Binary { op, left, right } =>
-        {
-            let p = binop_prec(*op);
-            let (lp, rp) = if *op == crate::syntax::ast::BinOp::Pow { (p + 1, p) } else { (p, p + 1) };
-            format!("{} {} {}", emit_prec(left, lp), binop_str(*op), emit_prec(right, rp))
-        }
+        ExprKind::Unary { .. } | ExprKind::Binary { .. } => emit_prec(expr, 0),
         ExprKind::BoolOp { op, values } =>
         {
             let p = if *op == BoolOpKind::Or { 3 } else { 4 };
@@ -108,7 +163,8 @@ fn emit_raw(expr: &Expr) -> String
             else { format!("lambda {}: {}", params.join(", "), emit_expr(body)) }
         }
         ExprKind::Await(inner) => format!("await {}", emit_prec(inner, 15)),
-        ExprKind::Starred(inner) => format!("*{}", emit_prec(inner, 3)),
+        ExprKind::Starred(inner) => format!("*{}", emit_prec(inner, 7)),
+        ExprKind::NamedExpr { target, value } => format!("({target} := {})", emit_expr(value)),
     }
 }
 

@@ -2,12 +2,13 @@
 
 use crate::analysis::checker::CheckResult;
 use crate::codegen::_import_filter::filter_used_imports;
+use crate::codegen::_stmt_emit::is_docstring_stmt;
 use crate::codegen::boundary::strip_boundary_decorators;
 use crate::codegen::emit_common::{
-    assemble_import_header, emit_interface, emit_type_alias, format_func_header,
+    assemble_import_header, emit_interface, emit_type_alias, format_decorator, format_func_header,
     split_leading_imports,
 };
-use crate::codegen::expr_emit::emit_expr;
+use crate::codegen::py_emit::GENERATED_HEADER;
 use crate::codegen::type_emit::{emit_typed_dict_lines, TypeEmitContext};
 use crate::syntax::ast::{Stmt, StmtKind};
 
@@ -15,8 +16,14 @@ use crate::syntax::ast::{Stmt, StmtKind};
 pub fn emit_pyi(result: &CheckResult) -> String
 {
     let mut ctx = TypeEmitContext::new(&result.var_types, &result.type_env);
+    ctx.is_stub = true;
     ctx.collect_module(&result.module);
-    let (leading_imports, rest_body) = split_leading_imports(&result.module.body);
+    let after_doc = match result.module.body.first()
+    {
+        Some(s) if is_docstring_stmt(s) => &result.module.body[1..],
+        _ => result.module.body.as_slice(),
+    };
+    let (leading_imports, rest_body) = split_leading_imports(after_doc);
     let mut body_sections: Vec<Vec<String>> = Vec::new();
     for stmt in rest_body
     {
@@ -35,14 +42,18 @@ pub fn emit_pyi(result: &CheckResult) -> String
         .collect::<Vec<_>>()
         .join("\n");
     let used_imports = filter_used_imports(leading_imports, &used_text);
-    let header = assemble_import_header(&ctx, &used_imports, false);
+    let header = assemble_import_header(&ctx, &used_imports, false, false);
 
     let mut parts: Vec<String> = Vec::new();
     if !header.is_empty() { parts.push(header.join("\n")); }
     for sec in &shape_sections { parts.push(sec.join("\n")); }
     for sec in &body_sections { parts.push(sec.join("\n")); }
-    if parts.is_empty() { return String::new(); }
-    format!("{}\n", parts.join("\n\n"))
+    let mut out = String::from(GENERATED_HEADER);
+    out.push('\n');
+    if parts.is_empty() { return out; }
+    out.push_str(&parts.join("\n\n"));
+    out.push('\n');
+    out
 }
 
 fn is_stmt_private(stmt: &Stmt) -> bool
@@ -89,7 +100,8 @@ fn emit_stub_func(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_c
     let StmtKind::FuncDef { name, type_params, params, ret, decorators, is_async, .. } = &stmt.kind
     else { return Vec::new(); };
     let (_, kept_decs) = strip_boundary_decorators(decorators);
-    let mut lines: Vec<String> = kept_decs.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    let mut lines: Vec<String> = kept_decs.iter()
+        .map(|d| format!("{indent}@{}", format_decorator(d, ctx))).collect();
     let hdr = format_func_header(
         name, type_params, params, ret.as_ref(), ctx, indent, *is_async, in_class, true,
     );
@@ -101,10 +113,11 @@ fn emit_stub_class(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str) -> 
 {
     let StmtKind::ClassDef { name, type_params, bases, fields, body, decorators, .. } = &stmt.kind
     else { return Vec::new(); };
-    let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
+    let mut lines: Vec<String> = decorators.iter()
+        .map(|d| format!("{indent}@{}", format_decorator(d, ctx))).collect();
     let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
     let bs = if bases.is_empty() { String::new() }
-    else { format!("({})", bases.iter().map(emit_expr).collect::<Vec<_>>().join(", ")) };
+    else { format!("({})", bases.iter().map(crate::codegen::expr_emit::emit_expr).collect::<Vec<_>>().join(", ")) };
     lines.push(format!("{indent}class {name}{tp}{bs}:"));
     let body_indent = format!("{indent}    ");
     let mut inner: Vec<String> = Vec::new();

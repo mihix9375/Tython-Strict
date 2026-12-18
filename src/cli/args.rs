@@ -20,12 +20,13 @@ options:
   -h, --help  Show this help message and exit";
 
 const BUILD_HELP: &str = "\
-usage: tython build [-h] [-o OUT_DIR] [--emit-pyi] [--no-standalone-runtime] paths [paths ...]
+usage: tython build [-h] [-o OUT_DIR] [--emit-pyi] [--no-standalone-runtime] [-f] paths [paths ...]
 options:
   -h, --help                Show this help message and exit
   -o, --out-dir OUT_DIR     Output directory
   --emit-pyi                Also emit .pyi stub files
-  --no-standalone-runtime   Emit tython_runtime.py and import _tython_check";
+  --no-standalone-runtime   Emit tython_runtime.py and import _tython_check
+  -f, --force               Overwrite existing non-generated files";
 
 const RUN_HELP: &str = "\
 usage: tython run [-h] file ...
@@ -43,7 +44,14 @@ options:
 pub enum CliCommand
 {
     Check { paths: Vec<String> },
-    Build { paths: Vec<String>, out_dir: Option<String>, emit_pyi: bool, standalone_runtime: bool },
+    Build
+    {
+        paths: Vec<String>,
+        out_dir: Option<String>,
+        emit_pyi: bool,
+        standalone_runtime: bool,
+        force: bool,
+    },
     Run { file: String, trailing: Vec<String> },
     Lsp { stdio: bool },
 }
@@ -97,7 +105,8 @@ fn parse_check(args: &[String]) -> ParseOutcome
 fn parse_build(args: &[String]) -> ParseOutcome
 {
     let (mut paths, mut out_dir) = (Vec::new(), None);
-    let (mut emit_pyi, mut standalone_runtime, mut after_sep, mut i) = (false, true, false, 0);
+    let (mut emit_pyi, mut standalone_runtime, mut force) = (false, true, false);
+    let (mut after_sep, mut i) = (false, 0);
     while i < args.len()
     {
         let arg = &args[i];
@@ -121,13 +130,14 @@ fn parse_build(args: &[String]) -> ParseOutcome
             }
             if arg == "--emit-pyi" { emit_pyi = true; i += 1; continue; }
             if arg == "--no-standalone-runtime" { standalone_runtime = false; i += 1; continue; }
+            if arg == "-f" || arg == "--force" { force = true; i += 1; continue; }
             if arg.starts_with('-') { return err_msg(&format!("unrecognized option '{arg}'"), BUILD_HELP); }
         }
         paths.push(arg.clone());
         i += 1;
     }
     if paths.is_empty() { return err_msg("missing required paths", BUILD_HELP); }
-    ParseOutcome::Command(CliCommand::Build { paths, out_dir, emit_pyi, standalone_runtime })
+    ParseOutcome::Command(CliCommand::Build { paths, out_dir, emit_pyi, standalone_runtime, force })
 }
 
 fn parse_run(args: &[String]) -> ParseOutcome

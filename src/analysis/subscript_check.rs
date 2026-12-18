@@ -7,7 +7,7 @@ use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::canonical_key;
-use crate::syntax::ast::{Expr, ExprKind, SubscriptSlice};
+use crate::syntax::ast::{Expr, ExprKind, SubscriptSlice, UnaryOp};
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{make_union, FieldSpec, Primitive, TType, TypedDictShape};
@@ -18,7 +18,9 @@ pub(crate) fn check_sub_usable(expr: &Expr, desc: &str, ctx: &mut CheckContext) 
     let raw = check_expr(expr, ctx, None);
     let ty = widen_literal(&resolve_type(&raw, &ctx.type_env));
     if matches!(ty, TType::Never) { return None; }
-    if matches!(ty, TType::Unknown)
+    let has_unk = matches!(ty, TType::Unknown)
+        || matches!(&ty, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Unknown)));
+    if has_unk
     {
         ctx.expr_error(expr, "TY205", format!("Cannot {desc} 'unknown' without narrowing"));
         return None;
@@ -31,13 +33,30 @@ pub(crate) fn check_sub_usable(expr: &Expr, desc: &str, ctx: &mut CheckContext) 
     Some(ty)
 }
 
+fn extract_const_int(expr: &Expr) -> Option<i64>
+{
+    match &expr.kind
+    {
+        ExprKind::Int(s) => s.parse::<i64>().ok(),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } =>
+        {
+            if let ExprKind::Int(s) = &operand.kind { format!("-{s}").parse::<i64>().ok() } else { None }
+        }
+        ExprKind::Unary { op: UnaryOp::Pos, operand } => extract_const_int(operand),
+        _ => None,
+    }
+}
+
+fn check_int_idx(idx_expr: &Expr, idx_t: &TType, label: &str, ctx: &mut CheckContext)
+{
+    if !is_assignable(idx_t, &TType::int(), &ctx.type_env)
+    {
+        ctx.expr_error(idx_expr, "TY204", format!("{label} index must be int, got {}", format_type(idx_t)));
+    }
+}
+
 /// Type-check indexing and slicing with safe dict and `TypedDictShape` enforcement.
-pub(crate) fn check_subscript(
-    expr: &Expr,
-    value: &Expr,
-    slice: &SubscriptSlice,
-    ctx: &mut CheckContext,
-) -> TType
+pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice, ctx: &mut CheckContext) -> TType
 {
     let Some(val_t) = check_sub_usable(value, "index", ctx) else { return TType::Never; };
     let idx_expr = match slice
@@ -51,30 +70,10 @@ pub(crate) fn check_subscript(
     let idx_t = check_expr(idx_expr, ctx, None);
     match &val_t
     {
-        TType::List(elem) =>
-        {
-            if !is_assignable(&idx_t, &TType::int(), &ctx.type_env)
-            {
-                ctx.expr_error(idx_expr, "TY204", format!("List index must be int, got {}", format_type(&idx_t)));
-            }
-            (**elem).clone()
-        }
-        TType::Primitive(Primitive::Str) =>
-        {
-            if !is_assignable(&idx_t, &TType::int(), &ctx.type_env)
-            {
-                ctx.expr_error(idx_expr, "TY204", format!("str index must be int, got {}", format_type(&idx_t)));
-            }
-            TType::str()
-        }
-        TType::Primitive(Primitive::Bytes) =>
-        {
-            if !is_assignable(&idx_t, &TType::int(), &ctx.type_env)
-            {
-                ctx.expr_error(idx_expr, "TY204", format!("bytes index must be int: {}", format_type(&idx_t)));
-            }
-            TType::int()
-        }
+        TType::List(elem) => { check_int_idx(idx_expr, &idx_t, "List", ctx); (**elem).clone() }
+        TType::Range => { check_int_idx(idx_expr, &idx_t, "range", ctx); TType::int() }
+        TType::Primitive(Primitive::Str) => { check_int_idx(idx_expr, &idx_t, "str", ctx); TType::str() }
+        TType::Primitive(Primitive::Bytes) => { check_int_idx(idx_expr, &idx_t, "bytes", ctx); TType::int() }
         TType::Tuple { elems, variadic } => check_tuple_index(elems, *variadic, idx_expr, &idx_t, ctx),
         TType::Dict(dk, dv) =>
         {
@@ -106,18 +105,22 @@ fn check_slice(
     ctx: &mut CheckContext,
 ) -> TType
 {
-    let int_t = TType::int();
+    let bound_t = make_union(vec![TType::int(), TType::none()]);
     for part in [lower, upper, step].into_iter().flatten()
     {
-        let pt = check_expr(part, ctx, Some(&int_t));
-        if !is_assignable(&pt, &int_t, &ctx.type_env)
+        let pt = check_expr(part, ctx, Some(&bound_t));
+        if !is_assignable(&pt, &bound_t, &ctx.type_env)
         {
-            ctx.expr_error(part, "TY204", format!("Slice bound must be int, got {}", format_type(&pt)));
+            ctx.expr_error(part, "TY204", format!("Slice bound must be int or None, got {}", format_type(&pt)));
         }
+    }
+    if let Some(st) = step
+    {
+        if extract_const_int(st) == Some(0) { ctx.expr_error(st, "TY204", "Slice step cannot be zero"); }
     }
     match val_t
     {
-        TType::List(_) | TType::Primitive(Primitive::Str | Primitive::Bytes) => val_t.clone(),
+        TType::List(_) | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes) => val_t.clone(),
         TType::Tuple { elems, variadic } =>
         {
             if *variadic || elems.is_empty() { return val_t.clone(); }
@@ -131,13 +134,7 @@ fn check_slice(
     }
 }
 
-fn check_tuple_index(
-    elems: &[TType],
-    variadic: bool,
-    idx_expr: &Expr,
-    idx_t: &TType,
-    ctx: &mut CheckContext,
-) -> TType
+fn check_tuple_index(elems: &[TType], variadic: bool, idx_expr: &Expr, idx_t: &TType, ctx: &mut CheckContext) -> TType
 {
     if !is_assignable(idx_t, &TType::int(), &ctx.type_env)
     {
@@ -145,7 +142,7 @@ fn check_tuple_index(
         return TType::Unknown;
     }
     if variadic { return elems.first().cloned().unwrap_or(TType::Unknown); }
-    if let ExprKind::Int(idx) = idx_expr.kind
+    if let Some(idx) = extract_const_int(idx_expr)
     {
         let len = elems.len() as i64;
         if -len <= idx && idx < len
@@ -166,13 +163,7 @@ fn is_key_narrowed(container: &Expr, key_expr: &Expr, ctx: &CheckContext) -> boo
     ctx.facts.dict_keys.get(cname).is_some_and(|ks| ks.contains(&canon))
 }
 
-fn check_shape_index(
-    shape: &TypedDictShape,
-    container: &Expr,
-    key_expr: &Expr,
-    expr: &Expr,
-    ctx: &mut CheckContext,
-) -> TType
+fn check_shape_index(shape: &TypedDictShape, container: &Expr, key_expr: &Expr, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     let ExprKind::Str(key) = &key_expr.kind else
     {

@@ -2,132 +2,129 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+pub use crate::types::_collection_sub::tuple_assignable;
+pub use crate::types::_func_sub::func_assignable;
 use crate::types::subtyping::{is_assignable_inner, resolve_type, TypeEnv, VisitedSet};
-use crate::types::typesys::{ClassType, FieldSpec, FuncType, InterfaceType, TType};
-
-/// Check fixed and variadic tuple assignability.
-pub fn tuple_assignable(
-    s_elems: &[TType],
-    s_var: bool,
-    d_elems: &[TType],
-    d_var: bool,
-    env: &TypeEnv,
-    visited: &mut VisitedSet,
-) -> bool
-{
-    if s_var && d_var
-    {
-        return s_elems.len() == 1
-            && d_elems.len() == 1
-            && is_assignable_inner(&s_elems[0], &d_elems[0], env, visited);
-    }
-    if !s_var && d_var
-    {
-        return d_elems.len() == 1
-            && s_elems.iter().all(|s| is_assignable_inner(s, &d_elems[0], env, visited));
-    }
-    if s_var { return false; }
-    s_elems.len() == d_elems.len()
-        && s_elems.iter().zip(d_elems.iter()).all(|(s, d)| is_assignable_inner(s, d, env, visited))
-}
+use crate::types::typesys::{ClassType, FieldSpec, FuncType, InterfaceType, ParamKind, TType};
 
 /// Check structural field compatibility for `TypedDictShape` and `InterfaceType`.
+/// Mutable non-literal sources require invariant field types and explicit declaration of optional keys.
 pub fn fields_assignable(
     src_fields: &[FieldSpec],
     dst_fields: &[FieldSpec],
+    src_is_literal: bool,
     env: &TypeEnv,
     visited: &mut VisitedSet,
 ) -> bool
 {
-    let src_map: HashMap<&str, &FieldSpec> =
-        src_fields.iter().map(|f| (f.name.as_str(), f)).collect();
+    let src_map: HashMap<&str, &FieldSpec> = src_fields.iter().map(|f| (f.name.as_str(), f)).collect();
     for df in dst_fields
     {
-        let Some(sf) = src_map.get(df.name.as_str()).copied()
-        else
+        let Some(sf) = src_map.get(df.name.as_str()).copied() else
         {
-            if df.required { return false; }
+            if !src_is_literal || df.required { return false; }
             continue;
         };
         if df.required && !sf.required { return false; }
         if !is_assignable_inner(&sf.ty, &df.ty, env, visited) { return false; }
+        if !src_is_literal && !is_assignable_inner(&df.ty, &sf.ty, env, visited) { return false; }
     }
     true
 }
 
-fn strip_self(fn_t: &FuncType) -> FuncType
+/// Strip leading receiver parameter (`self` or `cls`) unless the method is `@staticmethod`.
+pub fn strip_self_for(fn_t: &FuncType, is_static: bool) -> FuncType
 {
-    if let Some(first) = fn_t.params.first()
+    if !is_static
     {
-        if first.name == "self"
+        if let Some(first) = fn_t.params.first()
         {
-            return FuncType
+            if matches!(first.name.as_str(), "self" | "cls")
+                && matches!(first.kind, ParamKind::PosOnly | ParamKind::PosOrKw)
             {
-                params: fn_t.params[1..].to_vec(),
-                ret: fn_t.ret.clone(),
-                type_params: fn_t.type_params.clone(),
-            };
+                return FuncType
+                {
+                    params: fn_t.params[1..].to_vec(),
+                    ret: fn_t.ret.clone(),
+                    type_params: fn_t.type_params.clone(),
+                    is_async: fn_t.is_async,
+                };
+            }
         }
     }
     fn_t.clone()
 }
 
-/// Check function assignability: param counts (with defaults), contravariance, covariance.
-pub fn func_assignable(
-    src: &FuncType,
-    dst: &FuncType,
-    env: &TypeEnv,
-    visited: &mut VisitedSet,
-) -> bool
+type MemberBundle = (HashMap<String, FieldSpec>, HashMap<String, FuncType>, BTreeSet<String>);
+
+fn merge_base(base: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, acc: &mut MemberBundle)
 {
-    if !is_assignable_inner(&src.ret, &dst.ret, env, visited) { return false; }
-    let src_req = src.params.iter().filter(|p| !p.has_default).count();
-    let dst_req = dst.params.iter().filter(|p| !p.has_default).count();
-    if src_req > dst_req || src.params.len() < dst.params.len() { return false; }
-    src.params.iter().zip(dst.params.iter()).all(|(sp, dp)| is_assignable_inner(&dp.ty, &sp.ty, env, visited))
+    let resolved = resolve_type(base, env);
+    let (ba, bm, bs) = collect_public_members_full(&resolved, env, seen);
+    for (name, f) in ba { acc.0.insert(name, f); }
+    for (mn, mf) in bm
+    {
+        if bs.contains(&mn) { acc.2.insert(mn.clone()); }
+        else { acc.2.remove(&mn); }
+        acc.1.insert(mn, mf);
+    }
 }
 
-/// Collect public/inherited fields and methods from a `ClassType` or `InterfaceType`.
+fn collect_public_members_full(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> MemberBundle
+{
+    let mut acc: MemberBundle = (HashMap::new(), HashMap::new(), BTreeSet::new());
+    match ty
+    {
+        TType::Class(c) =>
+        {
+            if !seen.insert(c.name.clone()) { return acc; }
+            if !c.base_types.is_empty()
+            {
+                for bt in c.base_types.iter().rev() { merge_base(bt, env, seen, &mut acc); }
+            }
+            else
+            {
+                for bn in c.bases.iter().rev() { merge_base(&TType::TypeRef(bn.clone()), env, seen, &mut acc); }
+            }
+            for f in &c.attrs
+            {
+                if f.is_private { acc.0.remove(&f.name); }
+                else { acc.0.insert(f.name.clone(), f.clone()); }
+            }
+            for p in &c.properties
+            {
+                if p.is_private { acc.0.remove(&p.name); }
+                else { acc.0.insert(p.name.clone(), FieldSpec::new(&p.name, p.ty.clone(), true, false)); }
+            }
+            for (mn, mf) in &c.methods
+            {
+                if c.private_methods.contains(mn) { acc.1.remove(mn); acc.2.remove(mn); }
+                else
+                {
+                    if c.static_methods.contains(mn) { acc.2.insert(mn.clone()); }
+                    else { acc.2.remove(mn); }
+                    acc.1.insert(mn.clone(), mf.clone());
+                }
+            }
+        }
+        TType::Interface(i) =>
+        {
+            for f in &i.attrs { acc.0.insert(f.name.clone(), f.clone()); }
+            for (mn, mf) in &i.methods { acc.1.insert(mn.clone(), mf.clone()); }
+        }
+        _ => {}
+    }
+    acc
+}
+
+/// Collect public/inherited fields (including `@property`) and methods from a `ClassType` or `InterfaceType`.
 pub fn collect_public_members(
     ty: &TType,
     env: &TypeEnv,
     seen: &mut BTreeSet<String>,
 ) -> (Vec<FieldSpec>, HashMap<String, FuncType>)
 {
-    let mut attrs_map: HashMap<String, FieldSpec> = HashMap::new();
-    let mut methods: HashMap<String, FuncType> = HashMap::new();
-    match ty
-    {
-        TType::Class(c) =>
-        {
-            if seen.insert(c.name.clone())
-            {
-                for base_name in &c.bases
-                {
-                    let base = resolve_type(&TType::TypeRef(base_name.clone()), env);
-                    let (ba, bm) = collect_public_members(&base, env, seen);
-                    for f in ba { attrs_map.insert(f.name.clone(), f); }
-                    for (mn, mf) in bm { methods.insert(mn, mf); }
-                }
-            }
-            for f in &c.attrs
-            {
-                if f.is_private { attrs_map.remove(&f.name); }
-                else { attrs_map.insert(f.name.clone(), f.clone()); }
-            }
-            for (mn, mf) in &c.methods
-            {
-                if c.private_methods.contains(mn) { methods.remove(mn); }
-                else { methods.insert(mn.clone(), mf.clone()); }
-            }
-        }
-        TType::Interface(i) =>
-        {
-            for f in &i.attrs { attrs_map.insert(f.name.clone(), f.clone()); }
-            for (mn, mf) in &i.methods { methods.insert(mn.clone(), mf.clone()); }
-        }
-        _ => {}
-    }
+    let (attrs_map, methods, _) = collect_public_members_full(ty, env, seen);
     (attrs_map.into_values().collect(), methods)
 }
 
@@ -140,33 +137,39 @@ pub fn interface_assignable(
 ) -> bool
 {
     let mut seen = BTreeSet::new();
-    let (src_attrs, src_methods) = collect_public_members(src, env, &mut seen);
-    if !fields_assignable(&src_attrs, &dst.attrs, env, visited) { return false; }
+    let (src_attrs_map, src_methods, src_statics) = collect_public_members_full(src, env, &mut seen);
+    let src_attrs: Vec<FieldSpec> = src_attrs_map.into_values().collect();
+    if !fields_assignable(&src_attrs, &dst.attrs, false, env, visited) { return false; }
     for (m_name, dm_fn) in &dst.methods
     {
         let Some(sm_fn) = src_methods.get(m_name) else { return false; };
-        let s_clean = strip_self(sm_fn);
-        let d_clean = strip_self(dm_fn);
+        let s_clean = strip_self_for(sm_fn, src_statics.contains(m_name));
+        let d_clean = strip_self_for(dm_fn, false);
         if !func_assignable(&s_clean, &d_clean, env, visited) { return false; }
     }
     true
 }
 
-/// Check nominal subclass relationship via bases.
-pub fn is_subclass(
-    src: &ClassType,
-    dst: &ClassType,
-    env: &TypeEnv,
-    seen: &mut BTreeSet<String>,
-) -> bool
+/// Check nominal subclass relationship via `base_types` (or fallback `bases`).
+pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
 {
     if src == dst { return true; }
     if !seen.insert(src.name.clone()) { return false; }
+    if !src.base_types.is_empty()
+    {
+        for bt in &src.base_types
+        {
+            if let TType::Class(bc) = resolve_type(bt, env)
+            {
+                if is_subclass(&bc, dst, env, seen) { return true; }
+            }
+        }
+        return false;
+    }
     for base_name in &src.bases
     {
         if base_name == &dst.name { return true; }
-        let base = resolve_type(&TType::TypeRef(base_name.clone()), env);
-        if let TType::Class(bc) = base
+        if let TType::Class(bc) = resolve_type(&TType::TypeRef(base_name.clone()), env)
         {
             if is_subclass(&bc, dst, env, seen) { return true; }
         }

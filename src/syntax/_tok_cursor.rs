@@ -1,10 +1,15 @@
 //! Shared token cursor and NodeId allocator for recursive-descent parsers.
 
+use std::ops::{Deref, DerefMut};
+
 use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::NodeId;
 use crate::syntax::token::{Span, Token};
 
-/// Cursor over a token slice with monotonic `NodeId` allocation.
+/// Maximum permitted recursive nesting depth for expressions, blocks, types, and patterns.
+pub const MAX_NESTING_DEPTH: usize = 256;
+
+/// Cursor over a token slice with monotonic `NodeId` allocation and nesting depth tracking.
 pub(super) struct TokCursor<'a>
 {
     pub tokens: &'a [Token],
@@ -12,6 +17,26 @@ pub(super) struct TokCursor<'a>
     pub pos: usize,
     pub next_id: &'a mut NodeId,
     pub eof_msg: &'static str,
+    pub depth: usize,
+}
+
+/// RAII scope guard that decrements `TokCursor::depth` automatically on drop.
+pub(super) struct DepthGuard<'b, 'a>(&'b mut TokCursor<'a>);
+
+impl<'a> Deref for DepthGuard<'_, 'a>
+{
+    type Target = TokCursor<'a>;
+    fn deref(&self) -> &Self::Target { self.0 }
+}
+
+impl DerefMut for DepthGuard<'_, '_>
+{
+    fn deref_mut(&mut self) -> &mut Self::Target { self.0 }
+}
+
+impl Drop for DepthGuard<'_, '_>
+{
+    fn drop(&mut self) { self.0.exit_depth(); }
 }
 
 impl<'a> TokCursor<'a>
@@ -23,7 +48,45 @@ impl<'a> TokCursor<'a>
         eof_msg: &'static str,
     ) -> Self
     {
-        Self { tokens, filename, pos: 0, next_id, eof_msg }
+        Self { tokens, filename, pos: 0, next_id, eof_msg, depth: 0 }
+    }
+
+    pub fn with_depth(
+        tokens: &'a [Token],
+        filename: &'a str,
+        next_id: &'a mut NodeId,
+        eof_msg: &'static str,
+        depth: usize,
+    ) -> Self
+    {
+        Self { tokens, filename, pos: 0, next_id, eof_msg, depth }
+    }
+
+    pub fn enter_depth(&mut self, span: Span) -> Result<(), Vec<Diagnostic>>
+    {
+        if self.depth >= MAX_NESTING_DEPTH
+        {
+            return Err(vec![Diagnostic::error(
+                self.filename,
+                span.line,
+                span.col,
+                "TY001",
+                "Maximum nesting depth exceeded",
+            )]);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    pub fn exit_depth(&mut self)
+    {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    pub fn guard_depth(&mut self, span: Span) -> Result<DepthGuard<'_, 'a>, Vec<Diagnostic>>
+    {
+        self.enter_depth(span)?;
+        Ok(DepthGuard(self))
     }
 
     pub fn alloc(&mut self) -> NodeId

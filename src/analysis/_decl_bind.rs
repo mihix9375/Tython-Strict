@@ -1,140 +1,166 @@
 //! Resolution of function, interface, and class declaration ASTs for the binder.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
+use crate::analysis::_base_bind::resolve_class_bases;
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::diagnostics::Diagnostic;
-use crate::syntax::ast::{Expr, ExprKind, InterfaceField, InterfaceMethod, ParamNode, Stmt, StmtKind, TypeNode};
-use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::{ClassType, FieldSpec, FuncType, InterfaceType, ParamType, TType};
+use crate::syntax::ast::{
+    Expr, ExprKind, InterfaceField, InterfaceMethod, ParamKind as AstPK, ParamNode, Stmt, StmtKind,
+    TypeNode,
+};
+use crate::types::subtyping::{resolve_type, TypeEnv};
+use crate::types::typesys::{
+    ClassType, FieldSpec, FuncType, InterfaceType, ParamKind, ParamType, PropertySpec, TType,
+};
+
+pub(crate) use crate::analysis::_base_bind::expr_to_type_node;
+
+pub(crate) fn map_param_kind(k: AstPK) -> ParamKind
+{
+    match k
+    {
+        AstPK::PosOnly => ParamKind::PosOnly, AstPK::PosOrKw => ParamKind::PosOrKw,
+        AstPK::VarArgs => ParamKind::VarArgs, AstPK::KwOnly => ParamKind::KwOnly, AstPK::KwArgs => ParamKind::KwArgs,
+    }
+}
+
+pub(crate) fn has_dec_name(decs: &[Expr], name: &str) -> bool
+{
+    decs.iter().any(|d| match &d.kind { ExprKind::Name(id) => id == name, ExprKind::Call { func, .. } => matches!(&func.kind, ExprKind::Name(id) if id == name), _ => false })
+}
+
+pub(crate) fn prop_dec_target(decs: &[Expr], kind: &str) -> Option<String>
+{
+    decs.iter().find_map(|d| match &d.kind
+    {
+        ExprKind::Attribute { value, attr } if attr == kind => if let ExprKind::Name(p) = &value.kind { Some(p.clone()) } else { None },
+        _ => None,
+    })
+}
+
+fn is_frozen_dc(decs: &[Expr]) -> bool
+{
+    decs.iter().any(|d| matches!(&d.kind, ExprKind::Call { func, keywords, .. }
+        if matches!(&func.kind, ExprKind::Name(id) if id == "dataclass")
+        && keywords.iter().any(|(k, v)| k.as_deref() == Some("frozen") && matches!(&v.kind, ExprKind::Bool(true)))))
+}
 
 /// Resolve parameter AST nodes into `ParamType` entries.
 pub fn resolve_params(
-    params: &[ParamNode],
-    type_env: &TypeEnv,
-    diagnostics: &mut Vec<Diagnostic>,
-    filename: &str,
-    type_params: &BTreeSet<String>,
-    self_type: Option<&TType>,
+    params: &[ParamNode], type_env: &TypeEnv, diagnostics: &mut Vec<Diagnostic>,
+    filename: &str, type_params: &BTreeSet<String>, self_type: Option<&TType>,
 ) -> Vec<ParamType>
 {
-    params.iter().enumerate().map(|(idx, p)|
+    resolve_params_flags(params, type_env, diagnostics, filename, type_params, self_type, false, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_params_flags(
+    params: &[ParamNode], env: &TypeEnv, diags: &mut Vec<Diagnostic>, filename: &str,
+    tp: &BTreeSet<String>, self_t: Option<&TType>, is_st: bool, is_cl: bool,
+) -> Vec<ParamType>
+{
+    params.iter().enumerate().map(|(i, p)|
     {
-        let ty = if idx == 0 && self_type.is_some() && (p.name == "self" || p.name == "cls") && p.type_ann.is_none()
+        let ty = if i == 0 && !is_st && self_t.is_some() && matches!(p.name.as_str(), "self" | "cls") && p.type_ann.is_none()
         {
-            self_type.cloned().unwrap_or(TType::Unknown)
+            let st = self_t.cloned().unwrap_or(TType::Unknown);
+            if is_cl { TType::Type(Box::new(st)) } else { st }
         }
-        else if let Some(ann) = &p.type_ann
-        {
-            resolve_type_node(ann, type_env, diagnostics, filename, type_params, None)
-        }
+        else if let Some(ann) = &p.type_ann { resolve_type_node(ann, env, diags, filename, tp, None) }
         else { TType::Unknown };
-        ParamType { name: p.name.clone(), ty, has_default: p.default.is_some() }
+        ParamType::with_kind(p.name.clone(), ty, p.default.is_some(), map_param_kind(p.kind))
     }).collect()
 }
 
-/// Resolve a `StmtKind::FuncDef` signature into a `FuncType`.
+/// Resolve a `StmtKind::FuncDef` signature into a `FuncType` (9-arg signature preserved).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_func_type(
-    name: &str,
-    fn_type_params: &[String],
-    params: &[ParamNode],
-    ret: Option<&TypeNode>,
-    type_env: &TypeEnv,
-    diagnostics: &mut Vec<Diagnostic>,
-    filename: &str,
-    self_type: Option<&TType>,
-    extra_type_params: &BTreeSet<String>,
+    name: &str, fn_tp: &[String], params: &[ParamNode], ret: Option<&TypeNode>,
+    env: &TypeEnv, diags: &mut Vec<Diagnostic>, filename: &str, self_t: Option<&TType>, extra_tp: &BTreeSet<String>,
 ) -> FuncType
 {
-    let mut tp = extra_type_params.clone();
-    tp.extend(fn_type_params.iter().cloned());
-    let resolved_params = resolve_params(params, type_env, diagnostics, filename, &tp, self_type);
-    let ret_t = if let Some(r) = ret
-    {
-        resolve_type_node(r, type_env, diagnostics, filename, &tp, None)
-    }
-    else if self_type.is_some() && name == "__init__"
-    {
-        TType::none()
-    }
-    else { TType::Unknown };
-    FuncType { params: resolved_params, ret: Box::new(ret_t), type_params: fn_type_params.to_vec() }
+    resolve_func_type_full(name, fn_tp, params, ret, false, false, false, env, diags, filename, self_t, extra_tp)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_func_type_full(
+    name: &str, fn_tp: &[String], params: &[ParamNode], ret: Option<&TypeNode>, is_async: bool,
+    is_st: bool, is_cl: bool, env: &TypeEnv, diags: &mut Vec<Diagnostic>, filename: &str,
+    self_t: Option<&TType>, extra_tp: &BTreeSet<String>,
+) -> FuncType
+{
+    let mut tp = extra_tp.clone(); tp.extend(fn_tp.iter().cloned());
+    let ps = resolve_params_flags(params, env, diags, filename, &tp, self_t, is_st, is_cl);
+    let ret_t = if let Some(r) = ret { resolve_type_node(r, env, diags, filename, &tp, None) }
+    else if self_t.is_some() && name == "__init__" { TType::none() } else { TType::Unknown };
+    FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async }
 }
 
 /// Resolve a `StmtKind::InterfaceDef` into an `InterfaceType`.
 pub fn resolve_interface(
-    name: &str,
-    type_params: &[String],
-    fields: &[InterfaceField],
-    methods: &[InterfaceMethod],
-    type_env: &TypeEnv,
-    diagnostics: &mut Vec<Diagnostic>,
-    filename: &str,
+    name: &str, type_params: &[String], fields: &[InterfaceField], methods: &[InterfaceMethod],
+    type_env: &TypeEnv, diagnostics: &mut Vec<Diagnostic>, filename: &str,
 ) -> InterfaceType
 {
     let tp: BTreeSet<String> = type_params.iter().cloned().collect();
     let self_ref = TType::TypeRef(name.to_string());
-    let attrs = fields.iter().map(|f|
+    let mut env = type_env.clone(); env.insert("Self".to_string(), self_ref.clone());
+    let attrs = fields.iter().map(|f| FieldSpec::with_default(f.name.clone(), resolve_type_node(&f.type_ann, &env, diagnostics, filename, &tp, None), !f.optional, false, f.optional)).collect();
+    let ms = methods.iter().map(|m|
     {
-        let ty = resolve_type_node(&f.type_ann, type_env, diagnostics, filename, &tp, None);
-        FieldSpec::new(f.name.clone(), ty, !f.optional, false)
+        let ps = resolve_params(&m.params, &env, diagnostics, filename, &tp, Some(&self_ref));
+        let rt = m.ret.as_ref().map_or(TType::Unknown, |r| resolve_type_node(r, &env, diagnostics, filename, &tp, None));
+        (m.name.clone(), FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false })
     }).collect();
-    let resolved_methods = methods.iter().map(|m|
-    {
-        let params = resolve_params(&m.params, type_env, diagnostics, filename, &tp, Some(&self_ref));
-        let ret = m.ret.as_ref().map_or(TType::Unknown, |r|
-        {
-            resolve_type_node(r, type_env, diagnostics, filename, &tp, None)
-        });
-        (m.name.clone(), FuncType { params, ret: Box::new(ret), type_params: Vec::new() })
-    }).collect();
-    InterfaceType { name: name.to_string(), attrs, methods: resolved_methods, type_params: type_params.to_vec() }
+    InterfaceType { name: name.to_string(), attrs, methods: ms, type_params: type_params.to_vec() }
 }
 
-/// Resolve a `StmtKind::ClassDef` into a `ClassType`.
+/// Resolve a `StmtKind::ClassDef` into a `ClassType` (8-arg signature).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_class(
-    name: &str,
-    type_params: &[String],
-    bases: &[Expr],
-    fields: &[InterfaceField],
-    methods: &[Stmt],
-    type_env: &TypeEnv,
-    diagnostics: &mut Vec<Diagnostic>,
-    filename: &str,
+    name: &str, type_params: &[String], bases: &[Expr], fields: &[InterfaceField],
+    methods: &[Stmt], type_env: &TypeEnv, diagnostics: &mut Vec<Diagnostic>, filename: &str,
 ) -> ClassType
 {
-    let tp: BTreeSet<String> = type_params.iter().cloned().collect();
+    resolve_class_full(name, type_params, bases, fields, methods, &[], &[], type_env, diagnostics, filename)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_class_full(
+    name: &str, tp_list: &[String], bases: &[Expr], fields: &[InterfaceField], methods: &[Stmt],
+    body: &[Stmt], decorators: &[Expr], type_env: &TypeEnv, diags: &mut Vec<Diagnostic>, filename: &str,
+) -> ClassType
+{
+    let tp: BTreeSet<String> = tp_list.iter().cloned().collect();
     let self_ref = TType::TypeRef(name.to_string());
+    let mut cls_env = type_env.clone(); cls_env.insert("Self".to_string(), self_ref.clone());
+    let mut var_defs: HashMap<&str, bool> = HashMap::new();
+    for s in body { if let StmtKind::VarDecl { name: vn, value, .. } = &s.kind { var_defs.insert(vn.as_str(), value.is_some()); } }
     let attrs = fields.iter().map(|f|
     {
-        let ty = resolve_type_node(&f.type_ann, type_env, diagnostics, filename, &tp, None);
-        FieldSpec::new(f.name.clone(), ty, !f.optional, f.is_private)
+        let has_def = f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
+        FieldSpec::with_default(f.name.clone(), resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), !f.optional, f.is_private, has_def)
     }).collect();
-    let mut resolved_methods = Vec::new();
-    let mut private_methods = BTreeSet::new();
+    let (mut res_ms, mut props) = (Vec::new(), Vec::<PropertySpec>::new());
+    let (mut priv_ms, mut stat_ms, mut cls_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in methods
     {
-        if let StmtKind::FuncDef { name: mn, type_params: mtp, params, ret, is_private, .. } = &m.kind
-        {
-            let fn_t = resolve_func_type(mn, mtp, params, ret.as_ref(), type_env, diagnostics, filename, Some(&self_ref), &tp);
-            if *is_private { private_methods.insert(mn.clone()); }
-            resolved_methods.push((mn.clone(), fn_t));
-        }
+        let StmtKind::FuncDef { name: mn, type_params: mtp, params, ret, decorators: md, is_async, is_private, .. } = &m.kind else { continue; };
+        let (is_st, is_cl) = (has_dec_name(md, "staticmethod"), has_dec_name(md, "classmethod"));
+        let fn_t = resolve_func_type_full(mn, mtp, params, ret.as_ref(), *is_async, is_st, is_cl, &cls_env, diags, filename, Some(&self_ref), &tp);
+        if has_dec_name(md, "property") { props.push(PropertySpec { name: mn.clone(), ty: (*fn_t.ret).clone(), has_setter: false, setter_ty: None, is_private: *is_private }); continue; }
+        if let Some(pn) = prop_dec_target(md, "setter") { if let Some(p) = props.iter_mut().find(|p| p.name == pn) { p.has_setter = true; p.setter_ty = fn_t.params.get(1).map(|x| x.ty.clone()); } continue; }
+        if prop_dec_target(md, "deleter").is_some() { continue; }
+        if *is_private { priv_ms.insert(mn.clone()); } if is_st { stat_ms.insert(mn.clone()); } if is_cl { cls_ms.insert(mn.clone()); }
+        res_ms.push((mn.clone(), fn_t));
     }
-    let base_names = bases.iter().filter_map(|b| match &b.kind
-    {
-        ExprKind::Name(id) => Some(id.clone()),
-        _ => None,
-    }).collect();
+    let (base_names, base_types) = resolve_class_bases(bases, type_env, diags, filename, &tp);
+    let is_frozen = is_frozen_dc(decorators) || base_types.iter().any(|bt| matches!(resolve_type(bt, type_env), TType::Class(bc) if bc.is_frozen));
     ClassType
     {
-        name: name.to_string(),
-        attrs,
-        methods: resolved_methods,
-        bases: base_names,
-        type_params: type_params.to_vec(),
-        private_methods,
+        name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
+        private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms, is_frozen,
     }
 }

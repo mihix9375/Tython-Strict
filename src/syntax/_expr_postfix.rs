@@ -10,12 +10,16 @@ use crate::syntax::token::TokenKind;
 /// Parse subscript `[idx]` or `[lower:upper:step]` or tuple index `[a, b]`.
 pub(super) fn parse_subscript_slice(c: &mut TokCursor<'_>) -> Result<SubscriptSlice, Vec<Diagnostic>>
 {
-    let first = parse_slice_part(c)?;
-    if !c.match_op(",")
-    {
-        c.expect_op("]")?;
-        return Ok(first);
-    }
+    let span = c.prev_span();
+    let mut g = c.guard_depth(span)?;
+    let first = parse_slice_part(&mut g)?;
+    if g.match_op("]") { return Ok(first); }
+    finish_subscript_tuple(&mut g, first)
+}
+
+fn finish_subscript_tuple(c: &mut TokCursor<'_>, first: SubscriptSlice) -> Result<SubscriptSlice, Vec<Diagnostic>>
+{
+    c.expect_op(",")?;
     let mut elems = vec![slice_to_expr(c, first)?];
     while !c.match_op("]")
     {
@@ -32,10 +36,12 @@ fn parse_slice_part(c: &mut TokCursor<'_>) -> Result<SubscriptSlice, Vec<Diagnos
 {
     let lower = if c.peek()?.is_op(":") { None } else { Some(Box::new(parse_single_expr(c)?)) };
     if !c.match_op(":") { return Ok(SubscriptSlice::Index(lower.unwrap())); }
-    let upper = if c.peek()?.is_op(":") || c.peek()?.is_op("]") || c.peek()?.is_op(",")
-    {
-        None
-    }
+    finish_slice_bounds(c, lower)
+}
+
+fn finish_slice_bounds(c: &mut TokCursor<'_>, lower: Option<Box<Expr>>) -> Result<SubscriptSlice, Vec<Diagnostic>>
+{
+    let upper = if c.peek()?.is_op(":") || c.peek()?.is_op("]") || c.peek()?.is_op(",") { None }
     else { Some(Box::new(parse_single_expr(c)?)) };
     let step = if c.match_op(":") && !c.peek()?.is_op("]") && !c.peek()?.is_op(",")
     {
@@ -50,10 +56,7 @@ fn slice_to_expr(c: &mut TokCursor<'_>, s: SubscriptSlice) -> Result<Expr, Vec<D
     match s
     {
         SubscriptSlice::Index(e) => Ok(*e),
-        SubscriptSlice::Slice { .. } =>
-        {
-            Err(vec![c.err(c.peek()?, "Multi-dimensional slice tuple not supported")])
-        }
+        SubscriptSlice::Slice { .. } => Err(vec![c.err(c.peek()?, "Multi-dimensional slice tuple not supported")]),
     }
 }
 
@@ -62,43 +65,59 @@ pub(super) fn parse_call_args(
     c: &mut TokCursor<'_>,
 ) -> Result<(Vec<Expr>, Vec<(Option<String>, Expr)>), Vec<Diagnostic>>
 {
+    let span = c.prev_span();
+    let mut g = c.guard_depth(span)?;
     let mut args = Vec::new();
     let mut keywords = Vec::new();
-    while !c.match_op(")")
+    while !g.match_op(")")
     {
-        if c.match_op("**") { keywords.push((None, parse_single_expr(c)?)); }
-        else if c.match_op("*")
+        if g.peek_opt().is_some_and(|t| matches!(t.lexeme.as_str(), "*" | "**"))
         {
-            let star_span = c.prev_span();
-            let inner = parse_single_expr(c)?;
-            let span = star_span.to(inner.span);
-            let id = c.alloc();
-            args.push(Expr { id, span, kind: ExprKind::Starred(Box::new(inner)) });
+            parse_star_call_arg(&mut g, &mut args, &mut keywords)?;
         }
         else
         {
-            let e = parse_single_expr(c)?;
-            if matches!(e.kind, ExprKind::Name(_)) && c.match_op("=")
+            let e = parse_single_expr(&mut g)?;
+            if matches!(e.kind, ExprKind::Name(_)) && g.match_op("=")
             {
-                let kw = match e.kind { ExprKind::Name(n) => n, _ => unreachable!() };
-                keywords.push((Some(kw), parse_single_expr(c)?));
+                let mut e = e;
+                let ExprKind::Name(kw) = std::mem::replace(&mut e.kind, ExprKind::NoneLit) else { unreachable!() };
+                keywords.push((Some(kw), parse_single_expr(&mut g)?));
             }
-            else if matches!(c.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
+            else if matches!(g.peek_opt(), Some(t) if t.is_ident("for") || t.is_ident("async"))
             {
-                let gens = parse_comprehensions(c)?;
-                let span = e.span.to(c.prev_span());
-                let id = c.alloc();
-                args.push(Expr { id, span, kind: ExprKind::GeneratorExp { elt: Box::new(e), generators: gens } });
+                let gens = parse_comprehensions(&mut g)?;
+                let sp = e.span.to(g.prev_span());
+                let id = g.alloc();
+                args.push(Expr { id, span: sp, kind: ExprKind::GeneratorExp { elt: Box::new(e), generators: gens } });
             }
             else if !keywords.is_empty()
             {
-                return Err(vec![c.err(c.peek()?, "Positional argument follows keyword argument")]);
+                return Err(vec![g.err(g.peek()?, "Positional argument follows keyword argument")]);
             }
             else { args.push(e); }
         }
-        if !c.match_op(",") { c.expect_op(")")?; break; }
+        if !g.match_op(",") { g.expect_op(")")?; break; }
     }
     Ok((args, keywords))
+}
+
+fn parse_star_call_arg(
+    c: &mut TokCursor<'_>,
+    args: &mut Vec<Expr>,
+    keywords: &mut Vec<(Option<String>, Expr)>,
+) -> Result<(), Vec<Diagnostic>>
+{
+    if c.match_op("**") { keywords.push((None, parse_single_expr(c)?)); }
+    else
+    {
+        let star_span = c.advance()?.span;
+        let inner = parse_single_expr(c)?;
+        let span = star_span.to(inner.span);
+        let id = c.alloc();
+        args.push(Expr { id, span, kind: ExprKind::Starred(Box::new(inner)) });
+    }
+    Ok(())
 }
 
 /// Parse one or more `for target in iter if ...` comprehension clauses.

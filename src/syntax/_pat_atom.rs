@@ -10,6 +10,8 @@ use crate::syntax::token::{Span, TokenKind};
 pub(super) fn parse_mapping_pattern(c: &mut TokCursor<'_>) -> Result<Pattern, Vec<Diagnostic>>
 {
     let start = c.advance()?.span;
+    let mut g = c.guard_depth(start)?;
+    let c = &mut *g;
     let mut keys = Vec::new();
     let mut patterns = Vec::new();
     let mut rest: Option<String> = None;
@@ -43,6 +45,43 @@ pub(super) fn parse_mapping_pattern(c: &mut TokCursor<'_>) -> Result<Pattern, Ve
 /// Parse capture `x`, wildcard `_`, dotted value `M.X`, or class `Cls(p, k=v)`.
 pub(super) fn parse_ident_or_class(c: &mut TokCursor<'_>, start: Span) -> Result<Pattern, Vec<Diagnostic>>
 {
+    let (expr, first, has_dot) = parse_cls_path(c, start)?;
+    if !c.match_op("(")
+    {
+        let id = c.alloc();
+        if has_dot { return Ok(Pattern { id, span: expr.span, kind: PatternKind::MatchValue(Box::new(expr)) }); }
+        let name = if first == "_" { None } else { Some(first) };
+        return Ok(Pattern { id, span: start, kind: PatternKind::MatchAs { pattern: None, name } });
+    }
+    let open_span = c.prev_span();
+    let mut g = c.guard_depth(open_span)?;
+    let mut pos_pats = Vec::new();
+    let mut kwd_attrs = Vec::new();
+    let mut kwd_pats = Vec::new();
+    while !g.match_op(")")
+    {
+        let is_kw = g.peek()?.is_valid_ident() && g.tokens.get(g.pos + 1).is_some_and(|t| t.is_op("="));
+        if is_kw
+        {
+            let k = g.advance()?.lexeme.clone();
+            g.expect_op("=")?;
+            kwd_attrs.push(k);
+            kwd_pats.push(parse_as_pattern(&mut g)?);
+        }
+        else if !kwd_attrs.is_empty()
+        {
+            return Err(vec![g.err(g.peek()?, "Positional pattern follows keyword pattern")]);
+        }
+        else { pos_pats.push(parse_as_pattern(&mut g)?); }
+        if !g.match_op(",") { g.expect_op(")")?; break; }
+    }
+    let id = g.alloc();
+    let kind = PatternKind::MatchClass { cls: Box::new(expr), patterns: pos_pats, kwd_attrs, kwd_patterns: kwd_pats };
+    Ok(Pattern { id, span: start.to(g.prev_span()), kind })
+}
+
+fn parse_cls_path(c: &mut TokCursor<'_>, start: Span) -> Result<(Expr, String, bool), Vec<Diagnostic>>
+{
     let first = c.advance()?.lexeme.clone();
     let id0 = c.alloc();
     let mut expr = Expr { id: id0, span: start, kind: ExprKind::Name(first.clone()) };
@@ -60,36 +99,7 @@ pub(super) fn parse_ident_or_class(c: &mut TokCursor<'_>, start: Span) -> Result
         let id = c.alloc();
         expr = Expr { id, span, kind: ExprKind::Attribute { value: Box::new(expr), attr } };
     }
-    if !c.match_op("(")
-    {
-        let id = c.alloc();
-        if has_dot { return Ok(Pattern { id, span: expr.span, kind: PatternKind::MatchValue(Box::new(expr)) }); }
-        let name = if first == "_" { None } else { Some(first) };
-        return Ok(Pattern { id, span: start, kind: PatternKind::MatchAs { pattern: None, name } });
-    }
-    let mut pos_pats = Vec::new();
-    let mut kwd_attrs = Vec::new();
-    let mut kwd_pats = Vec::new();
-    while !c.match_op(")")
-    {
-        let is_kw = c.peek()?.is_valid_ident() && c.tokens.get(c.pos + 1).is_some_and(|t| t.is_op("="));
-        if is_kw
-        {
-            let k = c.advance()?.lexeme.clone();
-            c.expect_op("=")?;
-            kwd_attrs.push(k);
-            kwd_pats.push(parse_as_pattern(c)?);
-        }
-        else if !kwd_attrs.is_empty()
-        {
-            return Err(vec![c.err(c.peek()?, "Positional pattern follows keyword pattern")]);
-        }
-        else { pos_pats.push(parse_as_pattern(c)?); }
-        if !c.match_op(",") { c.expect_op(")")?; break; }
-    }
-    let id = c.alloc();
-    let kind = PatternKind::MatchClass { cls: Box::new(expr), patterns: pos_pats, kwd_attrs, kwd_patterns: kwd_pats };
-    Ok(Pattern { id, span: start.to(c.prev_span()), kind })
+    Ok((expr, first, has_dot))
 }
 
 /// Parse a literal or dotted attribute value expression inside a pattern or mapping key.
@@ -100,7 +110,7 @@ pub(super) fn parse_value_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagno
     let tok = c.advance()?;
     let kind = match &tok.kind
     {
-        TokenKind::Int(v) => ExprKind::Int(*v),
+        TokenKind::Int(v) => ExprKind::Int(v.clone()),
         TokenKind::Float(v) => ExprKind::Float(*v),
         TokenKind::Str { value, is_fstring: false, .. } if !neg => ExprKind::Str(value.clone()),
         TokenKind::Bytes(b) if !neg => ExprKind::Bytes(b.clone()),

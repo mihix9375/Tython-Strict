@@ -1,10 +1,16 @@
-//! Recursive-descent operator-precedence expression parser for Tython.
+//! Operator-precedence expression parser for Tython.
 
 use crate::diagnostics::Diagnostic;
-use crate::syntax::_expr_atom::parse_lambda;
-use crate::syntax::_expr_ops::{match_cmp_op, parse_bin_level};
+use crate::syntax::_expr_atom::{finish_postfix, parse_bracket_atom, parse_lambda, parse_leaf_atom};
+use crate::syntax::_expr_logic::{
+    finish_and, finish_comparison, finish_if_exp, finish_or, parse_named_expr, parse_not_chain,
+};
+use crate::syntax::_expr_ops::{
+    finish_bin_prec, finish_power, match_cmp_op, parse_await, parse_unary_chain, peek_bin_op,
+    peek_unary_op,
+};
 use crate::syntax::_tok_cursor::TokCursor;
-use crate::syntax::ast::{BoolOpKind, Expr, ExprKind, NodeId, UnaryOp};
+use crate::syntax::ast::{Expr, ExprKind, NodeId};
 use crate::syntax::token::Token;
 
 /// Parse a single expression from `tokens` (errors on empty or trailing tokens).
@@ -14,11 +20,21 @@ pub fn parse_expr(
     next_id: &mut NodeId,
 ) -> Result<Expr, Vec<Diagnostic>>
 {
+    parse_expr_at_depth(tokens, filename, next_id, 0)
+}
+
+pub(super) fn parse_expr_at_depth(
+    tokens: &[Token],
+    filename: &str,
+    next_id: &mut NodeId,
+    depth: usize,
+) -> Result<Expr, Vec<Diagnostic>>
+{
     if tokens.is_empty()
     {
         return Err(vec![Diagnostic::error(filename, 1, 1, "TY001", "Expected expression")]);
     }
-    let mut c = TokCursor::new(tokens, filename, next_id, "Unexpected end of expression");
+    let mut c = TokCursor::with_depth(tokens, filename, next_id, "Unexpected end of expression", depth);
     let expr = parse_single_expr(&mut c)?;
     if !c.at_end()
     {
@@ -69,70 +85,78 @@ pub fn parse_expr_or_tuple(
 
 pub(super) fn parse_single_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
-    if c.match_ident("lambda") { return parse_lambda(c, c.prev_span()); }
-    parse_if_exp(c)
-}
-
-fn parse_if_exp(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
-{
-    let body = parse_disjunction(c)?;
-    if !c.match_ident("if") { return Ok(body); }
-    let test = parse_disjunction(c)?;
-    if !c.match_ident("else")
+    if c.peek_opt().is_some_and(Token::is_valid_ident)
+        && c.tokens.get(c.pos + 1).is_some_and(|t| t.is_op(":="))
     {
-        return Err(vec![c.err(c.peek()?, "Expected 'else' in conditional expression")]);
+        return parse_named_expr(c);
     }
-    let orelse = parse_single_expr(c)?;
-    let span = body.span.to(orelse.span);
-    let id = c.alloc();
-    Ok(Expr { id, span, kind: ExprKind::IfExp { test: Box::new(test), body: Box::new(body), orelse: Box::new(orelse) } })
+    let expr = match c.peek_opt().map(|t| t.lexeme.as_str())
+    {
+        Some("(" | "[" | "{") => parse_bracket_atom(c)?,
+        Some("lambda") => { let s = c.advance()?.span; return parse_lambda(c, s); }
+        _ => parse_prefix_head(c)?,
+    };
+    if has_expr_tail(c, true) { return finish_expr_tail(c, expr, true); }
+    Ok(expr)
 }
 
 pub(super) fn parse_disjunction(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
-    let mut vals = vec![parse_conjunction(c)?];
-    while c.match_ident("or") { vals.push(parse_conjunction(c)?); }
-    if vals.len() == 1 { return Ok(vals.remove(0)); }
-    let span = vals[0].span.to(vals[vals.len() - 1].span);
-    let id = c.alloc();
-    Ok(Expr { id, span, kind: ExprKind::BoolOp { op: BoolOpKind::Or, values: vals } })
-}
-
-fn parse_conjunction(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
-{
-    let mut vals = vec![parse_inversion(c)?];
-    while c.match_ident("and") { vals.push(parse_inversion(c)?); }
-    if vals.len() == 1 { return Ok(vals.remove(0)); }
-    let span = vals[0].span.to(vals[vals.len() - 1].span);
-    let id = c.alloc();
-    Ok(Expr { id, span, kind: ExprKind::BoolOp { op: BoolOpKind::And, values: vals } })
-}
-
-fn parse_inversion(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
-{
-    if c.match_ident("not")
+    let expr = if c.peek_opt().is_some_and(|t| matches!(t.lexeme.as_str(), "(" | "[" | "{"))
     {
-        let start = c.prev_span();
-        let operand = Box::new(parse_inversion(c)?);
-        let span = start.to(operand.span);
-        let id = c.alloc();
-        return Ok(Expr { id, span, kind: ExprKind::Unary { op: UnaryOp::Not, operand } });
+        parse_bracket_atom(c)?
     }
-    parse_comparison(c)
+    else { parse_prefix_head(c)? };
+    if has_expr_tail(c, false) { return finish_expr_tail(c, expr, false); }
+    Ok(expr)
 }
 
-fn parse_comparison(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+fn parse_prefix_head(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
-    let left = parse_bin_level(c, 0)?;
-    let mut ops = Vec::new();
-    let mut comparators = Vec::new();
-    while let Some(op) = match_cmp_op(c)
+    if c.match_ident("not") { return parse_not_chain(c, c.prev_span()); }
+    if peek_unary_op(c).is_some() { return parse_unary_chain(c); }
+    if c.match_ident("await") { return parse_await(c, c.prev_span()); }
+    parse_leaf_atom(c)
+}
+
+fn is_postfix_start(c: &TokCursor<'_>) -> bool
+{
+    c.peek_opt().is_some_and(|t| matches!(t.lexeme.as_str(), "." | "[" | "("))
+}
+
+fn has_infix_tail(c: &TokCursor<'_>, allow_if: bool) -> bool
+{
+    let Some(tok) = c.peek_opt() else { return false; };
+    matches!(
+        tok.lexeme.as_str(),
+        "**" | "|" | "^" | "&" | "<<" | ">>" | "+" | "-" | "*" | "/" | "//" | "%" | "@"
+            | "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" | "in" | "and" | "or"
+    ) || (allow_if && tok.is_ident("if"))
+        || (tok.is_ident("not") && c.tokens.get(c.pos + 1).is_some_and(|t| t.is_ident("in")))
+}
+
+fn has_expr_tail(c: &TokCursor<'_>, allow_if: bool) -> bool
+{
+    is_postfix_start(c) || has_infix_tail(c, allow_if)
+}
+
+fn finish_expr_tail(c: &mut TokCursor<'_>, mut expr: Expr, allow_if: bool) -> Result<Expr, Vec<Diagnostic>>
+{
+    if is_postfix_start(c)
     {
-        ops.push(op);
-        comparators.push(parse_bin_level(c, 0)?);
+        expr = finish_postfix(c, expr)?;
+        if !has_infix_tail(c, allow_if) { return Ok(expr); }
     }
-    if ops.is_empty() { return Ok(left); }
-    let span = left.span.to(comparators[comparators.len() - 1].span);
-    let id = c.alloc();
-    Ok(Expr { id, span, kind: ExprKind::Compare { left: Box::new(left), ops, comparators } })
+    finish_infix_tail(c, expr, allow_if)
+}
+
+fn finish_infix_tail(c: &mut TokCursor<'_>, mut expr: Expr, allow_if: bool) -> Result<Expr, Vec<Diagnostic>>
+{
+    if c.match_op("**") { expr = finish_power(c, expr)?; }
+    if peek_bin_op(c).is_some() { expr = finish_bin_prec(c, expr, 1)?; }
+    if let Some(op) = match_cmp_op(c) { expr = finish_comparison(c, expr, op)?; }
+    if c.match_ident("and") { expr = finish_and(c, expr)?; }
+    if c.match_ident("or") { expr = finish_or(c, expr)?; }
+    if allow_if && c.match_ident("if") { expr = finish_if_exp(c, expr)?; }
+    Ok(expr)
 }

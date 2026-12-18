@@ -42,7 +42,7 @@ impl Span
 pub enum TokenKind
 {
     Ident(String),
-    Int(i64),
+    Int(String),
     Float(f64),
     Str
     {
@@ -50,6 +50,7 @@ pub enum TokenKind
         is_fstring: bool,
         raw: bool,
     },
+    RawPyStr(String),
     Bytes(String),
     Op(String),
     Newline,

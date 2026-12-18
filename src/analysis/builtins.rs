@@ -1,11 +1,14 @@
-//! Built-in functions, exception types, and runtime type expressions for Tython.
+//! Built-in functions, exception types, hashability, and runtime type expressions.
 
 use std::collections::BTreeSet;
 
+use crate::analysis::_container_methods::lookup_extra_builtin;
 use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{BinOp, Expr, ExprKind};
-use crate::types::subtyping::resolve_type;
-use crate::types::typesys::{make_union, ClassType, FuncType, ParamType, Primitive, TType};
+use crate::types::struct_sub::strip_self_for;
+use crate::types::subtyping::{resolve_type, TypeEnv};
+use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, Primitive, TType};
 
 pub use crate::analysis::_attr_resolve::resolve_attribute;
 
@@ -21,20 +24,58 @@ pub const BUILTIN_DECORATORS: &[&str] = &[
 
 /// Standard Python built-in exception class names.
 pub const EXCEPTION_NAMES: &[&str] = &[
-    "BaseException", "Exception", "ValueError", "TypeError", "KeyError",
-    "IndexError", "RuntimeError", "LookupError", "AttributeError",
-    "OSError", "FileNotFoundError", "ZeroDivisionError",
-    "AssertionError", "NotImplementedError",
+    "BaseException", "Exception", "ArithmeticError", "OverflowError", "ZeroDivisionError",
+    "FloatingPointError", "LookupError", "IndexError", "KeyError", "NameError",
+    "UnboundLocalError", "AttributeError", "RuntimeError", "NotImplementedError",
+    "RecursionError", "TypeError", "ValueError", "UnicodeError", "UnicodeDecodeError",
+    "UnicodeEncodeError", "OSError", "FileNotFoundError", "PermissionError",
+    "TimeoutError", "ImportError", "ModuleNotFoundError", "AssertionError",
+    "StopIteration", "EOFError", "MemoryError", "SyntaxError", "IndentationError",
+    "KeyboardInterrupt", "SystemExit", "Warning", "DeprecationWarning", "UserWarning",
 ];
 
-fn p(name: &str, ty: TType, has_default: bool) -> ParamType
-{
-    ParamType { name: name.to_string(), ty, has_default }
-}
-
+fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamType::new(name, ty, has_default) }
+fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::VarArgs) }
 fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
 {
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new() })
+    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false })
+}
+
+fn exception_parent(name: &str) -> Option<&'static str>
+{
+    match name
+    {
+        "BaseException" => None,
+        "KeyboardInterrupt" | "SystemExit" | "Exception" => Some("BaseException"),
+        "OverflowError" | "ZeroDivisionError" | "FloatingPointError" => Some("ArithmeticError"),
+        "IndexError" | "KeyError" => Some("LookupError"),
+        "UnboundLocalError" => Some("NameError"),
+        "NotImplementedError" | "RecursionError" => Some("RuntimeError"),
+        "UnicodeDecodeError" | "UnicodeEncodeError" => Some("UnicodeError"),
+        "UnicodeError" => Some("ValueError"),
+        "FileNotFoundError" | "PermissionError" | "TimeoutError" => Some("OSError"),
+        "ModuleNotFoundError" => Some("ImportError"),
+        "IndentationError" => Some("SyntaxError"),
+        "DeprecationWarning" | "UserWarning" => Some("Warning"),
+        _ => Some("Exception"),
+    }
+}
+
+/// Construct the `TType::Class` representation for a built-in exception name.
+pub fn exception_class_type(name: &str) -> TType
+{
+    let init = FuncType
+    {
+        params: vec![p("self", TType::Unknown, false), va("args", TType::Unknown)],
+        ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false,
+    };
+    let bases = exception_parent(name).map(|b| vec![b.to_string()]).unwrap_or_default();
+    TType::Class(ClassType
+    {
+        name: name.to_string(), attrs: Vec::new(), methods: vec![("__init__".to_string(), init)],
+        bases, base_types: Vec::new(), type_params: Vec::new(), private_methods: BTreeSet::new(),
+        properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
+    })
 }
 
 /// Return the static type of a built-in value, function, or exception class.
@@ -50,39 +91,31 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
         "chr" => fn_t(vec![p("i", TType::int(), false)], TType::str()),
         "id" | "hash" => fn_t(vec![p("obj", TType::Unknown, false)], TType::int()),
         "repr" => fn_t(vec![p("obj", TType::Unknown, false)], TType::str()),
-        "print" => fn_t(vec![p("*args", TType::Unknown, true)], TType::none()),
+        "print" => fn_t(vec![va("args", TType::Unknown)], TType::none()),
         "input" => fn_t(vec![p("prompt", TType::str(), true)], TType::str()),
         "int" => fn_t(vec![p("x", TType::Unknown, true)], TType::int()),
         "float" => fn_t(vec![p("x", TType::Unknown, true)], TType::float()),
         "str" => fn_t(vec![p("x", TType::Unknown, true)], TType::str()),
         "bool" => fn_t(vec![p("x", TType::Unknown, true)], TType::bool()),
         "bytes" => fn_t(vec![p("x", TType::Unknown, true)], TType::bytes()),
-        "issubclass" => fn_t(
-            vec![p("cls", TType::Unknown, false), p("info", TType::Unknown, false)],
-            TType::bool(),
-        ),
-        _ if EXCEPTION_NAMES.contains(&name) =>
-        {
-            let init = FuncType
-            {
-                params: vec![p("self", TType::Unknown, false), p("*args", TType::Unknown, true)],
-                ret: Box::new(TType::none()),
-                type_params: Vec::new(),
-            };
-            let bases = if name != "Exception" { vec!["Exception".to_string()] } else { Vec::new() };
-            TType::Class(ClassType
-            {
-                name: name.to_string(),
-                attrs: Vec::new(),
-                methods: vec![("__init__".to_string(), init)],
-                bases,
-                type_params: Vec::new(),
-                private_methods: BTreeSet::new(),
-            })
-        }
-        _ => return None,
+        _ if EXCEPTION_NAMES.contains(&name) => TType::Type(Box::new(exception_class_type(name))),
+        _ => return lookup_extra_builtin(name),
     };
     Some(ty)
+}
+
+/// Return `true` if values of `ty` are hashable (valid as `dict` keys or `set` elements).
+pub(crate) fn is_hashable(ty: &TType, env: &TypeEnv) -> bool
+{
+    match resolve_type(ty, env)
+    {
+        TType::List(_) | TType::Set(_) | TType::Dict(_, _) | TType::TypedDict(_)
+        | TType::DictView(_) | TType::Iterator(_) | TType::Iterable(_) => false,
+        TType::Tuple { elems, .. } => elems.iter().all(|e| is_hashable(e, env)),
+        TType::Union(ms) => ms.iter().all(|m| is_hashable(m, env)),
+        TType::TypeVar { bound: Some(b), .. } => is_hashable(&b, env),
+        _ => true,
+    }
 }
 
 /// Resolve a runtime type expression (used in `isinstance` or `match`) into a `TType`.
@@ -90,7 +123,6 @@ pub fn resolve_type_expr(expr: &Expr, ctx: &CheckContext) -> Option<TType>
 {
     match &expr.kind
     {
-        ExprKind::NoneLit => Some(TType::none()),
         ExprKind::Tuple(elts) =>
         {
             let mut parts = Vec::with_capacity(elts.len());
@@ -99,49 +131,56 @@ pub fn resolve_type_expr(expr: &Expr, ctx: &CheckContext) -> Option<TType>
         }
         ExprKind::Binary { op: BinOp::BitOr, left, right } =>
         {
-            let lt = resolve_type_expr(left, ctx)?;
-            let rt = resolve_type_expr(right, ctx)?;
-            Some(make_union(vec![lt, rt]))
+            Some(make_union(vec![resolve_type_expr(left, ctx)?, resolve_type_expr(right, ctx)?]))
         }
         ExprKind::Name(id) => match id.as_str()
         {
-            "int" => Some(TType::int()),
-            "float" => Some(TType::float()),
-            "str" => Some(TType::str()),
-            "bool" => Some(TType::bool()),
-            "bytes" => Some(TType::bytes()),
+            "int" => Some(TType::int()), "float" => Some(TType::float()), "str" => Some(TType::str()),
+            "bool" => Some(TType::bool()), "bytes" => Some(TType::bytes()), "object" => Some(TType::Unknown),
             "list" => Some(TType::List(Box::new(TType::Unknown))),
             "set" => Some(TType::Set(Box::new(TType::Unknown))),
             "dict" => Some(TType::Dict(Box::new(TType::Unknown), Box::new(TType::Unknown))),
             "tuple" => Some(TType::Tuple { elems: vec![TType::Unknown], variadic: true }),
-            _ =>
-            {
-                if let Some(t) = ctx.type_env.get(id) { return Some(resolve_type(t, &ctx.type_env)); }
-                if EXCEPTION_NAMES.contains(&id.as_str()) { return lookup_builtin_value(id); }
-                None
-            }
+            _ => resolve_named_runtime_type(id, ctx),
         },
+        ExprKind::Attribute { value, attr } =>
+        {
+            let ExprKind::Name(mname) = &value.kind else { return None; };
+            let sym = ctx.scopes.lookup(ctx.scope, mname)?;
+            let TType::Module(m) = resolve_type(&sym.ty, &ctx.type_env) else { return None; };
+            if m.private_names.contains(attr) { return None; }
+            let (_, ty) = m.types.iter().find(|(k, _)| k == attr).or_else(|| m.members.iter().find(|(k, _)| k == attr))?;
+            unwrap_class_runtime(ty, &ctx.type_env)
+        }
         _ => None,
     }
 }
 
-/// Strip leading `'self'` or `'cls'` parameter from a bound method signature.
-pub fn strip_self(fn_t: &FuncType) -> FuncType
+fn unwrap_class_runtime(ty: &TType, env: &TypeEnv) -> Option<TType>
 {
-    if let Some(first) = fn_t.params.first()
-    {
-        if first.name == "self" || first.name == "cls"
-        {
-            return FuncType
-            {
-                params: fn_t.params[1..].to_vec(),
-                ret: fn_t.ret.clone(),
-                type_params: fn_t.type_params.clone(),
-            };
-        }
-    }
-    fn_t.clone()
+    let inner = match resolve_type(ty, env) { TType::Type(inner) => resolve_type(&inner, env), other => other };
+    if matches!(inner, TType::Class(_)) { Some(inner) } else { None }
 }
+
+fn resolve_named_runtime_type(id: &str, ctx: &CheckContext) -> Option<TType>
+{
+    if let Some(sym) = ctx.scopes.lookup(ctx.scope, id)
+    {
+        if matches!(sym.kind, SymbolKind::TypeAlias | SymbolKind::Interface) { return None; }
+        return unwrap_class_runtime(&sym.ty, &ctx.type_env);
+    }
+    if let Some(t) = ctx.type_env.get(id)
+    {
+        let res = resolve_type(t, &ctx.type_env);
+        if matches!(res, TType::Class(_)) { return Some(res); }
+        return None;
+    }
+    if EXCEPTION_NAMES.contains(&id) { return Some(exception_class_type(id)); }
+    None
+}
+
+/// Strip leading `'self'` or `'cls'` parameter from a bound method signature.
+pub fn strip_self(fn_t: &FuncType) -> FuncType { strip_self_for(fn_t, false) }
 
 /// Return `true` if `ty` is `None` or a `Union` containing `None`.
 pub(crate) fn is_possibly_none(ty: &TType) -> bool

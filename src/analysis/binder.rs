@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::analysis::_decl_bind::{resolve_class, resolve_func_type, resolve_interface};
+use crate::analysis::_decl_bind::{resolve_class_full, resolve_func_type_full, resolve_interface};
 use crate::analysis::_import_bind::bind_import_stmt;
 use crate::analysis::module_loader::{real_file_path, CheckTypyFn, ModuleLoader};
 use crate::analysis::scope::{BindResult, ScopeTable, Symbol, SymbolKind};
@@ -22,10 +22,7 @@ pub use crate::analysis::_import_bind::{bind_import_stmt as bind_import, resolve
 
 /// Pre-register and resolve all top-level declarations in a `ModuleNode`.
 pub fn bind_module(
-    module: &ModuleNode,
-    filename: &str,
-    loader: &mut ModuleLoader,
-    check_dep: Option<CheckTypyFn>,
+    module: &ModuleNode, filename: &str, loader: &mut ModuleLoader, check_dep: Option<CheckTypyFn>,
 ) -> BindResult
 {
     let self_path = real_file_path(Some(filename));
@@ -59,6 +56,21 @@ fn decl_name(stmt: &Stmt) -> Option<(&str, bool, bool)>
     }
 }
 
+fn contains_type_ref(ty: &TType) -> bool
+{
+    match ty
+    {
+        TType::TypeRef(_) => true,
+        TType::List(e) | TType::Set(e) | TType::Iterable(e) | TType::Iterator(e)
+        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_type_ref(e),
+        TType::Dict(k, v) => contains_type_ref(k) || contains_type_ref(v),
+        TType::Tuple { elems, .. } | TType::Union(elems) => elems.iter().any(contains_type_ref),
+        TType::TypedDict(s) => s.fields.iter().any(|f| contains_type_ref(&f.ty)),
+        TType::Func(f) => f.params.iter().any(|p| contains_type_ref(&p.ty)) || contains_type_ref(&f.ret),
+        _ => false,
+    }
+}
+
 fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoader) -> BindResult
 {
     let mut scopes = ScopeTable::new();
@@ -85,10 +97,7 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         {
             if !seen_names.insert(name.to_string())
             {
-                diagnostics.push(Diagnostic::error(
-                    filename, stmt.span.line, stmt.span.col, "TY101",
-                    format!("Duplicate top-level definition '{name}'"),
-                ));
+                diagnostics.push(Diagnostic::error(filename, stmt.span.line, stmt.span.col, "TY101", format!("Duplicate top-level definition '{name}'")));
                 continue;
             }
             primary_stmts.insert(stmt.id);
@@ -116,19 +125,43 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
                 type_env.insert(name.clone(), iface.clone());
                 scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private));
             }
-            StmtKind::ClassDef { name, type_params, bases, fields, methods, is_private, .. } =>
+            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private } =>
             {
-                let cls = TType::Class(resolve_class(name, type_params, bases, fields, methods, &type_env, &mut diagnostics, filename));
+                let cls = TType::Class(resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename));
                 type_env.insert(name.clone(), cls.clone());
-                scopes.define(root_scope, Symbol::new(name, cls, SymbolKind::Class, line, col, *is_private));
-            }
-            StmtKind::FuncDef { name, type_params, params, ret, is_private, .. } =>
-            {
-                let empty_tp = BTreeSet::new();
-                let fn_t = TType::Func(resolve_func_type(name, type_params, params, ret.as_ref(), &type_env, &mut diagnostics, filename, None, &empty_tp));
-                scopes.define(root_scope, Symbol::new(name, fn_t, SymbolKind::Func, line, col, *is_private));
+                scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(cls)), SymbolKind::Class, line, col, *is_private));
             }
             _ => {}
+        }
+    }
+
+    let mut ignored = Vec::new();
+    for stmt in &module.body
+    {
+        if !primary_stmts.contains(&stmt.id) { continue; }
+        if let StmtKind::TypeAlias { name, type_params, value, is_private } = &stmt.kind
+        {
+            if type_env.get(name).is_some_and(contains_type_ref)
+            {
+                let tp: BTreeSet<String> = type_params.iter().cloned().collect();
+                let resolved = resolve_type_node(value, &type_env, &mut ignored, filename, &tp, Some(name));
+                type_env.insert(name.clone(), resolved.clone());
+                scopes.redefine(root_scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
+            }
+        }
+    }
+
+    for stmt in &module.body
+    {
+        if !primary_stmts.contains(&stmt.id) { continue; }
+        if let StmtKind::FuncDef { name, type_params, params, ret, is_async, is_private, .. } = &stmt.kind
+        {
+            let empty_tp = BTreeSet::new();
+            let fn_t = TType::Func(resolve_func_type_full(
+                name, type_params, params, ret.as_ref(), *is_async, false, false,
+                &type_env, &mut diagnostics, filename, None, &empty_tp,
+            ));
+            scopes.define(root_scope, Symbol::new(name, fn_t, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
         }
     }
 

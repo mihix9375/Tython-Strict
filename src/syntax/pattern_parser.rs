@@ -5,7 +5,7 @@ use crate::syntax::_pat_atom::{parse_ident_or_class, parse_mapping_pattern, pars
 use crate::syntax::_tok_cursor::TokCursor;
 use crate::syntax::ast::{Expr, NodeId, Pattern, PatternKind, SingletonVal};
 use crate::syntax::expr_parser::parse_expr;
-use crate::syntax::token::{find_top_level_op, Token, TokenKind};
+use crate::syntax::token::{find_top_level_op, Span, Token, TokenKind};
 
 /// Parse `case <pattern> [if <guard>]` (header tokens starting with `case`, without trailing `:`).
 pub fn parse_case_header(
@@ -55,43 +55,47 @@ pub fn parse_case_header(
 
 pub(super) fn parse_as_pattern(c: &mut TokCursor<'_>) -> Result<Pattern, Vec<Diagnostic>>
 {
-    let pat = parse_or_pattern(c)?;
-    if c.match_ident("as")
-    {
-        let name_tok = c.peek()?;
-        if !name_tok.is_valid_ident() || name_tok.lexeme == "_"
-        {
-            return Err(vec![c.err(name_tok, "Invalid 'as' target name in pattern")]);
-        }
-        let name = c.advance()?.lexeme.clone();
-        let span = pat.span.to(c.prev_span());
-        let id = c.alloc();
-        return Ok(Pattern { id, span, kind: PatternKind::MatchAs { pattern: Some(Box::new(pat)), name: Some(name) } });
-    }
+    let mut pat = parse_closed_pattern(c)?;
+    if c.match_op("|") { pat = finish_or_pattern(c, pat)?; }
+    if c.match_ident("as") { pat = finish_as_pattern(c, pat)?; }
     Ok(pat)
 }
 
-fn parse_or_pattern(c: &mut TokCursor<'_>) -> Result<Pattern, Vec<Diagnostic>>
+fn finish_or_pattern(c: &mut TokCursor<'_>, first: Pattern) -> Result<Pattern, Vec<Diagnostic>>
 {
-    let mut pats = vec![parse_closed_pattern(c)?];
+    let mut pats = vec![first, parse_closed_pattern(c)?];
     while c.match_op("|") { pats.push(parse_closed_pattern(c)?); }
-    if pats.len() == 1 { return Ok(pats.remove(0)); }
     let span = pats[0].span.to(pats[pats.len() - 1].span);
     let id = c.alloc();
     Ok(Pattern { id, span, kind: PatternKind::MatchOr(pats) })
 }
 
+fn finish_as_pattern(c: &mut TokCursor<'_>, pat: Pattern) -> Result<Pattern, Vec<Diagnostic>>
+{
+    let name_tok = c.peek()?;
+    if !name_tok.is_valid_ident() || name_tok.lexeme == "_"
+    {
+        return Err(vec![c.err(name_tok, "Invalid 'as' target name in pattern")]);
+    }
+    let name = c.advance()?.lexeme.clone();
+    let span = pat.span.to(c.prev_span());
+    let id = c.alloc();
+    Ok(Pattern { id, span, kind: PatternKind::MatchAs { pattern: Some(Box::new(pat)), name: Some(name) } })
+}
+
+fn parse_star_item(c: &mut TokCursor<'_>) -> Result<Pattern, Vec<Diagnostic>>
+{
+    let start = c.prev_span();
+    let tok = c.peek()?;
+    if !tok.is_valid_ident() { return Err(vec![c.err(tok, "Expected name after '*' in pattern")]); }
+    let name = c.advance()?.lexeme.clone();
+    let id = c.alloc();
+    Ok(Pattern { id, span: start.to(c.prev_span()), kind: PatternKind::MatchStar(if name == "_" { None } else { Some(name) }) })
+}
+
 fn parse_seq_item(c: &mut TokCursor<'_>) -> Result<Pattern, Vec<Diagnostic>>
 {
-    if c.match_op("*")
-    {
-        let start = c.prev_span();
-        let tok = c.peek()?;
-        if !tok.is_valid_ident() { return Err(vec![c.err(tok, "Expected name after '*' in pattern")]); }
-        let name = c.advance()?.lexeme.clone();
-        let id = c.alloc();
-        return Ok(Pattern { id, span: start.to(c.prev_span()), kind: PatternKind::MatchStar(if name == "_" { None } else { Some(name) }) });
-    }
+    if c.match_op("*") { return parse_star_item(c); }
     parse_as_pattern(c)
 }
 
@@ -99,37 +103,56 @@ fn parse_closed_pattern(c: &mut TokCursor<'_>) -> Result<Pattern, Vec<Diagnostic
 {
     let tok = c.peek()?;
     let start = tok.span;
-    if tok.is_op("(")
-    {
-        c.advance()?;
-        if c.match_op(")")
-        {
-            let id = c.alloc();
-            return Ok(Pattern { id, span: start.to(c.prev_span()), kind: PatternKind::MatchSequence(Vec::new()) });
-        }
-        let first = parse_seq_item(c)?;
-        if c.match_op(",")
-        {
-            let mut items = vec![first];
-            while !c.match_op(")")
-            {
-                items.push(parse_seq_item(c)?);
-                if !c.match_op(",") { c.expect_op(")")?; break; }
-            }
-            let id = c.alloc();
-            return Ok(Pattern { id, span: start.to(c.prev_span()), kind: PatternKind::MatchSequence(items) });
-        }
-        c.expect_op(")")?;
-        return Ok(first);
-    }
-    if tok.is_op("[")
-    {
-        c.advance()?;
-        let items = c.delimited("]", parse_seq_item)?;
-        let id = c.alloc();
-        return Ok(Pattern { id, span: start.to(c.prev_span()), kind: PatternKind::MatchSequence(items) });
-    }
+    if tok.is_op("(") { c.advance()?; return parse_paren_pattern(c, start); }
+    if tok.is_op("[") { c.advance()?; return parse_bracket_pattern(c, start); }
     if tok.is_op("{") { return parse_mapping_pattern(c); }
+    if tok.is_valid_ident() && !matches!(tok.lexeme.as_str(), "None" | "True" | "False")
+    {
+        return parse_ident_or_class(c, start);
+    }
+    parse_closed_leaf(c, start)
+}
+
+fn parse_paren_pattern(c: &mut TokCursor<'_>, start: Span) -> Result<Pattern, Vec<Diagnostic>>
+{
+    let mut g = c.guard_depth(start)?;
+    if g.match_op(")")
+    {
+        let id = g.alloc();
+        return Ok(Pattern { id, span: start.to(g.prev_span()), kind: PatternKind::MatchSequence(Vec::new()) });
+    }
+    let first = if g.match_op("*") { parse_star_item(&mut g)? } else { parse_as_pattern(&mut g)? };
+    if g.match_op(",")
+    {
+        let mut items = vec![first];
+        while !g.match_op(")")
+        {
+            items.push(parse_seq_item(&mut g)?);
+            if !g.match_op(",") { g.expect_op(")")?; break; }
+        }
+        let id = g.alloc();
+        return Ok(Pattern { id, span: start.to(g.prev_span()), kind: PatternKind::MatchSequence(items) });
+    }
+    g.expect_op(")")?;
+    Ok(first)
+}
+
+fn parse_bracket_pattern(c: &mut TokCursor<'_>, start: Span) -> Result<Pattern, Vec<Diagnostic>>
+{
+    let mut g = c.guard_depth(start)?;
+    let mut items = Vec::new();
+    while !g.match_op("]")
+    {
+        items.push(if g.match_op("*") { parse_star_item(&mut g)? } else { parse_as_pattern(&mut g)? });
+        if !g.match_op(",") { g.expect_op("]")?; break; }
+    }
+    let id = g.alloc();
+    Ok(Pattern { id, span: start.to(g.prev_span()), kind: PatternKind::MatchSequence(items) })
+}
+
+fn parse_closed_leaf(c: &mut TokCursor<'_>, start: Span) -> Result<Pattern, Vec<Diagnostic>>
+{
+    let tok = c.peek()?;
     if tok.is_ident("None") || tok.is_ident("True") || tok.is_ident("False")
     {
         let s = c.advance()?.lexeme.clone();

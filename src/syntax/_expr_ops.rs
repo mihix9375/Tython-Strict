@@ -1,9 +1,10 @@
-//! Binary, unary, power, and comparison operator helpers for expression parsing.
+//! Binary (iterative Pratt), unary (iterative), power, and comparison operator parsers.
 
 use crate::diagnostics::Diagnostic;
-use crate::syntax::_expr_atom::parse_primary;
+use crate::syntax::_expr_atom::{finish_postfix, parse_atom, parse_primary};
 use crate::syntax::_tok_cursor::TokCursor;
 use crate::syntax::ast::{BinOp, CmpOp, Expr, ExprKind, UnaryOp};
+use crate::syntax::token::Span;
 
 /// Match a Python comparison operator (`==`, `!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`, `in`, `not in`).
 pub(super) fn match_cmp_op(c: &mut TokCursor<'_>) -> Option<CmpOp>
@@ -34,89 +35,128 @@ pub(super) fn match_cmp_op(c: &mut TokCursor<'_>) -> Option<CmpOp>
     Some(op)
 }
 
-/// Parse binary operator levels 0 (`|`) through 5 (`*`, `/`, `//`, `%`, `@`).
-pub(super) fn parse_bin_level(c: &mut TokCursor<'_>, level: usize) -> Result<Expr, Vec<Diagnostic>>
-{
-    if level >= 6 { return parse_factor(c); }
-    let mut left = parse_bin_level(c, level + 1)?;
-    while let Some(op) = match_bin_op(c, level)
-    {
-        let right = parse_bin_level(c, level + 1)?;
-        let span = left.span.to(right.span);
-        let id = c.alloc();
-        left = Expr { id, span, kind: ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) } };
-    }
-    Ok(left)
-}
-
-fn match_bin_op(c: &mut TokCursor<'_>, level: usize) -> Option<BinOp>
+pub(super) fn peek_bin_op(c: &TokCursor<'_>) -> Option<(BinOp, u8)>
 {
     let lex = c.peek_opt()?.lexeme.as_str();
-    let op = match (level, lex)
+    let pair = match lex
     {
-        (0, "|") => BinOp::BitOr,
-        (1, "^") => BinOp::BitXor,
-        (2, "&") => BinOp::BitAnd,
-        (3, "<<") => BinOp::LShift,
-        (3, ">>") => BinOp::RShift,
-        (4, "+") => BinOp::Add,
-        (4, "-") => BinOp::Sub,
-        (5, "*") => BinOp::Mult,
-        (5, "/") => BinOp::Div,
-        (5, "//") => BinOp::FloorDiv,
-        (5, "%") => BinOp::Mod,
-        (5, "@") => BinOp::MatMult,
+        "|" => (BinOp::BitOr, 1),
+        "^" => (BinOp::BitXor, 2),
+        "&" => (BinOp::BitAnd, 3),
+        "<<" => (BinOp::LShift, 4),
+        ">>" => (BinOp::RShift, 4),
+        "+" => (BinOp::Add, 5),
+        "-" => (BinOp::Sub, 5),
+        "*" => (BinOp::Mult, 6),
+        "/" => (BinOp::Div, 6),
+        "//" => (BinOp::FloorDiv, 6),
+        "%" => (BinOp::Mod, 6),
+        "@" => (BinOp::MatMult, 6),
         _ => return None,
     };
-    c.pos += 1;
-    Some(op)
+    Some(pair)
 }
 
-fn parse_factor(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+/// Parse binary operators of precedence `>= min_prec` using a single-frame iterative Pratt loop.
+pub(super) fn parse_bin_prec(c: &mut TokCursor<'_>, min_prec: u8) -> Result<Expr, Vec<Diagnostic>>
 {
-    if let Some(tok) = c.peek_opt()
+    let lhs = parse_factor(c)?;
+    if peek_bin_op(c).is_none_or(|(_, prec)| prec < min_prec) { return Ok(lhs); }
+    finish_bin_prec(c, lhs, min_prec)
+}
+
+pub(super) fn finish_bin_prec(
+    c: &mut TokCursor<'_>,
+    mut lhs: Expr,
+    min_prec: u8,
+) -> Result<Expr, Vec<Diagnostic>>
+{
+    let mut stack: Vec<(Expr, BinOp, u8)> = Vec::new();
+    loop
     {
-        let unary = match tok.lexeme.as_str()
+        let next = peek_bin_op(c).filter(|&(_, prec)| prec >= min_prec);
+        let next_prec = next.map_or(0, |(_, p)| p);
+        while let Some(&(_, _, top_prec)) = stack.last()
         {
-            "+" => Some(UnaryOp::Pos),
-            "-" => Some(UnaryOp::Neg),
-            "~" => Some(UnaryOp::BitNot),
-            _ => None,
-        };
-        if let Some(op) = unary
-        {
-            let start = c.advance()?.span;
-            let operand = Box::new(parse_factor(c)?);
-            let span = start.to(operand.span);
+            if top_prec < next_prec { break; }
+            let (prev, op, _) = stack.pop().unwrap();
+            let span = prev.span.to(lhs.span);
             let id = c.alloc();
-            return Ok(Expr { id, span, kind: ExprKind::Unary { op, operand } });
+            lhs = Expr { id, span, kind: ExprKind::Binary { op, left: Box::new(prev), right: Box::new(lhs) } };
         }
+        let Some((op, prec)) = next else { break; };
+        c.pos += 1;
+        stack.push((lhs, op, prec));
+        lhs = parse_factor(c)?;
     }
+    Ok(lhs)
+}
+
+pub(super) fn peek_unary_op(c: &TokCursor<'_>) -> Option<UnaryOp>
+{
+    match c.peek_opt()?.lexeme.as_str()
+    {
+        "+" => Some(UnaryOp::Pos),
+        "-" => Some(UnaryOp::Neg),
+        "~" => Some(UnaryOp::BitNot),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_factor(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+{
+    if peek_unary_op(c).is_some() { return parse_unary_chain(c); }
     parse_power(c)
+}
+
+pub(super) fn parse_unary_chain(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+{
+    let mut ops: Vec<(UnaryOp, Span)> = Vec::new();
+    while let Some(op) = peek_unary_op(c)
+    {
+        let start = c.advance()?.span;
+        ops.push((op, start));
+    }
+    let mut expr = parse_power(c)?;
+    for (op, start) in ops.into_iter().rev()
+    {
+        let span = start.to(expr.span);
+        let id = c.alloc();
+        expr = Expr { id, span, kind: ExprKind::Unary { op, operand: Box::new(expr) } };
+    }
+    Ok(expr)
+}
+
+pub(super) fn parse_await(c: &mut TokCursor<'_>, start: Span) -> Result<Expr, Vec<Diagnostic>>
+{
+    let inner = Box::new(parse_primary(c)?);
+    let span = start.to(inner.span);
+    let id = c.alloc();
+    Ok(Expr { id, span, kind: ExprKind::Await(inner) })
+}
+
+pub(super) fn finish_power(c: &mut TokCursor<'_>, base: Expr) -> Result<Expr, Vec<Diagnostic>>
+{
+    let op_span = c.prev_span();
+    let mut g = c.guard_depth(op_span)?;
+    let exp = parse_factor(&mut g)?;
+    let span = base.span.to(exp.span);
+    let id = g.alloc();
+    Ok(Expr { id, span, kind: ExprKind::Binary { op: BinOp::Pow, left: Box::new(base), right: Box::new(exp) } })
 }
 
 fn parse_power(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
-    let base = parse_await_primary(c)?;
-    if c.match_op("**")
+    let mut base = if c.match_ident("await") { parse_await(c, c.prev_span())? }
+    else
     {
-        let exp = parse_factor(c)?;
-        let span = base.span.to(exp.span);
-        let id = c.alloc();
-        return Ok(Expr { id, span, kind: ExprKind::Binary { op: BinOp::Pow, left: Box::new(base), right: Box::new(exp) } });
-    }
+        let a = parse_atom(c)?;
+        if c.peek_opt().is_some_and(|t| matches!(t.lexeme.as_str(), "." | "[" | "("))
+        {
+            finish_postfix(c, a)?
+        }
+        else { a }
+    };
+    if c.match_op("**") { base = finish_power(c, base)?; }
     Ok(base)
-}
-
-fn parse_await_primary(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
-{
-    if c.match_ident("await")
-    {
-        let start = c.prev_span();
-        let inner = Box::new(parse_primary(c)?);
-        let span = start.to(inner.span);
-        let id = c.alloc();
-        return Ok(Expr { id, span, kind: ExprKind::Await(inner) });
-    }
-    parse_primary(c)
 }

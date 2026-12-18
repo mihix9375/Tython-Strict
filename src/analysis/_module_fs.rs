@@ -1,4 +1,4 @@
-//! Filesystem path resolution and fallback `.typy` binding helpers for `ModuleLoader`.
+//! Filesystem path resolution, site-packages probing, and fallback binding helpers.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -9,7 +9,7 @@ use crate::analysis::module_loader::{ModuleExports, ModuleKind, ModuleLoader};
 use crate::analysis::scope::Symbol;
 use crate::syntax::parse_source;
 use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::{FuncType, ParamType, TType};
+use crate::types::typesys::{make_union, FuncType, ParamType, TType};
 
 /// Return resolved `PathBuf` if `from_file` refers to a real file location, else `None`.
 pub fn real_file_path(from_file: Option<&str>) -> Option<PathBuf>
@@ -51,23 +51,101 @@ pub(super) fn find_module_file(base: &Path) -> Option<PathBuf>
     .find(|c| c.is_file())
 }
 
+fn venv_site_packages(venv: &Path, out: &mut Vec<PathBuf>)
+{
+    let win = venv.join("Lib").join("site-packages");
+    if win.is_dir() { out.push(win); }
+    let lib = venv.join("lib");
+    if let Ok(entries) = std::fs::read_dir(lib)
+    {
+        for entry in entries.flatten()
+        {
+            if entry.file_name().to_string_lossy().starts_with("python")
+            {
+                let sp = entry.path().join("site-packages");
+                if sp.is_dir() { out.push(sp); }
+            }
+        }
+    }
+}
+
+/// Probe `PYTHONPATH`, `VIRTUAL_ENV`, and local `.venv` `site-packages` directories.
+pub(super) fn collect_extra_search_roots(from_dir: Option<&Path>) -> Vec<PathBuf>
+{
+    let mut roots = Vec::new();
+    if let Some(pp) = std::env::var_os("PYTHONPATH")
+    {
+        for p in std::env::split_paths(&pp) { if p.is_dir() { roots.push(p); } }
+    }
+    if let Some(venv) = std::env::var_os("VIRTUAL_ENV")
+    {
+        venv_site_packages(&PathBuf::from(venv), &mut roots);
+    }
+    let cwd = std::env::current_dir().ok();
+    for start in [from_dir, cwd.as_deref()].into_iter().flatten()
+    {
+        let mut cur = Some(start);
+        while let Some(dir) = cur
+        {
+            let v = dir.join(".venv");
+            if v.is_dir() { venv_site_packages(&v, &mut roots); break; }
+            cur = dir.parent();
+        }
+    }
+    roots
+}
+
+/// Locate a `.pyi`, `-stubs`, or `py.typed` `.py` file under a `site-packages`/`PYTHONPATH` root.
+pub(super) fn find_site_pkg_file(root: &Path, parts: &[&str]) -> Option<PathBuf>
+{
+    if parts.is_empty() { return None; }
+    let mut base = root.to_path_buf();
+    for part in parts { base.push(part); }
+    if let Some(found) = find_module_file(&base) { return Some(found); }
+    let mut stub_base = root.join(format!("{}-stubs", parts[0]));
+    for part in &parts[1..] { stub_base.push(part); }
+    if let Some(found) = [with_suffix(&stub_base, ".pyi"), stub_base.join("__init__.pyi")].into_iter().find(|c| c.is_file())
+    {
+        return Some(found);
+    }
+    if root.join(parts[0]).join("py.typed").is_file()
+    {
+        return [with_suffix(&base, ".py"), base.join("__init__.py")].into_iter().find(|c| c.is_file());
+    }
+    None
+}
+
+fn resolve_deep_ref(ty: &TType, type_env: &TypeEnv) -> TType
+{
+    match ty
+    {
+        TType::TypeRef(name) => type_env.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        TType::List(e) => TType::List(Box::new(resolve_deep_ref(e, type_env))),
+        TType::Set(e) => TType::Set(Box::new(resolve_deep_ref(e, type_env))),
+        TType::Dict(k, v) => TType::Dict(Box::new(resolve_deep_ref(k, type_env)), Box::new(resolve_deep_ref(v, type_env))),
+        TType::Iterable(e) => TType::Iterable(Box::new(resolve_deep_ref(e, type_env))),
+        TType::Iterator(e) => TType::Iterator(Box::new(resolve_deep_ref(e, type_env))),
+        TType::DictView(e) => TType::DictView(Box::new(resolve_deep_ref(e, type_env))),
+        TType::Awaitable(e) => TType::Awaitable(Box::new(resolve_deep_ref(e, type_env))),
+        TType::Type(e) => TType::Type(Box::new(resolve_deep_ref(e, type_env))),
+        TType::Tuple { elems, variadic } => TType::Tuple
+        {
+            elems: elems.iter().map(|e| resolve_deep_ref(e, type_env)).collect(),
+            variadic: *variadic,
+        },
+        TType::Union(ms) => make_union(ms.iter().map(|m| resolve_deep_ref(m, type_env)).collect()),
+        _ => ty.clone(),
+    }
+}
+
 pub(crate) fn resolve_func_refs(fn_t: &FuncType, type_env: &TypeEnv) -> FuncType
 {
     let params = fn_t.params.iter().map(|p|
     {
-        let ty = match &p.ty
-        {
-            TType::TypeRef(name) => type_env.get(name).cloned().unwrap_or_else(|| p.ty.clone()),
-            _ => p.ty.clone(),
-        };
-        ParamType { name: p.name.clone(), ty, has_default: p.has_default }
+        ParamType::with_kind(p.name.clone(), resolve_deep_ref(&p.ty, type_env), p.has_default, p.kind)
     }).collect();
-    let ret = match fn_t.ret.as_ref()
-    {
-        TType::TypeRef(name) => type_env.get(name).cloned().unwrap_or_else(|| (*fn_t.ret).clone()),
-        other => other.clone(),
-    };
-    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone() }
+    let ret = resolve_deep_ref(&fn_t.ret, type_env);
+    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async }
 }
 
 pub(super) fn bind_typy_fallback(

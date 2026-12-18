@@ -1,6 +1,52 @@
-//! Unused-import filtering for `.pyi` stub emission.
+//! Unused-import filtering for `.pyi` and import-group assembly helpers.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::syntax::ast::{Stmt, StmtKind};
+
+/// Format a `from <mod> import <names>` statement, wrapping > 100 chars.
+pub(super) fn format_from_line(mod_name: &str, names: &[String]) -> Vec<String>
+{
+    let line = format!("from {mod_name} import {}", names.join(", "));
+    if line.len() <= 100 { return vec![line]; }
+    let mut out = vec![format!("from {mod_name} import (")];
+    for n in names { out.push(format!("    {n},")); }
+    out.push(")".into());
+    out
+}
+
+/// Merge plain imports, grouped `from` imports, and aliased `raw` imports in ruff `I001` order.
+pub(super) fn merge_import_group(
+    plain: BTreeSet<String>,
+    from_map: BTreeMap<String, BTreeSet<String>>,
+    mut raw: Vec<(String, String)>,
+) -> Vec<String>
+{
+    raw.sort();
+    raw.dedup();
+    let mut items: Vec<(String, u8, String)> = raw.into_iter().map(|(m, l)| (m, 0u8, l)).collect();
+    for (m, names) in from_map
+    {
+        let sorted: Vec<String> = names.into_iter().collect();
+        for line in format_from_line(&m, &sorted) { items.push((m.clone(), 1u8, line)); }
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut out: Vec<String> = plain.into_iter().collect();
+    out.extend(items.into_iter().map(|(_, _, l)| l));
+    out
+}
+
+/// Join non-empty import groups with single blank lines.
+pub(super) fn join_import_groups<const N: usize>(groups: [Vec<String>; N]) -> Vec<String>
+{
+    let mut out = Vec::new();
+    for grp in groups.into_iter().filter(|g| !g.is_empty())
+    {
+        if !out.is_empty() { out.push(String::new()); }
+        out.extend(grp);
+    }
+    out
+}
 
 /// Keep only imported symbols referenced in the emitted `.pyi` stub body.
 pub(super) fn filter_used_imports(imports: &[Stmt], used_text: &str) -> Vec<Stmt>

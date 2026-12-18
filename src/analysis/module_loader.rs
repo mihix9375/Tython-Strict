@@ -3,7 +3,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::analysis::_module_fs::{bind_typy_fallback, find_module_file};
+use crate::analysis::_module_fs::{
+    bind_typy_fallback, collect_extra_search_roots, find_module_file, find_site_pkg_file,
+};
+use crate::analysis::_stdlib_stubs::lookup_stdlib_module;
 use crate::analysis::checker::CheckResult;
 use crate::analysis::pyi_loader::load_pyi_symbols;
 use crate::analysis::scope::Symbol;
@@ -98,6 +101,11 @@ impl ModuleLoader
             for part in module.split('.') { base.push(part); }
             if let Some(found) = find_module_file(&base) { return Some(found); }
         }
+        let parts: Vec<&str> = module.split('.').collect();
+        for extra in collect_extra_search_roots(from_dir)
+        {
+            if let Some(found) = find_site_pkg_file(&extra, &parts) { return Some(found); }
+        }
         None
     }
 
@@ -112,7 +120,11 @@ impl ModuleLoader
         col: usize,
     ) -> Option<ModuleExports>
     {
-        let target = self.resolve_path(module, level, from_file)?;
+        let Some(target) = self.resolve_path(module, level, from_file) else
+        {
+            if level == 0 { return lookup_stdlib_module(module); }
+            return None;
+        };
         let resolved = std::fs::canonicalize(&target).unwrap_or(target);
         if let Some(cached) = self.cache.get(&resolved) { return Some(cached.clone()); }
         if self.loading.contains(&resolved)

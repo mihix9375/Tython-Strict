@@ -1,20 +1,23 @@
-//! Static type checker entry points for Tython.
+//! Static type checker entry points and user-decorator checking for Tython.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::analysis::_decl_check::{check_class_def, check_func_def, is_named_dec};
+use crate::analysis::_decl_check::{check_class_def, check_func_def, check_interface_def, is_named_dec};
+use crate::analysis::_init_check::collect_dataclass_info;
 use crate::analysis::_module_fs::resolve_func_refs;
 use crate::analysis::binder::bind_module;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::module_loader::{real_file_path, ModuleExports, ModuleKind, ModuleLoader};
-use crate::analysis::scope::Symbol;
+use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::stmt_check::check_stmt;
 use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{ModuleNode, NodeId, StmtKind};
 use crate::syntax::parse_source;
 use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::{ParamType, TType};
+use crate::types::typesys::TType;
+
+pub(crate) use crate::analysis::_dec_apply::apply_decorators;
 
 /// Result of type-checking a Tython `ModuleNode` or source string.
 #[derive(Debug, Clone)]
@@ -36,11 +39,7 @@ pub fn check_typy_dep(src: &str, filename: &str, loader: &mut ModuleLoader) -> M
     let res = check_source_with_loader(src, filename, loader);
     let symbols = res.symbols.iter().map(|(k, s)|
     {
-        let ty = match &s.ty
-        {
-            TType::Func(fn_t) => TType::Func(resolve_func_refs(fn_t, &res.type_env)),
-            other => other.clone(),
-        };
+        let ty = match &s.ty { TType::Func(fn_t) => TType::Func(resolve_func_refs(fn_t, &res.type_env)), other => other.clone() };
         (k.clone(), Symbol::new(&s.name, ty, s.kind, s.line, s.col, s.is_private))
     }).collect();
     let mod_name = Path::new(filename).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -69,27 +68,38 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
     let bound = bind_module(&module, filename, loader, Some(check_typy_dep));
     let mut ctx = CheckContext::new(filename, bound.scopes, bound.root_scope, bound.type_env, bound.diagnostics);
     register_dataclasses(&module, &mut ctx);
+    let mut seen_decls: HashSet<String> = HashSet::new();
 
     for stmt in &module.body
     {
-        if !matches!(
-            &stmt.kind,
-            StmtKind::ClassDef { .. } | StmtKind::FuncDef { .. } | StmtKind::Import { .. } | StmtKind::ImportFrom { .. }
-        )
-        {
-            check_stmt(stmt, &mut ctx, loader);
-        }
-    }
-    let mut seen_decls: HashSet<String> = HashSet::new();
-    for stmt in &module.body
-    {
+        ctx.checking_top_level = true;
         match &stmt.kind
         {
-            StmtKind::ClassDef { name, .. } if seen_decls.insert(name.clone()) => check_class_def(stmt, &mut ctx, loader),
-            StmtKind::FuncDef { name, .. } if seen_decls.insert(name.clone()) => check_func_def(stmt, &mut ctx, loader, None, &[]),
-            _ => {}
+            StmtKind::Import { names } => for (n, a) in names
+            {
+                if n != "*" { ctx.runtime_defined.insert(a.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n)).to_string()); }
+            },
+            StmtKind::ImportFrom { names, .. } => for (n, a) in names
+            {
+                if n == "*"
+                {
+                    if let Some(syms) = ctx.scopes.symbols(ctx.scope)
+                    {
+                        let imps: Vec<String> = syms.iter().filter(|(_, s)| s.kind == SymbolKind::Import).map(|(k, _)| k.clone()).collect();
+                        ctx.runtime_defined.extend(imps);
+                    }
+                }
+                else { ctx.runtime_defined.insert(a.as_deref().unwrap_or(n.as_str()).to_string()); }
+            },
+            StmtKind::ClassDef { name, .. } => { if seen_decls.insert(name.clone()) { check_class_def(stmt, &mut ctx, loader); } ctx.runtime_defined.insert(name.clone()); }
+            StmtKind::FuncDef { name, .. } => { if seen_decls.insert(name.clone()) { check_func_def(stmt, &mut ctx, loader, None, &[]); } ctx.runtime_defined.insert(name.clone()); }
+            StmtKind::InterfaceDef { name, .. } => { check_interface_def(stmt, &mut ctx); ctx.runtime_defined.insert(name.clone()); }
+            StmtKind::TypeAlias { name, .. } => { ctx.runtime_defined.insert(name.clone()); }
+            StmtKind::VarDecl { name, .. } => { check_stmt(stmt, &mut ctx, loader); ctx.runtime_defined.insert(name.clone()); }
+            _ => check_stmt(stmt, &mut ctx, loader),
         }
     }
+    ctx.checking_top_level = false;
 
     let symbols = ctx.scopes.symbols(ctx.scope).cloned().unwrap_or_default();
     let mut private_names = bound.private_names;
@@ -110,9 +120,10 @@ fn register_dataclasses(module: &ModuleNode, ctx: &mut CheckContext)
         let StmtKind::ClassDef { name, methods, decorators, .. } = &stmt.kind else { continue; };
         let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name: mn, .. } if mn == "__init__"));
         if has_init || !decorators.iter().any(|d| is_named_dec(d, "dataclass")) { continue; }
-        if let Some(TType::Class(cls_t)) = ctx.type_env.get(name)
+        if let Some(TType::Class(mut cls_t)) = ctx.type_env.get(name).cloned()
         {
-            let params = cls_t.attrs.iter().map(|a| ParamType { name: a.name.clone(), ty: a.ty.clone(), has_default: !a.required }).collect();
+            let (params, frozen) = collect_dataclass_info(&cls_t, &ctx.type_env);
+            if frozen && !cls_t.is_frozen { cls_t.is_frozen = true; ctx.type_env.insert(name.clone(), TType::Class(cls_t)); }
             ctx.dataclass_params.insert(name.clone(), params);
         }
     }

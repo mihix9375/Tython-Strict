@@ -6,7 +6,7 @@ use crate::analysis::_match_seq::{merge_bindings, union_members, MatchResult, Pa
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::canonical_key;
-use crate::syntax::ast::{Expr, ExprKind, Pattern};
+use crate::syntax::ast::{Expr, ExprKind, Pattern, UnaryOp};
 use crate::types::subtyping::resolve_type;
 use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
@@ -14,11 +14,13 @@ pub(crate) use crate::analysis::_match_class::match_class;
 
 fn is_const_literal(expr: &Expr) -> bool
 {
-    matches!(
-        expr.kind,
+    match &expr.kind
+    {
         ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_)
-            | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::NoneLit
-    )
+        | ExprKind::Str(_) | ExprKind::Bytes(_) | ExprKind::NoneLit => true,
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => matches!(operand.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        _ => false,
+    }
 }
 
 /// Match mapping patterns against `TypedDictShape` unions, `Dict`, and `unknown`.

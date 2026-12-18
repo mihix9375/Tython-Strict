@@ -1,31 +1,65 @@
-//! Subscript assignment checking for Tython.
+//! Subscript, augmented subscript, and sequence unpacking assignment checks for Tython.
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::analysis::_assign_check::assign_target_val;
+use crate::analysis::_ops_check::{check_bin_op, widen_literal};
+use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::{canonical_key, combine_facts, NarrowFacts};
-use crate::analysis::subscript_check::check_sub_usable;
-use crate::syntax::ast::{Expr, ExprKind, SubscriptSlice};
+use crate::analysis::subscript_check::{check_sub_usable, check_subscript};
+use crate::syntax::ast::{BinOp, Expr, ExprKind, SubscriptSlice};
 use crate::syntax::token::Span;
 use crate::types::format::format_type;
-use crate::types::subtyping::is_assignable;
-use crate::types::typesys::{FieldSpec, TType, TypedDictShape};
+use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
+use crate::types::typesys::{make_union, FieldSpec, PropertySpec, TType, TypedDictShape};
 
-/// Check subscript assignment `container[key] = value`.
+/// Map an augmented assignment operator string (`"+="`, etc.) to its `BinOp`.
+pub(crate) fn aug_binop(op: &str) -> Option<BinOp>
+{
+    match op
+    {
+        "+=" => Some(BinOp::Add), "-=" => Some(BinOp::Sub), "*=" => Some(BinOp::Mult),
+        "/=" => Some(BinOp::Div), "//=" => Some(BinOp::FloorDiv), "%=" => Some(BinOp::Mod),
+        "**=" => Some(BinOp::Pow), "&=" => Some(BinOp::BitAnd), "|=" => Some(BinOp::BitOr),
+        "^=" => Some(BinOp::BitXor), ">>=" => Some(BinOp::RShift), "<<=" => Some(BinOp::LShift),
+        "@=" => Some(BinOp::MatMult),
+        _ => None,
+    }
+}
+
+fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
+{
+    if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr))
+    {
+        let fact = NarrowFacts { var_types: HashMap::new(), dict_keys: HashMap::from([(dname.clone(), BTreeSet::from([canon]))]) };
+        ctx.facts = combine_facts(&ctx.facts, &fact);
+    }
+}
+
+/// Check subscript assignment `container[key] = value` or augmented `container[key] += value` (`#27`).
 pub(crate) fn check_assign_subscript(
-    container: &Expr,
-    slice: &SubscriptSlice,
-    val_expr: &Expr,
-    stmt_span: Span,
-    ctx: &mut CheckContext,
+    target: &Expr, container: &Expr, slice: &SubscriptSlice, val_expr: &Expr,
+    op: Option<&str>, stmt_span: Span, ctx: &mut CheckContext,
 )
 {
-    let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else
+    if let Some(op_s) = op
     {
-        check_expr(val_expr, ctx, None);
+        let read_t = check_subscript(target, container, slice, ctx);
+        let val_t = check_expr(val_expr, ctx, None);
+        let res_t = aug_binop(op_s).map(|b| check_bin_op(b, &read_t, &val_t, val_expr, target, ctx)).unwrap_or(TType::Unknown);
+        let Some(raw_c) = ctx.expr_types.get(&container.id).cloned() else { return; };
+        let cont_t = widen_literal(&resolve_type(&raw_c, &ctx.type_env));
+        if matches!(cont_t, TType::Never | TType::Unknown) || is_possibly_none(&cont_t) { return; }
+        let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
+        if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, None, stmt_span, ctx)
+        {
+            check_write_val(&cont_t, container, idx_expr, &res_t, &ev, val_expr, ctx);
+        }
         return;
-    };
+    }
+    let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { check_expr(val_expr, ctx, None); return; };
     let SubscriptSlice::Index(idx_expr) = slice else
     {
         check_expr(val_expr, ctx, None);
@@ -33,73 +67,126 @@ pub(crate) fn check_assign_subscript(
         return;
     };
     let idx_t = check_expr(idx_expr, ctx, None);
-    match &cont_t
+    let exp_v = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx);
+    let vt = check_expr(val_expr, ctx, exp_v.as_ref());
+    if let Some(ref ev) = exp_v { check_write_val(&cont_t, container, idx_expr, &vt, ev, val_expr, ctx); }
+}
+
+/// Check subscript assignment when RHS `val_t` is already evaluated (chained or unpacked targets).
+pub(crate) fn assign_subscript_val(
+    container: &Expr, slice: &SubscriptSlice, val_t: &TType, val_span_expr: &Expr,
+    stmt_span: Span, ctx: &mut CheckContext,
+)
+{
+    let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { return; };
+    let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
+    let idx_t = check_expr(idx_expr, ctx, None);
+    if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx)
     {
-        TType::List(elem) =>
-        {
-            if !is_assignable(&idx_t, &TType::int(), &ctx.type_env)
-            {
-                ctx.expr_error(idx_expr, "TY204", "List index must be int");
-            }
-            let vt = check_expr(val_expr, ctx, Some(elem));
-            if !is_assignable(&vt, elem, &ctx.type_env)
-            {
-                ctx.expr_error(val_expr, "TY204", format!("List expects '{}'", format_type(elem)));
-            }
-        }
-        TType::Dict(dk, dv) =>
-        {
-            if !is_assignable(&idx_t, dk, &ctx.type_env)
-            {
-                ctx.expr_error(idx_expr, "TY204", "Dict key type mismatch");
-            }
-            let vt = check_expr(val_expr, ctx, Some(dv));
-            if !is_assignable(&vt, dv, &ctx.type_env)
-            {
-                ctx.expr_error(val_expr, "TY204", format!("Dict expects '{}'", format_type(dv)));
-            }
-            if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr))
-            {
-                let fact = NarrowFacts
-                {
-                    var_types: HashMap::new(),
-                    dict_keys: HashMap::from([(dname.clone(), BTreeSet::from([canon]))]),
-                };
-                ctx.facts = combine_facts(&ctx.facts, &fact);
-            }
-        }
-        TType::TypedDict(shape) => assign_shape_sub(shape, idx_expr, val_expr, ctx),
-        _ =>
-        {
-            check_expr(val_expr, ctx, None);
-            ctx.span_error(stmt_span, "TY204", format!("Type '{}' is immutable", format_type(&cont_t)));
-        }
+        check_write_val(&cont_t, container, idx_expr, val_t, &ev, val_span_expr, ctx);
     }
 }
 
-fn assign_shape_sub(
-    shape: &TypedDictShape,
-    idx_expr: &Expr,
-    val_expr: &Expr,
-    ctx: &mut CheckContext,
-)
+fn check_write_val(cont_t: &TType, container: &Expr, idx_expr: &Expr, vt: &TType, ev: &TType, err_expr: &Expr, ctx: &mut CheckContext)
 {
-    let ExprKind::Str(key) = &idx_expr.kind else
+    if !is_assignable(vt, ev, &ctx.type_env)
     {
-        ctx.expr_error(idx_expr, "TY207", "TypedDict key must be a string literal");
-        check_expr(val_expr, ctx, None);
-        return;
-    };
-    let f_map: HashMap<&str, &FieldSpec> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();
-    let Some(spec) = f_map.get(key.as_str()) else
-    {
-        ctx.expr_error(idx_expr, "TY207", format!("Unknown key '{key}'"));
-        check_expr(val_expr, ctx, None);
-        return;
-    };
-    let vt = check_expr(val_expr, ctx, Some(&spec.ty));
-    if !is_assignable(&vt, &spec.ty, &ctx.type_env)
-    {
-        ctx.expr_error(val_expr, "TY204", format!("Field '{key}' expects '{}'", format_type(&spec.ty)));
+        ctx.expr_error(err_expr, "TY204", format!("Subscript expects '{}', got '{}'", format_type(ev), format_type(vt)));
     }
+    if matches!(cont_t, TType::Dict(_, _) | TType::TypedDict(_)) { record_dict_key(container, idx_expr, ctx); }
+}
+
+fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<&TType>, stmt_span: Span, ctx: &mut CheckContext) -> Option<TType>
+{
+    match cont_t
+    {
+        TType::List(elem) =>
+        {
+            if let Some(it) = idx_t { if !is_assignable(it, &TType::int(), &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "List index must be int"); } }
+            Some((**elem).clone())
+        }
+        TType::Dict(dk, dv) =>
+        {
+            if let Some(it) = idx_t { if !is_assignable(it, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "Dict key type mismatch"); } }
+            Some((**dv).clone())
+        }
+        TType::TypedDict(shape) => shape_slot_type(shape, idx_expr, ctx),
+        _ => { ctx.span_error(stmt_span, "TY204", format!("Type '{}' is immutable", format_type(cont_t))); None }
+    }
+}
+
+fn shape_slot_type(shape: &TypedDictShape, idx_expr: &Expr, ctx: &mut CheckContext) -> Option<TType>
+{
+    let ExprKind::Str(key) = &idx_expr.kind else { ctx.expr_error(idx_expr, "TY207", "TypedDict key must be a string literal"); return None; };
+    let f_map: HashMap<&str, &FieldSpec> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+    let Some(spec) = f_map.get(key.as_str()) else { ctx.expr_error(idx_expr, "TY207", format!("Unknown key '{key}'")); return None; };
+    Some(spec.ty.clone())
+}
+
+/// Unpack a sequence/tuple value across nested assignment targets (including `*rest`).
+pub(crate) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span: Span, ctx: &mut CheckContext)
+{
+    let res = resolve_type(val_t, &ctx.type_env);
+    let star_i = elts.iter().position(|e| matches!(e.kind, ExprKind::Starred(_)));
+    let elem_ts: Vec<TType> = match &res
+    {
+        TType::Tuple { elems, variadic: false } => if let Some(si) = star_i
+        {
+            let min = elts.len() - 1;
+            if elems.len() < min { ctx.span_error(span, "TY204", "Not enough values to unpack"); vec![TType::Unknown; elts.len()] }
+            else
+            {
+                let mid_end = elems.len() - (min - si);
+                let mut out = elems[..si].to_vec();
+                out.push(TType::List(Box::new(if si == mid_end { TType::Never } else { make_union(elems[si..mid_end].to_vec()) })));
+                out.extend(elems[mid_end..].iter().cloned());
+                out
+            }
+        }
+        else if elems.len() == elts.len() { elems.clone() }
+        else { ctx.span_error(span, "TY204", format!("Expected {} values to unpack, got {}", elts.len(), elems.len())); vec![TType::Unknown; elts.len()] },
+        TType::List(e) | TType::Set(e) | TType::Iterable(e) | TType::Iterator(e) | TType::DictView(e) =>
+            elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect(),
+        TType::Tuple { elems, variadic: true } =>
+        {
+            let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) };
+            elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
+        }
+        TType::Range => elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(TType::int())) } else { TType::int() }).collect(),
+        _ => vec![TType::Unknown; elts.len()],
+    };
+    for (sub, et) in elts.iter().zip(elem_ts.iter())
+    {
+        if let ExprKind::Starred(inner) = &sub.kind { assign_target_val(inner, et, val_expr, span, ctx); }
+        else { assign_target_val(sub, et, val_expr, span, ctx); }
+    }
+}
+
+/// Inspect a `ClassType` (or union/hierarchy) for `is_frozen` and `@property` descriptor.
+pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, seen: &mut BTreeSet<String>) -> (bool, Option<(String, PropertySpec)>)
+{
+    let res = resolve_type(ty, env);
+    if let TType::Union(ms) = res
+    {
+        let (mut frozen, mut prop) = (false, None);
+        for m in &ms { let (f, p) = inspect_class_attr(m, attr, env, seen); frozen |= f; if prop.is_none() { prop = p; } }
+        return (frozen, prop);
+    }
+    let TType::Class(c) = res else { return (false, None); };
+    if !seen.insert(c.name.clone()) { return (false, None); }
+    let mut frozen = c.is_frozen;
+    if let Some(p) = c.properties.iter().find(|p| p.name == attr) { return (frozen, Some((c.name.clone(), p.clone()))); }
+    for bt in &c.base_types
+    {
+        let (bf, bp) = inspect_class_attr(bt, attr, env, seen);
+        frozen |= bf;
+        if bp.is_some() { return (frozen, bp); }
+    }
+    for bn in &c.bases
+    {
+        let (bf, bp) = inspect_class_attr(&TType::TypeRef(bn.clone()), attr, env, seen);
+        frozen |= bf;
+        if bp.is_some() { return (frozen, bp); }
+    }
+    (frozen, None)
 }

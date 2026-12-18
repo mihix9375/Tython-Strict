@@ -43,9 +43,15 @@ pub fn parse_type_tokens(
 
 fn parse_union(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
 {
-    let mut members = vec![parse_atom(c)?];
+    let first = parse_atom(c)?;
+    if !c.match_op("|") { return Ok(first); }
+    finish_union(c, first)
+}
+
+fn finish_union(c: &mut TokCursor<'_>, first: TypeNode) -> Result<TypeNode, Vec<Diagnostic>>
+{
+    let mut members = vec![first, parse_atom(c)?];
     while c.match_op("|") { members.push(parse_atom(c)?); }
-    if members.len() == 1 { return Ok(members.remove(0)); }
     let span = members[0].span().to(members[members.len() - 1].span());
     let id = c.alloc();
     Ok(TypeNode::Union { id, members, span })
@@ -54,19 +60,22 @@ fn parse_union(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
 fn parse_atom(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
 {
     let tok = c.peek()?;
+    if matches!(tok.kind, TokenKind::Ident(_)) { return parse_named(c); }
     if tok.is_op("{")
     {
-        let open = c.advance()?;
-        let fields = c.delimited("}", parse_dict_field)?;
-        let span = open.span.to(c.prev_span());
-        let id = c.alloc();
+        let open_span = c.advance()?.span;
+        let mut g = c.guard_depth(open_span)?;
+        let fields = g.delimited("}", parse_dict_field)?;
+        let span = open_span.to(g.prev_span());
+        let id = g.alloc();
         return Ok(TypeNode::DictShape { id, fields, span });
     }
     if tok.is_op("(")
     {
-        c.advance()?;
-        let inner = parse_union(c)?;
-        c.expect_op(")")?;
+        let open_span = c.advance()?.span;
+        let mut g = c.guard_depth(open_span)?;
+        let inner = parse_union(&mut g)?;
+        g.expect_op(")")?;
         return Ok(inner);
     }
     if tok.is_op("...")
@@ -75,7 +84,6 @@ fn parse_atom(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
         let id = c.alloc();
         return Ok(TypeNode::Ellipsis { id, span: t.span });
     }
-    if matches!(tok.kind, TokenKind::Ident(_)) { return parse_named(c); }
     Err(vec![c.err(tok, format!("Unexpected token '{}' in type annotation", tok.lexeme))])
 }
 
@@ -99,19 +107,28 @@ fn parse_named(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
         let id = c.alloc();
         return Ok(TypeNode::Named { id, name, args: Vec::new(), span: start_span.to(c.prev_span()) });
     }
-    if name == "Literal" || name == "typing.Literal"
+    let open_span = c.prev_span();
+    let mut g = c.guard_depth(open_span)?;
+    if name == "Literal" || name == "typing.Literal" { return parse_literal_args(&mut g, start_span); }
+    if name == "Callable" || name == "typing.Callable" { return parse_callable(&mut g, start_span); }
+    let mut args = Vec::new();
+    while !g.match_op("]")
     {
-        let items = c.delimited("]", parse_literal_item)?;
-        if items.is_empty() { return Err(vec![c.err(&c.tokens[c.pos - 1], "Literal[...] requires at least one value")]); }
-        if items.len() == 1 { return Ok(items.into_iter().next().unwrap()); }
-        let id = c.alloc();
-        return Ok(TypeNode::Union { id, members: items, span: start_span.to(c.prev_span()) });
+        args.push(parse_union(&mut g)?);
+        if !g.match_op(",") { g.expect_op("]")?; break; }
     }
-    if name == "Callable" || name == "typing.Callable" { return parse_callable(c, start_span); }
-    let args = c.delimited("]", parse_union)?;
-    if args.is_empty() { return Err(vec![c.err(&c.tokens[c.pos - 1], "Expected at least one type argument")]); }
+    if args.is_empty() { return Err(vec![g.err(&g.tokens[g.pos - 1], "Expected at least one type argument")]); }
+    let id = g.alloc();
+    Ok(TypeNode::Named { id, name, args, span: start_span.to(g.prev_span()) })
+}
+
+fn parse_literal_args(c: &mut TokCursor<'_>, start_span: Span) -> Result<TypeNode, Vec<Diagnostic>>
+{
+    let items = c.delimited("]", parse_literal_item)?;
+    if items.is_empty() { return Err(vec![c.err(&c.tokens[c.pos - 1], "Literal[...] requires at least one value")]); }
+    if items.len() == 1 { return Ok(items.into_iter().next().unwrap()); }
     let id = c.alloc();
-    Ok(TypeNode::Named { id, name, args, span: start_span.to(c.prev_span()) })
+    Ok(TypeNode::Union { id, members: items, span: start_span.to(c.prev_span()) })
 }
 
 fn parse_literal_item(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
@@ -123,7 +140,13 @@ fn parse_literal_item(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>
     {
         TokenKind::Ident(s) if !neg && (s == "True" || s == "False") => { c.advance()?; LiteralVal::Bool(s == "True") }
         TokenKind::Str { value, is_fstring: false, .. } if !neg => { let s = value.clone(); c.advance()?; LiteralVal::Str(s) }
-        TokenKind::Int(n) => { let v = if neg { -*n } else { *n }; c.advance()?; LiteralVal::Int(v) }
+        TokenKind::Int(s) =>
+        {
+            let raw = if neg { format!("-{s}") } else { s.clone() };
+            let v: i128 = raw.parse().map_err(|_| vec![c.err(cur, format!("Integer literal '{raw}' out of Literal[...] range"))])?;
+            c.advance()?;
+            LiteralVal::Int(v)
+        }
         _ => return Err(vec![c.err(cur, format!("Invalid literal '{}' in Literal[...]", cur.lexeme))]),
     };
     let span = start.to(c.prev_span());
@@ -141,7 +164,13 @@ fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeNode, Vec<Di
     else
     {
         c.expect_op("[")?;
-        c.delimited("]", parse_union)?
+        let mut ps = Vec::new();
+        while !c.match_op("]")
+        {
+            ps.push(parse_union(c)?);
+            if !c.match_op(",") { c.expect_op("]")?; break; }
+        }
+        ps
     };
     c.expect_op(",")?;
     let ret = Box::new(parse_union(c)?);

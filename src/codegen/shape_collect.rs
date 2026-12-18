@@ -94,14 +94,20 @@ where
                 walk_stmts(body, imported_dc, need_dc, hoist_fn);
                 walk_stmts(orelse, imported_dc, need_dc, hoist_fn);
             }
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } =>
+            StmtKind::While { body, .. } | StmtKind::With { body, .. } =>
             {
                 walk_stmts(body, imported_dc, need_dc, hoist_fn);
             }
-            StmtKind::Try { body, handlers, finalbody } =>
+            StmtKind::For { body, orelse, .. } =>
+            {
+                walk_stmts(body, imported_dc, need_dc, hoist_fn);
+                walk_stmts(orelse, imported_dc, need_dc, hoist_fn);
+            }
+            StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
                 walk_stmts(body, imported_dc, need_dc, hoist_fn);
                 for h in handlers { walk_stmts(&h.body, imported_dc, need_dc, hoist_fn); }
+                walk_stmts(orelse, imported_dc, need_dc, hoist_fn);
                 walk_stmts(finalbody, imported_dc, need_dc, hoist_fn);
             }
             StmtKind::Match { cases, .. } =>

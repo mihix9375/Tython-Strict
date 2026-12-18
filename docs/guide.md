@@ -16,12 +16,14 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
 * **Visibility (`private` / `public`)**
   * Class fields/methods and top-level declarations default to `public`.
   * `private` restricts class member access to `self.` and prevents cross-module `import` (`TY211`), omitting private items from `.pyi` stubs.
+* **Classes, Properties & Dataclasses**
+  * Inheritance verifies method/field soundness (including interface base conformance), `super()` calls, `@property` / `@<prop>.setter`, and `@dataclass(frozen=True)`.
 * **Control-Flow Narrowing & Exhaustive `match` / `case`**
   * `if x is None: return` and `if isinstance(x, T):` automatically narrow subsequent code.
   * `match` checks all tagged-union variants, `Literal`s, `bool`, and `None`, reporting `TY210` if incomplete.
-* **Safe Indexing & Forbidden Dynamic Calls**
+* **Safe Indexing, Unsupported Syntax & Forbidden Dynamic Calls**
   * Generic `dict[K, V]` indexing and optional `TypedDict` keys require `key in d` narrowing or `.get()`.
-  * `eval`, `exec`, `setattr`, `getattr`, `globals`, `locals`, and bare `except:` are statically rejected.
+  * `eval`, `exec`, `setattr`, `getattr`, `globals`, `locals`, and bare `except:` are statically rejected, and generator `yield` / `yield from` is rejected with `TY001`.
 * **Runtime Boundary Protection (`@boundary`)**
   * `@boundary` generates standalone `_tython_check(...)` guards at function entry to validate untrusted Python callers at runtime.
 
@@ -30,6 +32,9 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
 ```bash
 tython check src/
 tython build src/ -o dist/ --emit-pyi
+tython build src/ -o dist/ --force
 tython run app.typy -- arg1
 tython lsp --stdio
 ```
+
+* `build` rejects colliding output filenames across inputs and refuses to overwrite existing non-Tython `.py` files unless `--force` is passed.
