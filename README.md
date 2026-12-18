@@ -27,10 +27,9 @@ Target output requires Python 3.12+ with zero third-party runtime dependencies. 
 
 ```python
 const APP_NAME: str = "tython-demo"
-let request_count: int = 0
 
 type UserShape = {"id": int, "name"?: str}
-type Result = {"kind": Literal["ok"], "user": UserShape} | {"kind": Literal["err"], "msg": str}
+type Result = {"kind": Literal["ok"], "display": str} | {"kind": Literal["err"], "msg": str}
 
 interface Greeter:
     def greet(self, name: str) -> str:
@@ -49,18 +48,21 @@ class Service:
 
 @boundary
 def handle_user(payload: UserShape, svc: Greeter) -> Result:
-    request_count += 1
     let name = payload.get("name")
     if name is None:
         return {"kind": "err", "msg": "missing name"}
-    return {"kind": "ok", "user": {"id": payload["id"], "name": svc.greet(name)}}
+    return {"kind": "ok", "display": f"#{payload['id']}: {svc.greet(name)}"}
 
 def render(res: Result) -> str:
     match res:
-        case {"kind": "ok", "user": u}:
-            return f"#{u['id']}: {u.get('name', 'anon')}"
+        case {"kind": "ok", "display": text}:
+            return text
         case {"kind": "err", "msg": msg}:
             return f"error: {msg}"
+
+const svc = Service("Hello")
+print(render(handle_user({"id": 1, "name": "Alice"}, svc)))
+print(render(handle_user({"id": 2}, svc)))
 ```
 
 ## CLI Usage
