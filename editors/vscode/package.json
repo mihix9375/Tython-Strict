@@ -1,0 +1,57 @@
+{
+  "name": "tython-strict-vscode",
+  "displayName": "Tython Strict",
+  "description": "Language support and LSP client for Tython (.typy)",
+  "version": "0.1.0",
+  "publisher": "mihix9375",
+  "license": "MIT",
+  "repository": "https://github.com/mihix9375/Tython-Strict",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:typy"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "typy",
+        "aliases": [
+          "Tython",
+          "typy"
+        ],
+        "extensions": [
+          ".typy"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "typy",
+        "scopeName": "source.typy",
+        "path": "./syntaxes/typy.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Tython Strict",
+      "properties": {
+        "tython.executablePath": {
+          "type": "string",
+          "default": "tython",
+          "description": "Path to the tython executable."
+        },
+        "tython.enableLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the Tython Language Server (tython lsp --stdio)."
+        }
+      }
+    }
+  }
+}

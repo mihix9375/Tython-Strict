@@ -1,0 +1,232 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Tython",
+  "scopeName": "source.typy",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#decorators" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#builtin-constants" },
+    { "include": "#builtin-types" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "name": "comment.line.number-sign.typy",
+      "match": "#.*$"
+    },
+    "decorators": {
+      "name": "meta.decorator.typy",
+      "match": "^\\s*(@[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+      "captures": {
+        "1": { "name": "entity.name.function.decorator.typy" }
+      }
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.fstring.typy",
+          "begin": "(?i)(?:f|rf|fr)\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            { "include": "#string-escapes" },
+            { "include": "#fstring-interp" }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.fstring.typy",
+          "begin": "(?i)(?:f|rf|fr)'''",
+          "end": "'''",
+          "patterns": [
+            { "include": "#string-escapes" },
+            { "include": "#fstring-interp" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.fstring.typy",
+          "begin": "(?i)(?:f|rf|fr)\"",
+          "end": "\"|$",
+          "patterns": [
+            { "include": "#string-escapes" },
+            { "include": "#fstring-interp" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.fstring.typy",
+          "begin": "(?i)(?:f|rf|fr)'",
+          "end": "'|$",
+          "patterns": [
+            { "include": "#string-escapes" },
+            { "include": "#fstring-interp" }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.typy",
+          "begin": "(?i)[rb]{0,2}\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            { "include": "#string-escapes" }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.typy",
+          "begin": "(?i)[rb]{0,2}'''",
+          "end": "'''",
+          "patterns": [
+            { "include": "#string-escapes" }
+          ]
+        },
+        {
+          "name": "string.quoted.double.typy",
+          "begin": "(?i)[rb]{0,2}\"",
+          "end": "\"|$",
+          "patterns": [
+            { "include": "#string-escapes" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.typy",
+          "begin": "(?i)[rb]{0,2}'",
+          "end": "'|$",
+          "patterns": [
+            { "include": "#string-escapes" }
+          ]
+        }
+      ]
+    },
+    "string-escapes": {
+      "name": "constant.character.escape.typy",
+      "match": "\\\\(?:[\\\\'\"abfnrtv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3})"
+    },
+    "fstring-interp": {
+      "name": "meta.embedded.line.typy",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.embedded.begin.typy" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.embedded.end.typy" }
+      },
+      "patterns": [
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#keywords" },
+        { "include": "#builtin-constants" },
+        { "include": "#operators" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.typy",
+          "match": "\\b0[xX][0-9A-Fa-f_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.typy",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.typy",
+          "match": "\\b0[oO][0-7_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.typy",
+          "match": "\\b(?:[0-9][0-9_]*\\.[0-9_]*(?:[eE][+-]?[0-9_]+)?|\\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?|[0-9][0-9_]*[eE][+-]?[0-9_]+)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.typy",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.typy" },
+            "2": { "name": "entity.name.function.typy" }
+          }
+        },
+        {
+          "match": "\\b(class|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.typy" },
+            "2": { "name": "entity.name.type.typy" }
+          }
+        },
+        {
+          "match": "\\b(type)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.typy" },
+            "2": { "name": "entity.name.type.typy" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.typy",
+          "match": "\\b(?:if|elif|else|for|while|try|except|finally|match|case|return|raise|pass|break|continue)\\b"
+        },
+        {
+          "name": "keyword.control.import.typy",
+          "match": "\\b(?:import|from|as)\\b"
+        },
+        {
+          "name": "storage.modifier.typy",
+          "match": "\\b(?:const|let|private|public|async)\\b"
+        },
+        {
+          "name": "keyword.declaration.typy",
+          "match": "\\b(?:def|class|interface|type)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.typy",
+          "match": "\\b(?:in|is|not|and|or)\\b"
+        }
+      ]
+    },
+    "builtin-constants": {
+      "name": "constant.language.typy",
+      "match": "\\b(?:True|False|None)\\b"
+    },
+    "builtin-types": {
+      "name": "support.type.builtin.typy",
+      "match": "\\b(?:int|float|str|bool|bytes|list|dict|set|tuple|Literal|Callable|unknown|never)\\b"
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.typy",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.assignment.typy",
+          "match": ":=|\\+=|-=|\\*=|/=|//=|%=|\\*\\*=|&=|\\|=|\\^=|>>=|<<=|="
+        },
+        {
+          "name": "keyword.operator.comparison.typy",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.arithmetic.typy",
+          "match": "\\*\\*|//|[+\\-*/%@]"
+        },
+        {
+          "name": "keyword.operator.bitwise.typy",
+          "match": "<<|>>|[&|^~]"
+        },
+        {
+          "name": "keyword.operator.optional.typy",
+          "match": "\\?"
+        }
+      ]
+    }
+  }
+}
