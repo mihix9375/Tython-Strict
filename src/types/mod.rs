@@ -5,6 +5,7 @@ mod _func_sub;
 mod _members;
 pub mod format;
 pub mod struct_sub;
+pub mod subst;
 pub mod subtyping;
 pub mod typesys;
 

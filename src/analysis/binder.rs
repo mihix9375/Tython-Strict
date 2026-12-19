@@ -166,5 +166,6 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         }
     }
 
+    crate::analysis::_ctrl_hoist::prebind_if_vars(&module.body, &mut scopes, root_scope, &type_env, &mut ignored, filename);
     BindResult { scopes, root_scope, type_env, private_names, diagnostics }
 }

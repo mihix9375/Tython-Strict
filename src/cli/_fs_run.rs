@@ -99,10 +99,10 @@ pub(super) fn emit_run_deps(loader: &ModuleLoader, main_resolved: &Path, tmp_dir
 }
 
 /// Discovered Python 3 interpreter command and prefix arguments.
-pub(super) struct PythonCmd
+pub(crate) struct PythonCmd
 {
-    pub(super) program: String,
-    pub(super) prefix_args: Vec<String>,
+    pub(crate) program: String,
+    pub(crate) prefix_args: Vec<String>,
 }
 
 fn try_python(program: &str, prefix_args: &[&str]) -> Option<PythonCmd>
@@ -132,7 +132,7 @@ fn venv_python(root: &Path) -> Option<PythonCmd>
 }
 
 /// Locate a working Python 3 interpreter across env vars, venvs, and PATH.
-pub(super) fn find_python_command() -> Option<PythonCmd>
+pub(crate) fn find_python_command() -> Option<PythonCmd>
 {
     if let Ok(c) = env::var("TYTHON_PYTHON")
     {

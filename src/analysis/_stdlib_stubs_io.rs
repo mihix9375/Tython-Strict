@@ -14,7 +14,7 @@ pub(super) fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name
 pub(super) fn fld(name: &str, ty: TType) -> FieldSpec { FieldSpec::new(name, ty, true, false) }
 pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> FuncType
 {
-    FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false }
+    FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false }
 }
 
 pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, FuncType)>) -> ClassType
@@ -25,7 +25,7 @@ pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, Func
         methods: methods.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         bases: Vec::new(), base_types: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
-        is_dataclass: false, match_args: None,
+        is_dataclass: false, is_ordered: false, match_args: None,
     }
 }
 
@@ -37,7 +37,7 @@ impl StubMod
     pub(super) fn c(&mut self, n: &str, t: TType) { self.symbols.insert(n.into(), Symbol::new(n, t, SymbolKind::Const, 1, 1, false)); }
     pub(super) fn cs(&mut self, ns: &[&str], t: &TType) { for n in ns { self.c(n, t.clone()); } }
     pub(super) fn f(&mut self, n: &str, ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(fn_t(ps, r)), SymbolKind::Func, 1, 1, false)); }
-    pub(super) fn gf(&mut self, n: &str, tps: &[&str], ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(FuncType { params: ps, ret: Box::new(r), type_params: tps.iter().map(|s| s.to_string()).collect(), is_async: false, any_params: false }), SymbolKind::Func, 1, 1, false)); }
+    pub(super) fn gf(&mut self, n: &str, tps: &[&str], ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(FuncType { params: ps, ret: Box::new(r), type_params: tps.iter().map(|s| s.to_string()).collect(), is_async: false, any_params: false, is_lru_wrapped: false }), SymbolKind::Func, 1, 1, false)); }
     pub(super) fn fs(&mut self, ns: &[&str], ps: &[ParamType], r: &TType) { for n in ns { self.f(n, ps.to_vec(), r.clone()); } }
     pub(super) fn v(&mut self, n: &str, r: TType) { self.f(n, vec![va("args", TType::Unknown), kw("kwargs", TType::Unknown)], r); }
     pub(super) fn vs(&mut self, ns: &[&str], r: &TType) { for n in ns { self.v(n, r.clone()); } }
@@ -78,6 +78,8 @@ pub(crate) fn file_io_class() -> ClassType
         ("__next__", fn_t(vec![sp], TType::str())),
     ])
 }
+
+pub(crate) use crate::analysis::_stdlib_stubs_io_ext::{binary_file_io_class, cache_info_class, supports_write_iface};
 
 /// Lookup I/O, OS, and system stdlib modules.
 pub(crate) fn lookup_io_stdlib(module: &str) -> Option<ModuleExports>

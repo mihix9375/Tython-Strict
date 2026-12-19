@@ -49,6 +49,7 @@ pub fn strip_self_for(fn_t: &FuncType, is_static: bool) -> FuncType
                     type_params: fn_t.type_params.clone(),
                     is_async: fn_t.is_async,
                     any_params: fn_t.any_params,
+                    is_lru_wrapped: fn_t.is_lru_wrapped,
                 };
             }
         }

@@ -78,8 +78,36 @@ fn build_threading(m: &mut StubMod)
         ("is_set", fn_t(vec![sp.clone()], TType::bool())),
         ("set", fn_t(vec![sp.clone()], TType::none())),
         ("clear", fn_t(vec![sp.clone()], TType::none())),
-        ("wait", fn_t(vec![sp, p("timeout", TType::Union(vec![TType::float(), TType::none()]), true)], TType::bool())),
+        ("wait", fn_t(vec![sp.clone(), p("timeout", TType::Union(vec![TType::float(), TType::none()]), true)], TType::bool())),
     ]));
+    let opt_f = p("timeout", TType::Union(vec![TType::float(), TType::none()]), true);
+    for sname in ["Semaphore", "BoundedSemaphore"]
+    {
+        m.cls(mk_cls(sname, vec![], vec![
+            ("__init__", fn_t(vec![sp.clone(), p("value", TType::int(), true)], TType::none())),
+            ("acquire", fn_t(vec![sp.clone(), p("blocking", TType::bool(), true), opt_f.clone()], TType::bool())),
+            ("release", fn_t(vec![sp.clone(), p("n", TType::int(), true)], TType::none())),
+            ("__enter__", fn_t(vec![sp.clone()], TType::bool())),
+            ("__exit__", fn_t(vec![sp.clone(), va("a", TType::Unknown)], TType::none())),
+        ]));
+    }
+    m.cls(mk_cls("Condition", vec![], vec![
+        ("__init__", fn_t(vec![sp.clone(), p("lock", TType::Unknown, true)], TType::none())),
+        ("acquire", fn_t(vec![sp.clone(), va("a", TType::Unknown)], TType::bool())),
+        ("release", fn_t(vec![sp.clone()], TType::none())),
+        ("wait", fn_t(vec![sp.clone(), opt_f.clone()], TType::bool())),
+        ("notify", fn_t(vec![sp.clone(), p("n", TType::int(), true)], TType::none())),
+        ("notify_all", fn_t(vec![sp.clone()], TType::none())),
+        ("__enter__", fn_t(vec![sp.clone()], TType::bool())),
+        ("__exit__", fn_t(vec![sp.clone(), va("a", TType::Unknown)], TType::none())),
+    ]));
+    m.cls(mk_cls("Timer", vec![fld("interval", TType::float())], vec![
+        ("__init__", fn_t(vec![sp.clone(), p("interval", TType::float(), false), p("function", TType::Unknown, false), p("args", TType::Unknown, true), p("kwargs", TType::Unknown, true)], TType::none())),
+        ("start", fn_t(vec![sp.clone()], TType::none())), ("cancel", fn_t(vec![sp.clone()], TType::none())),
+        ("join", fn_t(vec![sp.clone(), opt_f.clone()], TType::none())), ("is_alive", fn_t(vec![sp.clone()], TType::bool())),
+    ]));
+    m.cls(mk_cls("Barrier", vec![fld("parties", TType::int()), fld("n_waiting", TType::int()), fld("broken", TType::bool())], vec![("__init__", fn_t(vec![sp.clone(), p("parties", TType::int(), false), p("action", TType::Unknown, true), opt_f.clone()], TType::none())), ("wait", fn_t(vec![sp.clone(), opt_f], TType::int())), ("reset", fn_t(vec![sp.clone()], TType::none())), ("abort", fn_t(vec![sp.clone()], TType::none()))]));
+    m.cls(mk_cls("local", vec![], vec![("__init__", fn_t(vec![sp], TType::none()))]));
 }
 
 fn build_queue(m: &mut StubMod)

@@ -91,3 +91,9 @@ fn run_checked_py(tag: &str, src: &str, expected: &[&str], with_ruff: bool) -> C
 
 pub fn assert_ok_run(tag: &str, src: &str, expected: &[&str]) -> CheckResult { run_checked_py(tag, src, expected, true) }
 pub fn assert_ok_run_no_ruff(tag: &str, src: &str, expected: &[&str]) -> CheckResult { run_checked_py(tag, src, expected, false) }
+
+pub fn abs_python() -> PathBuf
+{
+    let (p, _) = find_python();
+    fs::canonicalize(&p).unwrap_or_else(|_| PathBuf::from(p))
+}

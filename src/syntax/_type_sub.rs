@@ -22,10 +22,18 @@ fn parse_literal_item(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>
     let start = c.peek()?.span;
     let neg = c.match_op("-");
     let cur = c.peek()?;
+    if !neg && matches!(&cur.kind, TokenKind::Ident(s) if s == "None")
+    {
+        c.advance()?;
+        let span = start.to(c.prev_span());
+        let id = c.alloc();
+        return Ok(TypeNode::Named { id, name: "None".to_string(), args: Vec::new(), span });
+    }
     let val = match &cur.kind
     {
         TokenKind::Ident(s) if !neg && (s == "True" || s == "False") => { c.advance()?; LiteralVal::Bool(s == "True") }
         TokenKind::Str { value, is_fstring: false, .. } if !neg => { let s = value.clone(); c.advance()?; LiteralVal::Str(s) }
+        TokenKind::Bytes(b) if !neg => { let s = b.clone(); c.advance()?; LiteralVal::Bytes(s) }
         TokenKind::Int(s) =>
         {
             let raw = if neg { format!("-{s}") } else { s.clone() };

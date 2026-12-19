@@ -20,12 +20,28 @@ pub fn resolve_type(ty: &TType, env: &TypeEnv) -> TType
 
 fn resolve_type_rec(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> TType
 {
-    if let TType::TypeRef(name) = ty
+    match ty
     {
-        if let Some(target) = env.get(name)
+        TType::TypeRef(name) =>
         {
-            if seen.insert(name.clone()) { return resolve_type_rec(target, env, seen); }
+            if let Some(target) = env.get(name)
+            {
+                if seen.insert(name.clone()) { return resolve_type_rec(target, env, seen); }
+            }
         }
+        TType::GenericRef(b) =>
+        {
+            if let Some(target) = env.get(&b.0)
+            {
+                if seen.insert(b.0.clone())
+                {
+                    let base = resolve_type_rec(target, env, seen);
+                    if let Some(inst) = crate::types::subst::apply_generic_args(&base, &b.1) { return inst; }
+                    return base;
+                }
+            }
+        }
+        _ => {}
     }
     ty.clone()
 }
@@ -94,6 +110,11 @@ pub(crate) fn is_assignable_inner(
     match (&src, &dst)
     {
         (TType::TypeRef(a), TType::TypeRef(b)) => a == b,
+        (TType::GenericRef(a), TType::GenericRef(b)) =>
+        {
+            a.0 == b.0 && a.1.len() == b.1.len()
+                && a.1.iter().zip(b.1.iter()).all(|(x, y)| invariant_equal(x, y, env, visited))
+        }
         (TType::TypeVar { name: sn, bound: sb }, TType::TypeVar { name: dn, bound: db }) =>
         {
             if sn == dn { return sb == db; }
@@ -148,6 +169,7 @@ fn literal_primitive(val: &LiteralVal) -> TType
         LiteralVal::Bool(_) => TType::bool(),
         LiteralVal::Int(_) => TType::int(),
         LiteralVal::Str(_) => TType::str(),
+        LiteralVal::Bytes(_) => TType::bytes(),
     }
 }
 

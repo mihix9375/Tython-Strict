@@ -34,7 +34,19 @@ fn is_stdlib_dec_expr(dec: &Expr, ctx: &CheckContext) -> bool
     }
 }
 
-/// Evaluate decorators bottom-up (`#37`), returning `(transformed_type, used_user_decorator)`.
+fn is_lru_cache_dec(dec: &Expr, ctx: &CheckContext) -> bool
+{
+    let target = match &dec.kind { ExprKind::Call { func, .. } => func.as_ref(), _ => dec };
+    match &target.kind
+    {
+        ExprKind::Name(id) => matches!(id.as_str(), "cache" | "lru_cache")
+            && ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import),
+        ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "cache" | "lru_cache"),
+        _ => false,
+    }
+}
+
+/// Evaluate decorators bottom-up (`#37`, `#172`), returning `(transformed_type, used_user_decorator)`.
 pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut CheckContext) -> (TType, bool)
 {
     let mut used_user = false;
@@ -47,6 +59,10 @@ pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut Ch
                 for a in args { check_expr(a, ctx, None); }
                 for (_, kv) in keywords { check_expr(kv, ctx, None); }
             }
+            if is_lru_cache_dec(dec, ctx)
+            {
+                if let TType::Func(mut f) = cur { f.is_lru_wrapped = true; cur = TType::Func(f); used_user = true; }
+            }
             continue;
         }
         used_user = true;
@@ -56,7 +72,7 @@ pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut Ch
     (cur, used_user)
 }
 
-/// Persist a user-decorator-transformed method signature on `cls_name` (`#112`).
+/// Persist a user-decorator-transformed method signature or non-callable attribute on `cls_name` (`#112`, `#142`).
 pub(crate) fn update_decorated_method(cls_name: &str, method_name: &str, is_st: bool, is_cl: bool, new_ty: &TType, ctx: &mut CheckContext)
 {
     let Some(TType::Class(mut cls_t)) = ctx.type_env.get(cls_name).cloned() else { return; };
@@ -71,6 +87,16 @@ pub(crate) fn update_decorated_method(cls_name: &str, method_name: &str, is_st: 
         }
         if let Some((_, slot)) = cls_t.methods.iter_mut().find(|(mn, _)| mn == method_name) { *slot = ft; }
         else { cls_t.methods.push((method_name.to_string(), ft)); }
+    }
+    else
+    {
+        let is_priv = cls_t.private_methods.contains(method_name);
+        cls_t.methods.retain(|(mn, _)| mn != method_name);
+        cls_t.static_methods.remove(method_name);
+        cls_t.class_methods.remove(method_name);
+        cls_t.private_methods.remove(method_name);
+        cls_t.attrs.retain(|a| a.name != method_name);
+        cls_t.attrs.push(crate::types::typesys::FieldSpec::with_default(method_name.to_string(), new_ty.clone(), true, is_priv, true));
     }
     let ct = TType::Class(cls_t);
     ctx.type_env.insert(cls_name.to_string(), ct.clone());

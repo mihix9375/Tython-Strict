@@ -135,12 +135,12 @@ pub fn cmd_run(file_arg: &str, trailing: &[String]) -> i32
     cmd.args(&py_cmd.prefix_args);
     if use_pkg
     {
-        let Ok(mod_name) = emit_as_package(&res, &loader, &main_resolved, &tmp_guard.0) else
+        let Ok((mod_name, main_emitted_dir)) = emit_as_package(&res, &loader, &main_resolved, &tmp_guard.0) else
         {
             eprintln!("error: failed to emit synthetic package");
             return 1;
         };
-        let mut pp = vec![tmp_guard.0.clone()];
+        let mut pp = vec![tmp_guard.0.clone(), main_emitted_dir];
         if let Some(p) = main_resolved.parent() { pp.push(p.to_path_buf()); }
         if let Some(existing) = std::env::var_os("PYTHONPATH") { pp.extend(std::env::split_paths(&existing)); }
         cmd.arg("-m").arg(mod_name).args(args).env("PYTHONPATH", std::env::join_paths(pp).unwrap_or_default());

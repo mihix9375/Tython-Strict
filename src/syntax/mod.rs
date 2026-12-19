@@ -28,6 +28,7 @@ mod _tok_cursor;
 mod _try_parser;
 mod _type_ast;
 mod _type_sub;
+mod _unicode_name;
 mod _vis_decl;
 mod _with_parser;
 pub mod ast;

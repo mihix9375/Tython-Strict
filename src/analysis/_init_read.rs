@@ -17,6 +17,11 @@ pub(crate) fn check_read_in_stmt(
             else { check_target_base_reads(target, self_name, assigned, req_own, ctx); }
             check_expr_reads(value, self_name, assigned, req_own, ctx);
         }
+        StmtKind::AssignChain { targets, value } =>
+        {
+            for t in targets { check_target_base_reads(t, self_name, assigned, req_own, ctx); }
+            check_expr_reads(value, self_name, assigned, req_own, ctx);
+        }
         StmtKind::VarDecl { value: Some(v), .. } => check_expr_reads(v, self_name, assigned, req_own, ctx),
         StmtKind::ExprStmt(e) | StmtKind::Return { value: Some(e) } => check_expr_reads(e, self_name, assigned, req_own, ctx),
         StmtKind::Raise { exc, cause } =>

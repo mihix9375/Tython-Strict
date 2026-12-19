@@ -176,7 +176,8 @@ pub(crate) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
             bind_target(tgt, &bind_t, &item.context, stmt.span.line, stmt.span.col, with_scope, &mut with_facts, ctx);
         }
     }
-    ctx.with_facts_scope(with_scope, with_facts, |c| check_block(body, c, loader));
-    ctx.unassigned = base.unassigned;
+    let body_exit = ctx.with_facts_scope(with_scope, with_facts, |c| { check_block(body, c, loader); save_flow(c) });
+    let filtered = filter_flow_to_scope(body_exit, with_scope, &base.unassigned, ctx);
+    ctx.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
     ctx.facts = invalidate_mutations(body, &targets, &base.facts);
 }

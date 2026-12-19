@@ -160,7 +160,11 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
                 if lookup_builtin_value(id).is_some() { ctx.expr_error(target, "TY203", format!("Cannot delete built-in '{id}'")); }
                 else { ctx.expr_error(target, "TY202", format!("Undeclared variable '{id}'")); }
             }
-            else { ctx.facts = drop_var_facts(&ctx.facts, id); ctx.unassigned.insert(id.clone()); }
+            else
+            {
+                if ctx.unassigned.contains(id) { ctx.expr_error(target, "TY202", format!("Variable '{id}' may be unbound")); }
+                ctx.facts = drop_var_facts(&ctx.facts, id); ctx.unassigned.insert(id.clone());
+            }
         }
         ExprKind::Subscript { value: cont, slice } =>
         {

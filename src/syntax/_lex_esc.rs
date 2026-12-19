@@ -87,10 +87,9 @@ fn consume_named_unicode(
             Some(c) => name.push(c),
         }
     }
-    let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-');
-    if !valid
+    if !crate::syntax::_unicode_name::is_valid_unicode_name(&name)
     {
-        return Err(cur.err(s_line, s_col, format!("Invalid Unicode character name in \\N{{{name}}}")));
+        return Err(cur.err(s_line, s_col, format!("Unknown Unicode character name in \\N{{{name}}}")));
     }
     *has_named_unicode = true;
     out.push_str("\\N{");

@@ -51,18 +51,18 @@ fn max_rel_level(stmts: &[Stmt]) -> usize
     best
 }
 
-pub(super) fn uses_relative_imports(main_mod: &ModuleNode, loader: &ModuleLoader) -> bool
+pub(super) fn uses_relative_imports(main_mod: &ModuleNode, _loader: &ModuleLoader) -> bool
 {
-    stmts_have_rel_import(&main_mod.body) || loader.checked_results.values().any(|r| stmts_have_rel_import(&r.module.body))
+    stmts_have_rel_import(&main_mod.body)
 }
 
-/// Emit `main` and all checked `.typy` deps into a synthetic package `_tython_pkg` and return the `-m` module name.
+/// Emit `main` and all checked `.typy` deps into a synthetic package `_tython_pkg` and return `(mod_name, main_emitted_dir)`.
 pub(super) fn emit_as_package(
     main_res: &CheckResult,
     loader: &ModuleLoader,
     main_resolved: &Path,
     tmp_dir: &Path,
-) -> io::Result<String>
+) -> io::Result<(String, PathBuf)>
 {
     let mut need_up = max_rel_level(&main_res.module.body).saturating_sub(1);
     let main_dir = main_resolved.parent().unwrap_or_else(|| Path::new("."));
@@ -115,10 +115,11 @@ pub(super) fn emit_as_package(
         fs::create_dir_all(init_p.parent().unwrap_or(&pkg_root))?;
         fs::write(init_p, init_src)?;
     }
+    let main_emitted_dir = pkg_root.join(main_rel.parent().unwrap_or_else(|| Path::new("")));
     let mut mod_parts: Vec<String> = vec!["_tython_pkg".to_string()];
     for comp in main_rel.with_extension("").components()
     {
         mod_parts.push(comp.as_os_str().to_string_lossy().into_owned());
     }
-    Ok(mod_parts.join("."))
+    Ok((mod_parts.join("."), main_emitted_dir))
 }

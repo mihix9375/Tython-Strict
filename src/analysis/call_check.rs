@@ -150,7 +150,7 @@ fn check_class_call(
     let ret_t = if let Some(init) = methods.get("__init__")
     {
         let stripped = if cls.static_methods.contains("__init__") { strip_self_for(init, true) } else { strip_self(init) };
-        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false };
+        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false };
         check_func_args(&init_fn, call, args, keywords, ctx)
     }
     else

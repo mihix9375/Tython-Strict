@@ -1,28 +1,42 @@
-//! Import binding and dotted `ModuleType` resolution helpers.
+//! Import binding and dotted `ModuleType` resolution helpers (`#166`, `#175`).
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_import_probe::warn_if_missing_module;
+use crate::analysis::_import_probe::{merge_module_types, resolve_module_type_impl, warn_if_missing_module};
 use crate::analysis::module_loader::{ModuleExports, ModuleLoader};
 use crate::analysis::scope::{ScopeId, ScopeTable, Symbol, SymbolKind};
-use crate::analysis::type_resolve::resolve_type_node;
-use crate::analysis::type_subst::instantiate_generic;
 use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{Stmt, StmtKind, TypeNode};
 use crate::syntax::token::Span;
 use crate::types::subtyping::TypeEnv;
 use crate::types::typesys::{ModuleType, TType};
 
-fn merge_diags(diagnostics: &mut Vec<Diagnostic>, extra: &[Diagnostic])
-{
-    for d in extra { if !diagnostics.contains(d) { diagnostics.push(d.clone()); } }
-}
+fn merge_diags(diagnostics: &mut Vec<Diagnostic>, extra: &[Diagnostic]) { for d in extra { if !diagnostics.contains(d) { diagnostics.push(d.clone()); } } }
 
 fn define_import(
-    scopes: &mut ScopeTable, scope: ScopeId, name: String, ty: TType,
+    scopes: &mut ScopeTable, scope: ScopeId, type_env: &mut TypeEnv, name: String, ty: TType,
     line: usize, col: usize, diagnostics: &mut Vec<Diagnostic>, filename: &str,
 )
 {
+    if let Some(ex) = scopes.lookup_local(scope, &name).cloned()
+    {
+        if ex.kind == SymbolKind::Import
+        {
+            let merged = match (&ex.ty, &ty)
+            {
+                (TType::Module(m1), TType::Module(m2)) if m1.name == m2.name => Some(TType::Module(merge_module_types(m1, m2))),
+                (TType::Unknown, TType::Module(_)) => Some(ty.clone()),
+                (TType::Module(_), TType::Unknown) | (TType::Unknown, TType::Unknown) => Some(ex.ty.clone()),
+                _ => None,
+            };
+            if let Some(mt) = merged
+            {
+                if matches!(mt, TType::Module(_)) { type_env.insert(name.clone(), mt.clone()); }
+                scopes.redefine(scope, Symbol::new(name, mt, SymbolKind::Import, ex.line, ex.col, false));
+                return;
+            }
+        }
+    }
     if !scopes.define(scope, Symbol::new(name.clone(), ty, SymbolKind::Import, line, col, false)) { diagnostics.push(Diagnostic::error(filename, line, col, "TY101", format!("Duplicate name '{name}'"))); }
 }
 
@@ -46,7 +60,18 @@ pub fn bind_import_stmt(
                 let sym_t = if let Some(exp) = exports
                 {
                     merge_diags(diagnostics, &exp.diagnostics);
-                    let mod_t = TType::Module(exp.to_module_type());
+                    let mut mt = exp.to_module_type();
+                    if name.contains('.') && alias.is_none()
+                    {
+                        if let Some(sub) = loader.resolve(name, 0, Some(filename), diagnostics, line, col)
+                        {
+                            merge_diags(diagnostics, &sub.diagnostics);
+                            let sub_key = name.split('.').nth(1).unwrap_or(name).to_string();
+                            let sub_mt = ModuleType { name: bound.clone(), members: vec![(sub_key, TType::Module(sub.to_module_type()))], types: Vec::new(), private_names: BTreeSet::new() };
+                            mt = merge_module_types(&mt, &sub_mt);
+                        }
+                    }
+                    let mod_t = TType::Module(mt);
                     type_env.insert(bound.clone(), mod_t.clone());
                     mod_t
                 }
@@ -56,18 +81,14 @@ pub fn bind_import_stmt(
                     {
                         merge_diags(diagnostics, &sub.diagnostics);
                         let sub_key = name.split('.').nth(1).unwrap_or(name).to_string();
-                        let mod_t = TType::Module(ModuleType
-                        {
-                            name: bound.clone(), members: vec![(sub_key, TType::Module(sub.to_module_type()))],
-                            types: Vec::new(), private_names: BTreeSet::new(),
-                        });
+                        let mod_t = TType::Module(ModuleType { name: bound.clone(), members: vec![(sub_key, TType::Module(sub.to_module_type()))], types: Vec::new(), private_names: BTreeSet::new() });
                         type_env.insert(bound.clone(), mod_t.clone());
                         mod_t
                     }
                     else { warn_if_missing_module(name, filename, &loader.search_paths, line, col, diagnostics); TType::Unknown }
                 }
                 else { warn_if_missing_module(target_mod, filename, &loader.search_paths, line, col, diagnostics); TType::Unknown };
-                define_import(scopes, scope, bound, sym_t, line, col, diagnostics, filename);
+                define_import(scopes, scope, type_env, bound, sym_t, line, col, diagnostics, filename);
             }
         }
         StmtKind::ImportFrom { module, names, level } =>
@@ -75,14 +96,13 @@ pub fn bind_import_stmt(
             let before = diagnostics.len();
             if let Some(exp) = loader.resolve(module, *level, Some(filename), diagnostics, line, col)
             {
-                bind_from_exports(&exp, module, names, line, col, scopes, scope, type_env, diagnostics, filename);
+                bind_from_exports(&exp, module, *level, names, line, col, scopes, scope, type_env, diagnostics, filename, loader);
                 return;
             }
             let emitted_cycle = diagnostics[before..].iter().any(|d| d.code == "TY103");
             if *level > 0 && !module.is_empty() && !emitted_cycle
             {
-                let dots = ".".repeat(*level);
-                diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{dots}{module}'")));
+                diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{}{module}'", ".".repeat(*level))));
             }
             else if *level == 0 && !module.is_empty() && !emitted_cycle
             {
@@ -105,11 +125,10 @@ pub fn bind_import_stmt(
                     }
                     else if !emitted_cycle && !diagnostics[sub_before..].iter().any(|d| d.code == "TY103")
                     {
-                        let dots = ".".repeat(*level);
-                        diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{dots}{name}'")));
+                        diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{}{name}'", ".".repeat(*level))));
                     }
                 }
-                define_import(scopes, scope, bound, sym_t, line, col, diagnostics, filename);
+                define_import(scopes, scope, type_env, bound, sym_t, line, col, diagnostics, filename);
             }
         }
         _ => {}
@@ -118,9 +137,9 @@ pub fn bind_import_stmt(
 
 #[allow(clippy::too_many_arguments)]
 fn bind_from_exports(
-    exp: &ModuleExports, module: &str, names: &[(String, Option<String>)],
+    exp: &ModuleExports, module: &str, level: usize, names: &[(String, Option<String>)],
     line: usize, col: usize, scopes: &mut ScopeTable, scope: ScopeId,
-    type_env: &mut TypeEnv, diagnostics: &mut Vec<Diagnostic>, filename: &str,
+    type_env: &mut TypeEnv, diagnostics: &mut Vec<Diagnostic>, filename: &str, loader: &mut ModuleLoader,
 )
 {
     merge_diags(diagnostics, &exp.diagnostics);
@@ -146,15 +165,22 @@ fn bind_from_exports(
         }
         else if !exp.symbols.contains_key(name) && !exp.type_env.contains_key(name)
         {
-            diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Module '{module}' has no exported member '{name}'")));
-            TType::Unknown
+            let sub_mod = if module.is_empty() { name.clone() } else { format!("{module}.{name}") };
+            if let Some(sub_exp) = loader.resolve(&sub_mod, level, Some(filename), diagnostics, line, col)
+            {
+                merge_diags(diagnostics, &sub_exp.diagnostics);
+                let mod_t = TType::Module(sub_exp.to_module_type());
+                type_env.insert(bound.clone(), mod_t.clone());
+                mod_t
+            }
+            else { diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Module '{module}' has no exported member '{name}'"))); TType::Unknown }
         }
         else
         {
             if let Some(t) = exp.type_env.get(name) { type_env.insert(bound.clone(), t.clone()); }
             exp.symbols.get(name).map(|s| s.ty.clone()).unwrap_or_else(|| exp.type_env[name].clone())
         };
-        define_import(scopes, scope, bound, sym_t, line, col, diagnostics, filename);
+        define_import(scopes, scope, type_env, bound, sym_t, line, col, diagnostics, filename);
     }
 }
 
@@ -162,33 +188,4 @@ fn bind_from_exports(
 pub fn resolve_module_type(
     name: &str, args: &[TypeNode], span: Span, type_env: &TypeEnv,
     diagnostics: &mut Vec<Diagnostic>, filename: &str, type_params: &BTreeSet<String>,
-) -> Option<TType>
-{
-    let parts: Vec<&str> = name.split('.').collect();
-    if parts.len() < 2 { return None; }
-    let mut cur = type_env.get(parts[0])?.clone();
-    if !matches!(cur, TType::Module(_)) { return None; }
-    for part in &parts[1..]
-    {
-        let TType::Module(m) = &cur else { return None; };
-        if m.private_names.contains(*part)
-        {
-            diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY211", format!("Type '{part}' is private to module '{}'", m.name)));
-            return Some(TType::Unknown);
-        }
-        let Some((_, next_t)) = m.types.iter().find(|(k, _)| k == part) else
-        {
-            diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", format!("Module '{}' has no exported type '{part}'", m.name)));
-            return Some(TType::Unknown);
-        };
-        cur = next_t.clone();
-    }
-    if matches!(cur, TType::Module(_))
-    {
-        diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", format!("'{name}' is a module, not a type")));
-        return Some(TType::Unknown);
-    }
-    if matches!(cur, TType::TypeRef(_)) || args.is_empty() { return Some(cur); }
-    let r_args: Vec<TType> = args.iter().map(|a| resolve_type_node(a, type_env, diagnostics, filename, type_params, None)).collect();
-    Some(instantiate_generic(&cur, &r_args, diagnostics, filename, name, span))
-}
+) -> Option<TType> { resolve_module_type_impl(name, args, span, type_env, diagnostics, filename, type_params) }

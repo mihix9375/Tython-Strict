@@ -39,7 +39,7 @@ fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true,
 fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
 fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
 {
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false })
+    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
 }
 
 fn exception_parent(name: &str) -> Option<&'static str>
@@ -68,7 +68,7 @@ pub fn exception_class_type(name: &str) -> TType
     let init = FuncType
     {
         params: vec![p("self", TType::Unknown, false), va("args", TType::Unknown)],
-        ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false,
+        ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false,
     };
     let bases = exception_parent(name).map(|b| vec![b.to_string()]).unwrap_or_default();
     let args_fld = crate::types::typesys::FieldSpec::new("args", TType::Tuple { elems: vec![TType::Unknown], variadic: true }, true, false);
@@ -77,7 +77,7 @@ pub fn exception_class_type(name: &str) -> TType
         name: name.to_string(), attrs: vec![args_fld], methods: vec![("__init__".to_string(), init)],
         bases, base_types: Vec::new(), type_params: Vec::new(), type_args: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
-        is_dataclass: false, match_args: None,
+        is_dataclass: false, is_ordered: false, match_args: None,
     })
 }
 
@@ -88,19 +88,15 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
     {
         "True" | "False" => TType::bool(),
         "None" => TType::none(),
+        "__name__" | "__file__" => TType::str(),
+        "__package__" | "__doc__" => make_union(vec![TType::str(), TType::none()]),
         "abs" => fn_t(vec![p("x", TType::float(), false)], TType::float()),
         "round" => fn_t(vec![p("n", TType::float(), false), p("d", TType::int(), true)], TType::float()),
         "ord" => fn_t(vec![p("c", TType::str(), false)], TType::int()),
         "chr" => fn_t(vec![p("i", TType::int(), false)], TType::str()),
         "id" | "hash" => fn_t(vec![p("obj", TType::Unknown, false)], TType::int()),
         "repr" => fn_t(vec![p("obj", TType::Unknown, false)], TType::str()),
-        "print" => fn_t(vec![
-            va("args", TType::Unknown),
-            ko("sep", TType::Union(vec![TType::str(), TType::none()])),
-            ko("end", TType::Union(vec![TType::str(), TType::none()])),
-            ko("file", TType::Unknown),
-            ko("flush", TType::bool()),
-        ], TType::none()),
+        "print" => fn_t(vec![va("args", TType::Unknown), ko("sep", TType::Union(vec![TType::str(), TType::none()])), ko("end", TType::Union(vec![TType::str(), TType::none()])), ko("file", make_union(vec![crate::analysis::_stdlib_stubs_io::supports_write_iface(), TType::none()])), ko("flush", TType::bool())], TType::none()),
         "input" => fn_t(vec![p("prompt", TType::str(), true)], TType::str()),
         "int" => fn_t(vec![p("x", make_union(vec![TType::int(), TType::float(), TType::str(), TType::bool(), TType::bytes()]), true)], TType::int()),
         "float" => fn_t(vec![p("x", make_union(vec![TType::int(), TType::float(), TType::str(), TType::bool(), TType::bytes()]), true)], TType::float()),

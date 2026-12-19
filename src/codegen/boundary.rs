@@ -62,7 +62,8 @@ pub(super) fn ttype_to_spec_rec(
         TType::Range => "range".to_string(),
         TType::Unknown | TType::Never | TType::TypeVar { .. } | TType::Func(_)
         | TType::Module(_) | TType::Iterable(_) | TType::Iterator(_)
-        | TType::DictView(_) | TType::Awaitable(_) | TType::Super(_) => "object".to_string(),
+        | TType::DictView(_) | TType::Awaitable(_) | TType::Super(_)
+        | TType::GenericRef(_) | TType::Sequence(_) | TType::Mapping(_) => "object".to_string(),
         TType::Type(inner) => format!("('type', {})", ttype_to_spec_rec(inner, type_env, seen, thunks, hints)),
         TType::Class(c) => resolve_class_runtime_name(c, type_env, hints),
         TType::Interface(iface) =>

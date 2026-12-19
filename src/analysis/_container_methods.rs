@@ -9,7 +9,26 @@ fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true,
 fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
 fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
 {
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false })
+    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
+}
+
+/// Resolve unbound builtin methods like `str.lower` -> `Callable[[str], str]` (`#165`).
+pub(crate) fn unbound_builtin_method(type_name: &str, attr: &str) -> Option<TType>
+{
+    let (recv, tps) = match type_name
+    {
+        "str" => (TType::str(), vec![]),
+        "bytes" => (TType::bytes(), vec![]),
+        "list" => (TType::List(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),
+        "set" => (TType::Set(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),
+        "dict" => (TType::Dict(Box::new(TType::TypeVar { name: "K".into(), bound: None }), Box::new(TType::TypeVar { name: "V".into(), bound: None })), vec!["K".into(), "V".into()]),
+        "tuple" => (TType::Tuple { elems: vec![TType::TypeVar { name: "T".into(), bound: None }], variadic: true }, vec!["T".into()]),
+        _ => return None,
+    };
+    let TType::Func(mut f) = container_method(&recv, attr)? else { return None; };
+    f.params.insert(0, ParamType::new("self", recv, false));
+    f.type_params = tps;
+    Some(TType::Func(f))
 }
 
 /// Extra fallback `FuncType` values for built-in functions referenced as first-class values.
@@ -52,8 +71,17 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
         TType::Primitive(Primitive::Str) => str_method(attr),
         TType::Primitive(Primitive::Bytes) => bytes_method(attr),
         TType::List(elem) => list_method(elem, attr),
+        TType::Sequence(elem) => match attr { "index" | "count" => Some(fn_t(vec![p("x", (**elem).clone(), false)], TType::int())), _ => None },
         TType::Set(elem) => set_method(elem, attr),
         TType::Dict(k, v) => dict_method(ty, k, v, attr),
+        TType::Mapping(kv) => match attr
+        {
+            "get" => Some(fn_t(vec![p("k", kv.0.clone(), false), p("d", kv.1.clone(), true)], make_union(vec![kv.1.clone(), TType::none()]))),
+            "keys" => Some(fn_t(vec![], TType::DictView(Box::new(kv.0.clone())))),
+            "values" => Some(fn_t(vec![], TType::DictView(Box::new(kv.1.clone())))),
+            "items" => Some(fn_t(vec![], TType::DictView(Box::new(TType::Tuple { elems: vec![kv.0.clone(), kv.1.clone()], variadic: false })))),
+            _ => None,
+        },
         TType::Range => match attr
         {
             "count" | "index" => Some(fn_t(vec![p("x", TType::int(), false)], TType::int())),
