@@ -42,6 +42,7 @@ impl StubMod
     pub(super) fn v(&mut self, n: &str, r: TType) { self.f(n, vec![va("args", TType::Unknown), kw("kwargs", TType::Unknown)], r); }
     pub(super) fn vs(&mut self, ns: &[&str], r: &TType) { for n in ns { self.v(n, r.clone()); } }
     pub(super) fn sub(&mut self, n: &str, e: ModuleExports) { self.symbols.insert(n.into(), Symbol::new(n, TType::Module(e.to_module_type()), SymbolKind::Import, 1, 1, false)); }
+    pub(super) fn ty(&mut self, n: &str, t: TType) { self.type_env.insert(n.into(), t); }
     pub(super) fn cls(&mut self, c: ClassType)
     {
         let cn = c.name.clone(); let ct = TType::Class(c);
@@ -135,11 +136,29 @@ pub(crate) fn lookup_io_stdlib(module: &str) -> Option<ModuleExports>
         "pathlib" => { build_pathlib(&mut m); }
         "json" =>
         {
+            if let Some(sub) = lookup_io_stdlib("json.decoder") { m.sub("decoder", sub); }
             m.f("loads", vec![p("s", TType::Union(vec![TType::str(), TType::bytes()]), false)], TType::Unknown);
             m.f("dumps", vec![p("obj", TType::Unknown, false), kw("kw", TType::Unknown)], TType::str());
             m.f("load", vec![p("fp", TType::Unknown, false)], TType::Unknown);
             m.f("dump", vec![p("obj", TType::Unknown, false), p("fp", TType::Unknown, false), kw("kw", TType::Unknown)], TType::none());
             m.cls(mk_cls("JSONDecodeError", vec![fld("msg", TType::str())], vec![]));
+        }
+        "json.decoder" =>
+        {
+            m.cls(mk_cls("JSONDecodeError", vec![fld("msg", TType::str())], vec![]));
+            m.cls(mk_cls("JSONDecoder", vec![], vec![
+                ("__init__", fn_t(vec![sp.clone(), kw("kw", TType::Unknown)], TType::none())),
+                ("decode", fn_t(vec![sp.clone(), p("s", TType::str(), false)], TType::Unknown)),
+                ("raw_decode", fn_t(vec![sp, p("s", TType::str(), false), p("idx", TType::int(), true)], TType::Tuple { elems: vec![TType::Unknown, TType::int()], variadic: false })),
+            ]));
+            m.v("scanstring", TType::Tuple { elems: vec![TType::str(), TType::int()], variadic: false });
+        }
+        "tomllib" =>
+        {
+            let res_d = TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown));
+            m.f("loads", vec![p("s", TType::str(), false)], res_d.clone());
+            m.f("load", vec![p("fp", TType::Unknown, false)], res_d);
+            m.cls(mk_cls("TOMLDecodeError", vec![fld("msg", TType::str())], vec![]));
         }
         "csv" => { m.vs(&["reader", "writer", "DictReader", "DictWriter"], &TType::Unknown); }
         "subprocess" =>

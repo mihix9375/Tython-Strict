@@ -64,37 +64,24 @@ pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: O
     if in_class.is_some() && name == "__init__"
     {
         if *is_async { ctx.span_error(stmt.span, "TY204", "'__init__' cannot be async"); }
-        if ret.is_some() && !matches!(resolve_type(&fn_type.ret, &ctx.type_env), TType::Primitive(Primitive::None))
-        {
-            ctx.span_error(stmt.span, "TY204", format!("'__init__' must return None, got '{}'", format_type(&fn_type.ret)));
-        }
+        if ret.is_some() && !matches!(resolve_type(&fn_type.ret, &ctx.type_env), TType::Primitive(Primitive::None)) { ctx.span_error(stmt.span, "TY204", format!("'__init__' must return None, got '{}'", format_type(&fn_type.ret))); }
     }
     check_prop_accessor(stmt, in_class, setter_t.as_deref(), deleter_t.as_deref(), params.len(), &fn_type.params, ctx);
-
     for (idx, p) in params.iter().enumerate()
     {
         if idx == 0 && in_class.is_some() && !is_st && (p.name == "self" || p.name == "cls") { continue; }
         if p.type_ann.is_none() { ctx.span_error(p.span, "TY201", format!("Parameter '{}' requires a type annotation", p.name)); }
-        if let Some(def_expr) = &p.default
-        {
-            let pt = &fn_type.params[idx].ty;
-            let dt = check_expr(def_expr, ctx, Some(pt));
-            if !is_assignable(&dt, pt, &ctx.type_env) { ctx.expr_error(def_expr, "TY204", format!("Default value '{}' incompatible with '{}'", format_type(&dt), format_type(pt))); }
-        }
+        if let Some(def_expr) = &p.default { let pt = &fn_type.params[idx].ty; let dt = check_expr(def_expr, ctx, Some(pt)); if !is_assignable(&dt, pt, &ctx.type_env) { ctx.expr_error(def_expr, "TY204", format!("Default value '{}' incompatible with '{}'", format_type(&dt), format_type(pt))); } }
     }
     let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
     if ret.is_none() && !omit_ret_ok { ctx.span_error(stmt.span, "TY201", format!("Function '{name}' requires a return annotation")); }
-
     let (final_ty, used_user) = apply_decorators(decorators, TType::Func(fn_type), ctx);
     if used_user
     {
         if let Some(cls_n) = in_class { update_decorated_method(cls_n, name, is_st, is_cl, &final_ty, ctx); }
         else { ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private)); }
     }
-    else if in_class.is_none() && *is_async
-    {
-        ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
-    }
+    else if in_class.is_none() && *is_async { ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private)); }
 }
 
 /// Pass 2: check a function or method body with full module-level visibility (`#103`).
@@ -126,7 +113,9 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     let saved = ctx.enter_func(fn_scope, ret_t.clone(), in_class.map(str::to_string), cls_env);
     ctx.in_func = true; ctx.in_async = *is_async; ctx.in_staticmethod = is_st; ctx.fn_scope = fn_scope;
     ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.unassigned.clear();
-    crate::analysis::_order_extra::collect_all_nested_nonlocal_writes(body, &mut ctx.all_nonlocal_mutated);
+    let mut outer_names = ctx.fn_local_decls.clone();
+    outer_names.extend(params.iter().map(|p| p.name.clone()));
+    ctx.closure_flow = crate::analysis::_closure_flow::ClosureFlow::from_body(body, &outer_names);
     check_block(body, ctx, loader);
     if ret.is_some()
     {
@@ -166,18 +155,25 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
     let tp: BTreeSet<String> = type_params.iter().cloned().collect();
     let mut cls_env = ctx.type_env.clone();
     if let Some(st) = self_type_for(Some(name), ctx) { cls_env.insert("Self".to_string(), st); }
+    let cls_scope = ctx.child_scope();
+    let prev_scope = std::mem::replace(&mut ctx.scope, cls_scope);
     for s in body
     {
         match &s.kind
         {
-            StmtKind::VarDecl { name: fname, type_ann: Some(ann), value: Some(val), .. } =>
+            StmtKind::VarDecl { name: fname, type_ann, value, is_private, .. } =>
             {
                 let mut ignored = Vec::new();
-                let ann_t = resolve_type_node(ann, &cls_env, &mut ignored, &ctx.filename, &tp, None);
-                let vt = check_expr(val, ctx, Some(&ann_t));
-                if !is_assignable(&vt, &ann_t, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{}', got '{}'", format_type(&ann_t), format_type(&vt))); }
+                let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &cls_env, &mut ignored, &ctx.filename, &tp, None));
+                let vt = value.as_ref().map(|val| check_expr(val, ctx, ann_t.as_ref()));
+                if let (Some(ref at), Some(ref vt), Some(val)) = (&ann_t, &vt, value)
+                {
+                    if !is_assignable(vt, at, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{}', got '{}'", format_type(at), format_type(vt))); }
+                }
+                let f_ty = ann_t.or(vt).unwrap_or(TType::Unknown);
+                ctx.scopes.redefine(cls_scope, Symbol::new(fname, f_ty, SymbolKind::Let, s.span.line, s.span.col, *is_private));
             }
-            StmtKind::FuncDef { .. } | StmtKind::VarDecl { .. } | StmtKind::Pass | StmtKind::ClassDef { .. } | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
+            StmtKind::FuncDef { .. } | StmtKind::Pass | StmtKind::ClassDef { .. } | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
             _ =>
             {
                 let (pl, pf, pr) = (std::mem::replace(&mut ctx.loop_depth, 0), std::mem::replace(&mut ctx.in_func, false), ctx.ret_type.take());
@@ -186,6 +182,7 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
             }
         }
     }
+    ctx.scope = prev_scope;
 }
 
 /// Pass 2: check method bodies and `__init__` (`#65`, `#76`, `#99`, `#185`).

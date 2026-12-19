@@ -105,6 +105,16 @@ pub(crate) fn refresh_class_bases(cls: &mut ClassType, env: &TypeEnv)
     }
 }
 
+/// Return `true` if any decorator in `decs` is `@dataclass(..., <flag>=False)`.
+pub(crate) fn has_dc_flag_false(decs: &[Expr], aliases: &DcAliases, flag: &str) -> bool
+{
+    decs.iter().any(|d|
+    {
+        is_dc_dec(d, aliases) && matches!(&d.kind, ExprKind::Call { keywords, .. }
+            if keywords.iter().any(|(k, v)| k.as_deref() == Some(flag) && matches!(&v.kind, ExprKind::Bool(false))))
+    })
+}
+
 /// Return `true` if any decorator in `decs` is `@dataclass(..., frozen=True)`.
 pub(crate) fn is_frozen_dc(decs: &[Expr], aliases: &DcAliases) -> bool { has_dc_flag(decs, aliases, "frozen") }
 
@@ -160,7 +170,8 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         let init_only: HashSet<&str> = cls_t.attrs.iter().filter(|a| a.dc_init_only).map(|a| a.name.as_str()).collect();
         cls_t.match_args = Some(params.iter().filter(|p| !init_only.contains(p.name.as_str())).map(|p| p.name.clone()).collect());
     }
-    if !has_init
+    let init_false = has_dc_flag_false(decorators, &ctx.dc_aliases, "init");
+    if !has_init && !init_false
     {
         check_dataclass_fields(stmt, &params, ctx);
         let mut init_params = Vec::with_capacity(params.len() + 1);

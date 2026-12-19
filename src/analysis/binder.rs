@@ -35,12 +35,12 @@ pub fn bind_module(
     let prev_check = loader.check_dep;
     if check_dep.is_some() { loader.check_dep = check_dep; }
 
-    let res = bind_module_body(module, filename, loader);
+    let res = bind_module_body(module, filename, loader, self_path.as_deref());
 
     loader.check_dep = prev_check;
     if added_loading
     {
-        if let Some(ref p) = self_path { loader.loading.remove(p); }
+        if let Some(ref p) = self_path { loader.loading.remove(p); loader.partial_exports.remove(p); }
     }
     res
 }
@@ -57,7 +57,7 @@ fn decl_name(stmt: &Stmt) -> Option<(&str, bool, bool)>
     }
 }
 
-fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoader) -> BindResult
+fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoader, self_path: Option<&std::path::Path>) -> BindResult
 {
     let mut scopes = ScopeTable::new();
     let root_scope = scopes.root();
@@ -66,11 +66,20 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
     let mut primary_stmts: HashSet<NodeId> = HashSet::new();
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut private_names: BTreeSet<String> = BTreeSet::new();
+    let is_init = self_path.is_some_and(|p| p.file_name().is_some_and(|n| n == "__init__.typy"));
 
-    for stmt in &module.body
+    for (idx, stmt) in module.body.iter().enumerate()
     {
         if matches!(&stmt.kind, StmtKind::Import { .. } | StmtKind::ImportFrom { .. })
         {
+            if is_init && matches!(&stmt.kind, StmtKind::ImportFrom { level, .. } if *level > 0)
+            {
+                if let Some(sp) = self_path
+                {
+                    let partial = crate::analysis::_pyi_reexport::snapshot_init_partial_exports(&module.body[..idx], &scopes, root_scope, &type_env, filename, sp);
+                    loader.partial_exports.insert(sp.to_path_buf(), partial);
+                }
+            }
             bind_import_stmt(stmt, &mut scopes, root_scope, &mut type_env, &mut diagnostics, filename, loader);
             continue;
         }
@@ -152,6 +161,7 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         }
     }
 
+    crate::analysis::_ctrl_hoist::prebind_if_vars(&module.body, &mut scopes, root_scope, &mut type_env, &mut ignored, filename);
     for stmt in &module.body
     {
         if !primary_stmts.contains(&stmt.id) { continue; }
@@ -166,7 +176,6 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
             scopes.define(root_scope, Symbol::new(name, TType::Func(fn_t), SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
         }
     }
-
-    crate::analysis::_ctrl_hoist::prebind_if_vars(&module.body, &mut scopes, root_scope, &type_env, &mut ignored, filename);
+    crate::analysis::_order_prop::propagate_orderable_tps(module, &mut scopes, root_scope);
     BindResult { scopes, root_scope, type_env, private_names, diagnostics }
 }

@@ -32,7 +32,7 @@ pub struct FuncState
     pub loop_depth: usize, pub loop_frames: Vec<LoopFrame>,
     pub unassigned: HashSet<String>, pub maybe_unbound: HashSet<String>,
     pub checking_top_level: bool,
-    pub nonlocal_writers: HashMap<String, HashSet<String>>, pub all_nonlocal_mutated: HashSet<String>,
+    pub(crate) closure_flow: crate::analysis::_closure_flow::ClosureFlow,
 }
 
 /// Carries lexical scope, narrowing facts, and output tables during checking.
@@ -64,8 +64,7 @@ pub struct CheckContext
     pub checking_top_level: bool,
     pub dc_aliases: DcAliases,
     pub module_deps: ModuleDeps,
-    pub nonlocal_writers: HashMap<String, HashSet<String>>,
-    pub all_nonlocal_mutated: HashSet<String>,
+    pub(crate) closure_flow: crate::analysis::_closure_flow::ClosureFlow,
     pub const_str_values: HashMap<String, String>,
 }
 
@@ -88,7 +87,7 @@ impl CheckContext
             unassigned: HashSet::new(), maybe_unbound: HashSet::new(),
             runtime_defined: HashSet::new(), checking_top_level: false,
             dc_aliases: DcAliases::default(), module_deps: ModuleDeps::default(),
-            nonlocal_writers: HashMap::new(), all_nonlocal_mutated: HashSet::new(),
+            closure_flow: crate::analysis::_closure_flow::ClosureFlow::default(),
             const_str_values: HashMap::new(),
         }
     }
@@ -166,8 +165,7 @@ impl CheckContext
             unassigned: std::mem::take(&mut self.unassigned),
             maybe_unbound: std::mem::take(&mut self.maybe_unbound),
             checking_top_level: std::mem::replace(&mut self.checking_top_level, false),
-            nonlocal_writers: std::mem::take(&mut self.nonlocal_writers),
-            all_nonlocal_mutated: std::mem::take(&mut self.all_nonlocal_mutated),
+            closure_flow: std::mem::take(&mut self.closure_flow),
         }
     }
 
@@ -187,6 +185,6 @@ impl CheckContext
         self.loop_depth = prev.loop_depth; self.loop_frames = prev.loop_frames;
         self.unassigned = prev.unassigned; self.maybe_unbound = prev.maybe_unbound;
         self.checking_top_level = prev.checking_top_level;
-        self.nonlocal_writers = prev.nonlocal_writers; self.all_nonlocal_mutated = prev.all_nonlocal_mutated;
+        self.closure_flow = prev.closure_flow;
     }
 }

@@ -5,11 +5,11 @@ use crate::analysis::_comp_check::{check_comp, check_dict_comp, check_lambda, ch
 use crate::analysis::_dict_get::{check_await, check_call_and_post};
 use crate::analysis::_ops_check::{check_bin_op, check_compare, check_unary_op_ty};
 use crate::analysis::builtins::{
-    is_possibly_none, lookup_builtin_value, resolve_attribute, resolve_type_expr, FORBIDDEN_CALLS,
+    is_possibly_none, lookup_builtin_value, resolve_attribute, FORBIDDEN_CALLS,
 };
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::lit_check::{check_dict_lit, check_seq, SeqKind};
-use crate::analysis::narrowing::{combine_facts, extract_narrowing};
+use crate::analysis::narrowing::combine_facts;
 use crate::analysis::subscript_check::check_subscript;
 use crate::syntax::ast::{BinOp, BoolOpKind, Expr, ExprKind, FStringPart, UnaryOp};
 use crate::types::format::format_type;
@@ -148,7 +148,7 @@ fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TTyp
         vts.push(check_expr(val, ctx, None));
         if idx + 1 < values.len()
         {
-            let (tf, ef) = extract_narrowing(val, &|n| ctx.lookup_var(n), &|e| resolve_type_expr(e, ctx), &ctx.type_env);
+            let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(val, ctx);
             ctx.facts = combine_facts(&ctx.facts, if is_and { &tf } else { &ef });
         }
     }
@@ -175,8 +175,9 @@ fn check_attr(value: &Expr, attr: &str, expr: &Expr, ctx: &mut CheckContext) -> 
 
 fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
-    check_expr(test, ctx, None);
-    let (tf, ef) = extract_narrowing(test, &|n| ctx.lookup_var(n), &|e| resolve_type_expr(e, ctx), &ctx.type_env);
+    let tt = check_expr(test, ctx, None);
+    crate::analysis::_order_check_ext::check_truthy(&tt, test, ctx);
+    let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
     let prev = ctx.facts.clone();
     ctx.facts = combine_facts(&prev, &tf);
     let t_a = check_expr(body, ctx, expected);

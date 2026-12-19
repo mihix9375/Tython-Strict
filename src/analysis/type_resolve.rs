@@ -69,6 +69,13 @@ pub fn resolve_type_node(
     }
 }
 
+/// Return `true` if `name` refers to an imported `dataclasses.<marker>` (`KW_ONLY` / `InitVar`) (`#229`).
+pub(crate) fn is_imported_dc_marker(name: &str, marker: &str, env: &TypeEnv) -> bool
+{
+    if name == marker { return env.get(marker).is_some_and(|t| matches!(t, TType::TypeRef(r) if r == &format!("__dc_{marker}__"))); }
+    name.split_once('.').is_some_and(|(m, a)| a == marker && matches!(env.get(m), Some(TType::Module(md)) if md.name == "dataclasses"))
+}
+
 fn resolve_named(
     name: &str, args: &[TypeNode], span: Span, type_env: &TypeEnv,
     diagnostics: &mut Vec<Diagnostic>, filename: &str, type_params: &BTreeSet<String>,
@@ -83,15 +90,14 @@ fn resolve_named(
     {
         if !args.is_empty() { err(diagnostics, filename, span, "Self does not take type arguments".into()); }
         if let Some(st) = type_env.get("Self") { return st.clone(); }
-        err(diagnostics, filename, span, "Unknown type 'Self'".into());
-        return TType::Unknown;
+        err(diagnostics, filename, span, "Unknown type 'Self'".into()); return TType::Unknown;
     }
-    if matches!(name, "KW_ONLY" | "dataclasses.KW_ONLY")
+    if is_imported_dc_marker(name, "KW_ONLY", type_env)
     {
         if !args.is_empty() { err(diagnostics, filename, span, "KW_ONLY does not take type arguments".into()); }
         return TType::Unknown;
     }
-    if matches!(name, "InitVar" | "dataclasses.InitVar")
+    if is_imported_dc_marker(name, "InitVar", type_env)
     {
         if args.len() != 1 { err(diagnostics, filename, span, "InitVar requires exactly 1 type argument".into()); return TType::Unknown; }
         return resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
@@ -105,14 +111,10 @@ fn resolve_named(
     if matches!(name, "dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping")
     {
         if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Unknown; }
-        let k = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
-        let v = resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None);
+        let (k, v) = (resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None));
         if matches!(name, "dict" | "typing.Dict")
         {
-            if !is_hashable(&k, type_env)
-            {
-                diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k))));
-            }
+            if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); }
             return TType::Dict(Box::new(k), Box::new(v));
         }
         return TType::Mapping(Box::new((k, v)));
@@ -192,7 +194,4 @@ fn resolve_unary_generic(
     })
 }
 
-fn err(diagnostics: &mut Vec<Diagnostic>, filename: &str, span: Span, msg: String)
-{
-    diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", msg));
-}
+fn err(diagnostics: &mut Vec<Diagnostic>, filename: &str, span: Span, msg: String) { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", msg)); }

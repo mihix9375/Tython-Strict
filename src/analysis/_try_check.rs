@@ -37,8 +37,8 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
 
     let mut exit_facts: Option<NarrowFacts> = if norm_t { None } else { Some(try_exit.facts.clone()) };
     let mut exit_un: BTreeSet<String> = if norm_t { BTreeSet::new() } else { try_exit.unassigned.into_iter().collect() };
-    let mut hoist_scopes = Vec::new();
-    if !norm_t { hoist_scopes.push(try_scope); }
+    let mut hoist_scopes: Vec<(crate::analysis::scope::ScopeId, Option<String>)> = Vec::new();
+    if !norm_t { hoist_scopes.push((try_scope, None)); }
     let mut any_reaches = !norm_t;
 
     for h in handlers
@@ -77,7 +77,7 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         if !block_terminates_with_never(&h.body, &ctx.exhausted_matches, &ctx.expr_types)
         {
             any_reaches = true;
-            hoist_scopes.push(h_scope);
+            hoist_scopes.push((h_scope, h.name.clone()));
             exit_un.extend(h_exit.unassigned);
             exit_facts = Some(match exit_facts
             {

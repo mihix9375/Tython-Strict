@@ -164,7 +164,7 @@ fn parse_closed_leaf(c: &mut TokCursor<'_>, start: Span) -> Result<Pattern, Vec<
         let id = c.alloc();
         return Ok(Pattern { id, span: start, kind: PatternKind::MatchSingleton(val) });
     }
-    if tok.is_op("-") || matches!(tok.kind, TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str { is_fstring: false, .. } | TokenKind::Bytes(_))
+    if tok.is_op("-") || matches!(tok.kind, TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str { is_fstring: false, .. } | TokenKind::RawPyStr(_) | TokenKind::Bytes(_))
     {
         let expr = parse_value_expr(c)?;
         let id = c.alloc();

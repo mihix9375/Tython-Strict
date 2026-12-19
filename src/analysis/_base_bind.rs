@@ -59,11 +59,9 @@ pub(super) fn resolve_class_bases(
             ExprKind::Name(id) if id != "Generic" =>
             {
                 names.push(id.clone());
-                if id != "object"
-                {
-                    if EXCEPTION_NAMES.contains(&id.as_str()) { tys.push(exception_class_type(id)); }
-                    else if let Some(t) = env.get(id) { tys.push(t.clone()); }
-                }
+                if id == "object" { tys.push(TType::TypeRef("object".to_string())); }
+                else if EXCEPTION_NAMES.contains(&id.as_str()) { tys.push(exception_class_type(id)); }
+                else if let Some(t) = env.get(id) { tys.push(t.clone()); }
             }
             ExprKind::Attribute { .. } => if let Some(c) = expr_chain(b)
             {

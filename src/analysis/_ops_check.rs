@@ -53,13 +53,13 @@ pub(super) fn check_usable(ty: &TType, expr: &Expr, ctx: &mut CheckContext, op_d
 /// Type-check unary operator `op` given the already-checked `op_t` (`#21`, `#55`).
 pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    if op == UnaryOp::Not { return TType::bool(); }
+    if op == UnaryOp::Not { crate::analysis::_order_check_ext::check_truthy(op_t, expr, ctx); return TType::bool(); }
     let Some(res) = check_usable(op_t, expr, ctx, "apply unary operator to") else { return TType::Never; };
     let mut out = Vec::new();
     for m in flatten_members(&res)
     {
         let w = widen_literal(&m);
-        if let Some(dt) = crate::analysis::_dunder_ops::check_unary_dunder(op, &w, &ctx.type_env) { out.push(dt); continue; }
+        if let Some(dt) = crate::analysis::_dunder_ops::check_unary_dunder(op, &w, expr, ctx) { out.push(dt); continue; }
         let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float)) };
         if !ok
         {

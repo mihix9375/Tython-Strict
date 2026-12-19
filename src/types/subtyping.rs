@@ -148,6 +148,11 @@ pub(crate) fn is_assignable_inner(
             fields_assignable(&ss.fields, &ds.fields, src_is_literal, env, visited)
         }
         (TType::Func(sf), TType::Func(df)) => func_assignable(sf, df, env, visited),
+        (TType::Class(_) | TType::Interface(_), TType::Func(df)) =>
+        {
+            let (_, methods, statics) = crate::types::struct_sub::collect_public_members_full(&src, env, &mut BTreeSet::new());
+            methods.get("__call__").is_some_and(|cm| func_assignable(&crate::types::struct_sub::strip_self_for(cm, statics.contains("__call__")), df, env, visited))
+        }
         (TType::Class(_) | TType::Interface(_), TType::Interface(di)) =>
         {
             interface_assignable(&src, di, env, visited)

@@ -6,10 +6,10 @@ use crate::analysis::_assign_check::assign_target_val;
 use crate::analysis::_builtin_calls::iter_elem_type;
 use crate::analysis::_flow_merge::narrow_assigned_type;
 use crate::analysis::_scope_checks::check_not_const_rebind;
-use crate::analysis::builtins::{is_hashable, resolve_type_expr};
+use crate::analysis::builtins::is_hashable;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::narrowing::{combine_facts, drop_var_facts, extract_narrowing, NarrowFacts};
+use crate::analysis::narrowing::{combine_facts, drop_var_facts, NarrowFacts};
 use crate::analysis::scope::{ScopeId, Symbol, SymbolKind};
 use crate::syntax::ast::{Comprehension, Expr, ExprKind};
 use crate::types::format::format_type;
@@ -61,7 +61,7 @@ fn bind_comp_gens(gens: &[Comprehension], ctx: &mut CheckContext) -> (ScopeId, N
         for cond in &gen.ifs
         {
             check_expr(cond, ctx, None);
-            let (t_f, _) = extract_narrowing(cond, &|n| ctx.lookup_var(n), &|e| resolve_type_expr(e, ctx), &ctx.type_env);
+            let (t_f, _) = crate::analysis::narrowing::extract_narrowing_ctx(cond, ctx);
             ctx.facts = combine_facts(&ctx.facts, &t_f);
         }
     }
@@ -100,7 +100,7 @@ fn bind_comp_target(target: &Expr, elem_t: &TType, iter_expr: &Expr, ctx: &mut C
     }
 }
 
-fn restore_comp_facts(mut prev: NarrowFacts, after: &NarrowFacts) -> NarrowFacts
+fn restore_comp_facts(mut prev: NarrowFacts, after: &NarrowFacts, comp_targets: &HashSet<String>) -> NarrowFacts
 {
     let mut kept_dk = std::collections::HashMap::new();
     for (d, pks) in prev.dict_keys
@@ -112,15 +112,25 @@ fn restore_comp_facts(mut prev: NarrowFacts, after: &NarrowFacts) -> NarrowFacts
         }
     }
     prev.dict_keys = kept_dk;
+    prev.var_types.retain(|k, t|
+    {
+        if comp_targets.contains(k) { return true; }
+        let Some(at) = after.var_types.get(k) else { return false; };
+        if at != t { *t = make_union(vec![t.clone(), at.clone()]); }
+        true
+    });
     prev
 }
+
+fn collect_comp_targets(gens: &[Comprehension]) -> HashSet<String> { let mut out = HashSet::new(); for g in gens { crate::analysis::_scope_checks::collect_target_names(&g.target, &mut out); } out }
 
 /// Check list, set, and generator comprehension expressions (`#28`, `#38`, `#51`, `#146`).
 pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx: &mut CheckContext) -> TType
 {
+    let targets = collect_comp_targets(gens);
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
     let elt_t = check_expr(elt, ctx, None);
-    let next_facts = restore_comp_facts(prev_facts, &ctx.facts);
+    let next_facts = restore_comp_facts(prev_facts, &ctx.facts, &targets);
     ctx.scope = prev_scope;
     ctx.facts = next_facts;
     ctx.unassigned = prev_unassigned;
@@ -142,10 +152,11 @@ pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx
 /// Check dictionary comprehension expressions (`#38`, `#51`).
 pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ctx: &mut CheckContext) -> TType
 {
+    let targets = collect_comp_targets(gens);
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
     let kt = check_expr(key, ctx, None);
     let vt = check_expr(val, ctx, None);
-    let next_facts = restore_comp_facts(prev_facts, &ctx.facts);
+    let next_facts = restore_comp_facts(prev_facts, &ctx.facts, &targets);
     ctx.scope = prev_scope;
     ctx.facts = next_facts;
     ctx.unassigned = prev_unassigned;
@@ -156,12 +167,19 @@ pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ct
     TType::Dict(Box::new(kt), Box::new(vt))
 }
 
-/// Check walrus assignment expression `target := value` (`#63`).
+/// Check walrus assignment expression `target := value` (`#63`, `#221`).
 pub(crate) fn check_named_expr(target: &str, value: &Expr, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    if !check_not_const_rebind(target, expr.span, ctx) { check_expr(value, ctx, None); return TType::Never; }
-    if let Some(sym) = ctx.scopes.lookup(ctx.scope, target).cloned()
+    let is_local = ctx.in_func && !ctx.fn_explicit_outer.contains(target);
+    let existing = if is_local { ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, target).cloned() }
+    else { ctx.scopes.lookup(ctx.scope, target).cloned() };
+    if let Some(sym) = existing
     {
+        if !matches!(sym.kind, SymbolKind::Let | SymbolKind::Param)
+        {
+            ctx.span_error(expr.span, "TY203", format!("Cannot reassign/rebind constant or declaration '{target}'"));
+            check_expr(value, ctx, None); return TType::Never;
+        }
         let vt = check_expr(value, ctx, Some(&sym.ty));
         if !is_assignable(&vt, &sym.ty, &ctx.type_env) { ctx.expr_error(value, "TY204", format!("Cannot assign '{}' to '{target}' ({})", format_type(&vt), format_type(&sym.ty))); }
         ctx.unassigned.remove(target);
@@ -169,8 +187,9 @@ pub(crate) fn check_named_expr(target: &str, value: &Expr, expr: &Expr, ctx: &mu
         if let Some(nt) = narrow_assigned_type(&sym.ty, &vt, &ctx.type_env) { ctx.facts.var_types.insert(target.to_string(), nt); }
         return vt;
     }
+    if !is_local && !check_not_const_rebind(target, expr.span, ctx) { check_expr(value, ctx, None); return TType::Never; }
     let vt = check_expr(value, ctx, None);
-    ctx.scopes.define(ctx.scope, Symbol::new(target, vt.clone(), SymbolKind::Let, expr.span.line, expr.span.col, false));
+    ctx.scopes.define(ctx.fn_scope, Symbol::new(target, vt.clone(), SymbolKind::Let, expr.span.line, expr.span.col, false));
     if !ctx.in_func { ctx.runtime_defined.insert(target.to_string()); }
     vt
 }

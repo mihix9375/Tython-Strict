@@ -46,20 +46,26 @@ pub fn drop_var_facts(facts: &NarrowFacts, name: &str) -> NarrowFacts
     NarrowFacts { var_types: vt, dict_keys: dk }
 }
 
+/// Compute `(then_facts, else_facts)` using full `CheckContext` dict-mutation precision (`#222`).
+pub(crate) fn extract_narrowing_ctx(test: &Expr, ctx: &crate::analysis::check_ctx::CheckContext) -> (NarrowFacts, NarrowFacts)
+{
+    extract_narrowing_impl(test, &|n| ctx.lookup_var(n), &|e| crate::analysis::builtins::resolve_type_expr(e, ctx), &ctx.type_env, Some(&|e, d| crate::analysis::_closure_inval::expr_may_mutate_dict_in_ctx(e, d, ctx)))
+}
+
 /// Compute `(then_facts, else_facts)` implied by a boolean condition expression.
-pub fn extract_narrowing(
-    test: &Expr,
-    lookup_var: &dyn Fn(&str) -> Option<TType>,
-    resolve_cls: &dyn Fn(&Expr) -> Option<TType>,
-    type_env: &TypeEnv,
-) -> (NarrowFacts, NarrowFacts)
+pub fn extract_narrowing(test: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv) -> (NarrowFacts, NarrowFacts)
+{
+    extract_narrowing_impl(test, lookup_var, resolve_cls, type_env, None)
+}
+
+fn extract_narrowing_impl(test: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv, ctx_mut: Option<&dyn Fn(&Expr, &str) -> bool>) -> (NarrowFacts, NarrowFacts)
 {
     let mut invert = false;
     let mut cur = test;
     while let ExprKind::Unary { op: UnaryOp::Not, operand } = &cur.kind { invert = !invert; cur = operand; }
     let (t_f, e_f) = match &cur.kind
     {
-        ExprKind::BoolOp { op, values } => narrow_boolop(*op, values, lookup_var, resolve_cls, type_env),
+        ExprKind::BoolOp { op, values } => narrow_boolop(*op, values, lookup_var, resolve_cls, type_env, ctx_mut),
         ExprKind::Name(id) | ExprKind::NamedExpr { target: id, .. } =>
         {
             let mut tf = empty_facts();
@@ -85,30 +91,17 @@ pub fn extract_narrowing(
     if invert { (e_f, t_f) } else { (t_f, e_f) }
 }
 
-fn narrow_boolop(
-    op: BoolOpKind,
-    values: &[Expr],
-    lookup_var: &dyn Fn(&str) -> Option<TType>,
-    resolve_cls: &dyn Fn(&Expr) -> Option<TType>,
-    type_env: &TypeEnv,
-) -> (NarrowFacts, NarrowFacts)
+fn narrow_boolop(op: BoolOpKind, values: &[Expr], lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv, ctx_mut: Option<&dyn Fn(&Expr, &str) -> bool>) -> (NarrowFacts, NarrowFacts)
 {
-    let mut acc = empty_facts();
-    let is_and = op == BoolOpKind::And;
-    let mut or_thens: Vec<NarrowFacts> = Vec::new();
+    let (mut acc, is_and, mut or_thens) = (empty_facts(), op == BoolOpKind::And, Vec::new());
     for val in values
     {
-        let (t_f, e_f) =
-        {
-            let cur_lookup = |name: &str| acc.var_types.get(name).cloned().or_else(|| lookup_var(name));
-            extract_narrowing(val, &cur_lookup, resolve_cls, type_env)
-        };
+        let (t_f, e_f) = extract_narrowing_impl(val, &|name| acc.var_types.get(name).cloned().or_else(|| lookup_var(name)), resolve_cls, type_env, ctx_mut);
         if !is_and { or_thens.push(t_f.clone()); }
         acc = combine_facts(&acc, if is_and { &t_f } else { &e_f });
-        if is_and { crate::analysis::_narrow_cmp::invalidate_expr_dict_keys(val, &mut acc); }
+        crate::analysis::_narrow_cmp::invalidate_expr_dict_keys(val, &mut acc, ctx_mut);
     }
-    if is_and { return (acc, empty_facts()); }
-    (join_or_then(&or_thens), acc)
+    if is_and { (acc, empty_facts()) } else { (join_or_then(&or_thens), acc) }
 }
 
 fn join_or_then(branches: &[NarrowFacts]) -> NarrowFacts

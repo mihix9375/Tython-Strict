@@ -84,6 +84,7 @@ pub(super) fn scan_expr(scan: &mut ScopeScan, root: &Expr)
             ExprKind::NamedExpr { target, value } =>
             {
                 scan.assigned.insert(target.clone());
+                scan.hard_locals.insert(target.clone());
                 scan.soft_bindings.insert(target.clone());
                 stack.push(value);
             }

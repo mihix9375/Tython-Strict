@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::analysis::_closure_flow::WriteValKind;
 use crate::analysis::_init_methods::collect_class_method_reads;
 use crate::analysis::_order_extra::collect_global_writes;
 use crate::analysis::_order_refs::{build_param_classes, collect_block_refs, RefEnv};
@@ -12,8 +13,6 @@ use crate::syntax::token::Span;
 use crate::types::subtyping::resolve_type;
 use crate::types::typesys::TType;
 
-pub(crate) use crate::analysis::_order_extra::invalidate_call_vars;
-
 /// Tracks top-level names, transitive call deps, class bases, globals, and `__init__` method reads.
 #[derive(Debug, Default, Clone)]
 pub struct ModuleDeps
@@ -22,7 +21,7 @@ pub struct ModuleDeps
     pub fn_deps: HashMap<String, Vec<String>>,
     pub class_bases: HashMap<String, Vec<String>>,
     pub global_mutated: HashSet<String>,
-    pub fn_global_writes: HashMap<String, HashSet<String>>,
+    pub(crate) fn_global_writes: HashMap<String, HashMap<String, WriteValKind>>,
     pub method_self_reads: HashMap<String, HashSet<String>>,
     pub method_self_calls: HashMap<String, HashSet<String>>,
 }
@@ -160,25 +159,17 @@ fn resolve_entry(func: &Expr, callee_t: &TType, ctx: &CheckContext) -> Option<St
 pub(crate) fn check_entry_order(entry: &str, span: Span, ctx: &mut CheckContext)
 {
     let Some(start) = find_dep_key(entry, &ctx.module_deps) else { return; };
-    let mut visited = HashSet::from([start.clone()]);
-    let mut queue = VecDeque::from([start.clone()]);
-    while let Some(cur) = queue.pop_front()
-    {
-        let Some(deps) = ctx.module_deps.fn_deps.get(&cur) else { continue; };
-        for dep in deps
+        let (mut visited, mut queue) = (HashSet::from([start.clone()]), VecDeque::from([start.clone()]));
+        while let Some(cur) = queue.pop_front()
         {
-            let needed = dep.split('.').next().unwrap_or(dep.as_str());
-            if !ctx.runtime_defined.contains(needed)
+            let Some(deps) = ctx.module_deps.fn_deps.get(&cur) else { continue; };
+            for dep in deps
             {
-                ctx.span_error(span, "TY202", format!("Function '{start}' uses '{needed}' before its definition"));
-                return;
-            }
-            if let Some(next_k) = find_dep_key(dep, &ctx.module_deps)
-            {
-                if visited.insert(next_k.clone()) { queue.push_back(next_k); }
+                let needed = dep.split('.').next().unwrap_or(dep.as_str());
+                if !ctx.runtime_defined.contains(needed) { ctx.span_error(span, "TY202", format!("Function '{start}' uses '{needed}' before its definition")); return; }
+                if let Some(next_k) = find_dep_key(dep, &ctx.module_deps) { if visited.insert(next_k.clone()) { queue.push_back(next_k); } }
             }
         }
-    }
 }
 
 /// Check top-level `@property` or dunder access order (`#188`).
@@ -191,9 +182,13 @@ pub(crate) fn check_member_order(ty: &TType, member: &str, span: Span, ctx: &mut
     }
 }
 
-/// Check at top-level call time whether calling `func` transitively hits a not-yet-defined name.
-pub(crate) fn check_call_order(func: &Expr, callee_t: &TType, span: Span, ctx: &mut CheckContext)
+/// Check at top-level call time whether calling `func` or its callback args hits a not-yet-defined name (`#234`).
+pub(crate) fn check_call_order(func: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], callee_t: &TType, span: Span, ctx: &mut CheckContext)
 {
-    let Some(entry) = resolve_entry(func, callee_t, ctx) else { return; };
-    check_entry_order(&entry, span, ctx);
+    if let Some(entry) = resolve_entry(func, callee_t, ctx) { check_entry_order(&entry, span, ctx); }
+    for e in args.iter().chain(keywords.iter().map(|(_, v)| v))
+    {
+        if let ExprKind::Name(n) = &e.kind { if ctx.module_deps.fn_deps.contains_key(n) { check_entry_order(n, e.span, ctx); } }
+        else if let ExprKind::Attribute { value, attr } = &e.kind { if let Some(rt) = ctx.expr_types.get(&value.id) { if let TType::Class(c) = resolve_type(rt, &ctx.type_env) { check_entry_order(&format!("{}.{attr}", c.name), e.span, ctx); } else if let TType::Type(i) = resolve_type(rt, &ctx.type_env) { if let TType::Class(c) = resolve_type(&i, &ctx.type_env) { check_entry_order(&format!("{}.{attr}", c.name), e.span, ctx); } } } }
+    }
 }

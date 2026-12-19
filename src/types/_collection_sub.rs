@@ -44,6 +44,11 @@ pub(crate) fn collection_assignable(
         (s, TType::Sequence(de)) => sequence_elem_assignable(s, de, env, visited),
         (s, TType::Mapping(dkv)) => mapping_assignable(s, &dkv.0, &dkv.1, env, visited),
         (TType::Iterator(se), TType::Iterator(de)) => is_assignable_inner(se, de, env, visited),
+        (s @ (TType::Class(_) | TType::Interface(_)), TType::Iterator(de)) =>
+        {
+            let (_, ms, _) = crate::types::struct_sub::collect_public_members_full(s, env, &mut std::collections::BTreeSet::new());
+            ms.contains_key("__iter__") && ms.get("__next__").is_some_and(|nm| is_assignable_inner(&nm.ret, de, env, visited))
+        }
         (TType::DictView(se), TType::DictView(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Awaitable(se), TType::Awaitable(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Type(se), TType::Type(de)) => is_assignable_inner(se, de, env, visited),
@@ -124,6 +129,22 @@ fn iterable_elem_assignable(
         TType::Tuple { elems, .. } =>
         {
             elems.iter().all(|e| is_assignable_inner(e, dst_elem, env, visited))
+        }
+        other @ (TType::Class(_) | TType::Interface(_)) =>
+        {
+            let (_, ms, _) = crate::types::struct_sub::collect_public_members_full(other, env, &mut std::collections::BTreeSet::new());
+            let Some(iter_m) = ms.get("__iter__") else { return false; };
+            match crate::types::subtyping::resolve_type(&iter_m.ret, env)
+            {
+                TType::Iterator(e) | TType::Iterable(e) | TType::List(e) | TType::Set(e)
+                | TType::Sequence(e) | TType::DictView(e) => is_assignable_inner(&e, dst_elem, env, visited),
+                it @ (TType::Class(_) | TType::Interface(_)) =>
+                {
+                    let (_, ims, _) = crate::types::struct_sub::collect_public_members_full(&it, env, &mut std::collections::BTreeSet::new());
+                    ims.get("__next__").is_some_and(|nm| is_assignable_inner(&nm.ret, dst_elem, env, visited))
+                }
+                _ => false,
+            }
         }
         _ => false,
     }

@@ -164,16 +164,12 @@ pub(crate) fn check_call_and_post(
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
     if !is_key_preserving_call(func, keywords, ctx)
     {
-        ctx.clear_dict_keys();
-        crate::analysis::_order_check::invalidate_call_vars(func, ctx);
+        let drop_ds: Vec<String> = ctx.facts.dict_keys.keys().filter(|d| crate::analysis::_closure_inval::call_may_mutate_dict(func, args, keywords, d, ctx)).cloned().collect();
+        for d in drop_ds { ctx.facts.dict_keys.remove(&d); }
+        crate::analysis::_closure_inval::invalidate_call_vars_full(func, args, keywords, expr.span, ctx);
     }
-    if let ExprKind::Attribute { value, attr } = &func.kind
-    {
-        if matches!(attr.as_str(), "pop" | "clear" | "popitem")
-        {
-            if let ExprKind::Name(d) = &value.kind { ctx.facts.dict_keys.remove(d); }
-        }
-    }
+    else { crate::analysis::_closure_inval::check_closure_unbound_reads(func, args, keywords, expr.span, ctx); }
+    if let ExprKind::Attribute { value, attr } = &func.kind { if matches!(attr.as_str(), "pop" | "clear" | "popitem") { if let ExprKind::Name(d) = &value.kind { ctx.facts.dict_keys.remove(d); } } }
     if let ExprKind::Name(fn_name) = &func.kind
     {
         if fn_name == "isinstance" && args.len() == 2 && keywords.is_empty()

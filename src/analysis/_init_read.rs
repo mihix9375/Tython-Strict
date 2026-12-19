@@ -76,6 +76,16 @@ pub(crate) fn check_expr_reads(
                 {
                     ctx.expr_error(expr, "TY204", format!("Field '{self_name}.{attr}' read before initialization in '__init__'"));
                 }
+                else
+                {
+                    for f in resolve_transitive_self_reads(cls_name, attr, &ctx.module_deps)
+                    {
+                        if req_own.contains(&f.as_str()) && !assigned.contains(f.as_str())
+                        {
+                            ctx.expr_error(expr, "TY204", format!("Property '{self_name}.{attr}' reads field '{self_name}.{f}' before initialization in '__init__'"));
+                        }
+                    }
+                }
                 return;
             }
             chk(value, ctx);
@@ -98,6 +108,19 @@ pub(crate) fn check_expr_reads(
             else if let ExprKind::Lambda { body, .. } = &func.kind { chk(body, ctx); }
             else if let ExprKind::Name(fn_n) = &func.kind
             {
+                if args.first().is_some_and(|a| matches!(&a.kind, ExprKind::Name(n) if n == self_name))
+                {
+                    for d in crate::analysis::_init_methods::builtin_self_dunders(fn_n)
+                    {
+                        for f in resolve_transitive_self_reads(cls_name, d, &ctx.module_deps)
+                        {
+                            if req_own.contains(&f.as_str()) && !assigned.contains(f.as_str())
+                            {
+                                ctx.expr_error(expr, "TY204", format!("'{fn_n}({self_name})' reads field '{self_name}.{f}' before initialization in '__init__'"));
+                            }
+                        }
+                    }
+                }
                 if let Some(rs) = nested.get(fn_n)
                 {
                     for f in rs

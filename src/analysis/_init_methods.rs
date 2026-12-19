@@ -54,49 +54,13 @@ pub(crate) fn collect_stmt_self_refs(
                 for t in targets { collect_expr_self_refs(t, self_name, reads, calls); }
                 collect_expr_self_refs(value, self_name, reads, calls);
             }
-            StmtKind::Assert { test, msg } =>
-            {
-                collect_expr_self_refs(test, self_name, reads, calls);
-                if let Some(m) = msg { collect_expr_self_refs(m, self_name, reads, calls); }
-            }
-            StmtKind::Raise { exc, cause } =>
-            {
-                if let Some(e) = exc { collect_expr_self_refs(e, self_name, reads, calls); }
-                if let Some(c) = cause { collect_expr_self_refs(c, self_name, reads, calls); }
-            }
-            StmtKind::If { test, body, orelse } | StmtKind::While { test, body, orelse } =>
-            {
-                collect_expr_self_refs(test, self_name, reads, calls);
-                collect_stmt_self_refs(body, self_name, reads, calls);
-                collect_stmt_self_refs(orelse, self_name, reads, calls);
-            }
-            StmtKind::For { iter_expr, body, orelse, .. } =>
-            {
-                collect_expr_self_refs(iter_expr, self_name, reads, calls);
-                collect_stmt_self_refs(body, self_name, reads, calls);
-                collect_stmt_self_refs(orelse, self_name, reads, calls);
-            }
-            StmtKind::With { items, body, .. } =>
-            {
-                for it in items { collect_expr_self_refs(&it.context, self_name, reads, calls); }
-                collect_stmt_self_refs(body, self_name, reads, calls);
-            }
-            StmtKind::Try { body, handlers, orelse, finalbody } =>
-            {
-                collect_stmt_self_refs(body, self_name, reads, calls);
-                for h in handlers { collect_stmt_self_refs(&h.body, self_name, reads, calls); }
-                collect_stmt_self_refs(orelse, self_name, reads, calls);
-                collect_stmt_self_refs(finalbody, self_name, reads, calls);
-            }
-            StmtKind::Match { subject, cases } =>
-            {
-                collect_expr_self_refs(subject, self_name, reads, calls);
-                for c in cases
-                {
-                    if let Some(g) = &c.guard { collect_expr_self_refs(g, self_name, reads, calls); }
-                    collect_stmt_self_refs(&c.body, self_name, reads, calls);
-                }
-            }
+            StmtKind::Assert { test, msg } => { collect_expr_self_refs(test, self_name, reads, calls); if let Some(m) = msg { collect_expr_self_refs(m, self_name, reads, calls); } }
+            StmtKind::Raise { exc, cause } => { if let Some(e) = exc { collect_expr_self_refs(e, self_name, reads, calls); } if let Some(c) = cause { collect_expr_self_refs(c, self_name, reads, calls); } }
+            StmtKind::If { test, body, orelse } | StmtKind::While { test, body, orelse } => { collect_expr_self_refs(test, self_name, reads, calls); collect_stmt_self_refs(body, self_name, reads, calls); collect_stmt_self_refs(orelse, self_name, reads, calls); }
+            StmtKind::For { iter_expr, body, orelse, .. } => { collect_expr_self_refs(iter_expr, self_name, reads, calls); collect_stmt_self_refs(body, self_name, reads, calls); collect_stmt_self_refs(orelse, self_name, reads, calls); }
+            StmtKind::With { items, body, .. } => { for it in items { collect_expr_self_refs(&it.context, self_name, reads, calls); } collect_stmt_self_refs(body, self_name, reads, calls); }
+            StmtKind::Try { body, handlers, orelse, finalbody } => { collect_stmt_self_refs(body, self_name, reads, calls); for h in handlers { collect_stmt_self_refs(&h.body, self_name, reads, calls); } collect_stmt_self_refs(orelse, self_name, reads, calls); collect_stmt_self_refs(finalbody, self_name, reads, calls); }
+            StmtKind::Match { subject, cases } => { collect_expr_self_refs(subject, self_name, reads, calls); for c in cases { if let Some(g) = &c.guard { collect_expr_self_refs(g, self_name, reads, calls); } collect_stmt_self_refs(&c.body, self_name, reads, calls); } }
             StmtKind::FuncDef { body, .. } => collect_stmt_self_refs(body, self_name, reads, calls),
             _ => {}
         }
@@ -112,7 +76,7 @@ pub(crate) fn collect_expr_self_refs(
     {
         ExprKind::Attribute { value, attr } =>
         {
-            if matches!(&value.kind, ExprKind::Name(n) if n == self_name) { reads.insert(attr.clone()); }
+            if matches!(&value.kind, ExprKind::Name(n) if n == self_name) { reads.insert(attr.clone()); calls.insert(attr.clone()); }
             else { collect_expr_self_refs(value, self_name, reads, calls); }
         }
         ExprKind::Call { func, args, keywords } =>
@@ -121,6 +85,13 @@ pub(crate) fn collect_expr_self_refs(
             {
                 if matches!(&value.kind, ExprKind::Name(n) if n == self_name) { calls.insert(attr.clone()); }
                 else { collect_expr_self_refs(func, self_name, reads, calls); }
+            }
+            else if let ExprKind::Name(bn) = &func.kind
+            {
+                if args.first().is_some_and(|a| matches!(&a.kind, ExprKind::Name(n) if n == self_name))
+                {
+                    for d in builtin_self_dunders(bn) { calls.insert((*d).to_string()); }
+                }
             }
             else { collect_expr_self_refs(func, self_name, reads, calls); }
             for a in args { collect_expr_self_refs(a, self_name, reads, calls); }
@@ -160,6 +131,16 @@ pub(crate) fn collect_expr_self_refs(
             for g in generators { collect_expr_self_refs(&g.iter, self_name, reads, calls); for c in &g.ifs { collect_expr_self_refs(c, self_name, reads, calls); } }
         }
         _ => {}
+    }
+}
+
+pub(crate) fn builtin_self_dunders(name: &str) -> &'static [&'static str]
+{
+    match name
+    {
+        "len" => &["__len__"], "str" => &["__str__", "__repr__"], "repr" => &["__repr__"],
+        "bool" => &["__bool__", "__len__"], "abs" => &["__abs__"], "hash" => &["__hash__"],
+        _ => &[],
     }
 }
 

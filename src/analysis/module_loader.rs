@@ -60,6 +60,7 @@ pub struct ModuleLoader
 {
     pub search_paths: Vec<PathBuf>,
     pub cache: HashMap<PathBuf, ModuleExports>,
+    pub partial_exports: HashMap<PathBuf, ModuleExports>,
     pub loading: HashSet<PathBuf>,
     pub checked_files: HashMap<PathBuf, Vec<u8>>,
     pub checked_results: HashMap<PathBuf, CheckResult>,
@@ -126,6 +127,10 @@ impl ModuleLoader
         if let Some(cached) = self.cache.get(&resolved) { return Some(cached.clone()); }
         if self.loading.contains(&resolved)
         {
+            if module.is_empty()
+            {
+                if let Some(partial) = self.partial_exports.get(&resolved) { return Some(partial.clone()); }
+            }
             let err_file = from_file.unwrap_or("<input>");
             diagnostics.push(Diagnostic::error(err_file, line, col, "TY103", format!("Circular import involving '{module}'")));
             return None;

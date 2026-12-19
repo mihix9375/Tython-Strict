@@ -44,27 +44,15 @@ pub(super) fn extract_match_args(val: &Expr) -> Option<Vec<String>>
     items.iter().map(|it| match &it.kind { ExprKind::Str(s) => Some(s.clone()), _ => None }).collect()
 }
 
-/// Reject mixing frozen and non-frozen `@dataclass` inheritance (`#219`).
+/// Reject mixing frozen and non-frozen `@dataclass` inheritance across all ancestors (`#219`, `#244`).
 pub(super) fn check_dc_frozen_inheritance(stmt: &Stmt, cls_t: &ClassType, own_frozen: bool, ctx: &mut CheckContext)
 {
-    let mut seen = BTreeSet::new();
-    let mut check_base = |bt: &TType, ctx: &mut CheckContext|
+    for node in crate::analysis::_mro_bundle::mro_order(&TType::Class(cls_t.clone()), &ctx.type_env, false)
     {
-        let TType::Class(bc) = resolve_type(bt, &ctx.type_env) else { return; };
-        if !bc.is_dataclass || !seen.insert(bc.name.clone()) { return; }
-        if bc.is_frozen && !own_frozen
-        {
-            ctx.span_error(stmt.span, "TY204", format!("Cannot inherit non-frozen dataclass '{}' from frozen dataclass '{}'", cls_t.name, bc.name));
-        }
-        else if !bc.is_frozen && own_frozen
-        {
-            ctx.span_error(stmt.span, "TY204", format!("Cannot inherit frozen dataclass '{}' from non-frozen dataclass '{}'", cls_t.name, bc.name));
-        }
-    };
-    for bt in &cls_t.base_types { check_base(bt, ctx); }
-    if cls_t.base_types.is_empty()
-    {
-        for bn in &cls_t.bases { check_base(&TType::TypeRef(bn.clone()), ctx); }
+        let TType::Class(bc) = node else { continue; };
+        if !bc.is_dataclass { continue; }
+        if bc.is_frozen && !own_frozen { ctx.span_error(stmt.span, "TY204", format!("Cannot inherit non-frozen dataclass '{}' from frozen dataclass '{}'", cls_t.name, bc.name)); }
+        else if !bc.is_frozen && own_frozen { ctx.span_error(stmt.span, "TY204", format!("Cannot inherit frozen dataclass '{}' from non-frozen dataclass '{}'", cls_t.name, bc.name)); }
     }
 }
 
@@ -155,21 +143,21 @@ pub(crate) fn check_dataclass_replace(
     }
     let (params, _) = collect_dataclass_info(cls, &ctx.type_env);
     let field_map: HashMap<&str, &ParamType> = params.iter().map(|p| (p.name.as_str(), p)).collect();
+    let mut provided = std::collections::HashSet::new();
     for (kw_name, kw_val) in keywords
     {
         let Some(k) = kw_name.as_deref() else { check_expr(kw_val, ctx, None); continue; };
-        let Some(spec) = field_map.get(k) else
-        {
-            check_expr(kw_val, ctx, None);
-            ctx.expr_error(kw_val, "TY204", format!("Dataclass '{}' has no init field '{k}'", cls.name));
-            continue;
-        };
+        provided.insert(k);
+        let Some(spec) = field_map.get(k) else { check_expr(kw_val, ctx, None); ctx.expr_error(kw_val, "TY204", format!("Dataclass '{}' has no init field '{k}'", cls.name)); continue; };
         let vt = check_expr(kw_val, ctx, Some(&spec.ty));
-        if !is_assignable(&vt, &spec.ty, &ctx.type_env)
-        {
-            ctx.expr_error(kw_val, "TY204", format!("replace() field '{k}' expects '{}', got '{}'", format_type(&spec.ty), format_type(&vt)));
-        }
+        if !is_assignable(&vt, &spec.ty, &ctx.type_env) { ctx.expr_error(kw_val, "TY204", format!("replace() field '{k}' expects '{}', got '{}'", format_type(&spec.ty), format_type(&vt))); }
     }
+    let mut seen_iv = HashMap::new();
+    for node in crate::analysis::_mro_bundle::mro_order(&obj_t, &ctx.type_env, true)
+    {
+        if let TType::Class(mc) = node { for f in &mc.attrs { if f.dc_init_only { seen_iv.insert(f.name.clone(), f.required && !f.has_default); } } }
+    }
+    for (iv, req) in seen_iv { if req && !provided.contains(iv.as_str()) { ctx.expr_error(call, "TY204", format!("InitVar '{iv}' must be specified with replace()")); } }
     obj_t
 }
 
