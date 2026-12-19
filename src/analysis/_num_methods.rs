@@ -51,6 +51,7 @@ pub(super) fn check_abs_dunder(ty: &TType, arg_expr: &crate::syntax::ast::Expr, 
 {
     let m = crate::analysis::_dunder_ops::lookup_dunder(ty, "__abs__", &ctx.type_env)?;
     crate::analysis::_order_check::check_member_order(ty, "__abs__", arg_expr.span, ctx);
+    if !crate::analysis::_dunder_ops::dunder_arity_ok(&m, 0) { ctx.expr_error(arg_expr, "TY204", "Method '__abs__' must not require arguments"); return Some(TType::Never); }
     let ret = *m.ret;
     Some(match (ty, &ret) { (TType::Class(c), TType::TypeRef(r)) if r == &c.name => ty.clone(), _ => ret })
 }
@@ -94,7 +95,12 @@ pub(super) fn check_open_mode(args: &[crate::syntax::ast::Expr], keywords: &[(Op
     let lit_mode: Option<bool> = match &me.kind
     {
         ExprKind::Str(s) => Some(s.contains('b')),
-        ExprKind::Name(n) => ctx.const_str_values.get(n).map(|s| s.contains('b')),
+        ExprKind::Name(n) =>
+        {
+            let is_mod_const = ctx.scopes.lookup(ctx.scope, n).is_some_and(|s| s.kind == crate::analysis::scope::SymbolKind::Const)
+                && (!ctx.in_func || ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, n).is_none());
+            if is_mod_const { ctx.const_str_values.get(n).map(|s| s.contains('b')) } else { None }
+        }
         _ => None,
     };
     if let Some(is_bin) = lit_mode
@@ -145,6 +151,7 @@ pub(super) fn check_key_callable(
     }
     if let Some(p0) = f.params.iter().find(|p| matches!(p.kind, ParamKind::PosOnly | ParamKind::PosOrKw | ParamKind::VarArgs))
     {
+        crate::analysis::_order_check_ext::check_hof_callable(kw_val, elem, kw_val, call_desc, ctx);
         let (mut map, mut locked) = (std::collections::HashMap::new(), std::collections::HashSet::new());
         if !f.type_params.is_empty() { unify_tv(&p0.ty, elem, &mut map, &mut locked, false, &ctx.type_env); }
         let ep = substitute_type_vars(&p0.ty, &map);

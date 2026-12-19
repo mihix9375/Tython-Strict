@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 
 use crate::analysis::_dc_extra::collect_compared_dc_fields;
-use crate::analysis::_dunder_ops::check_order_dunder;
+use crate::analysis::_dunder_ops::{check_order_dunder, dunder_arity_ok};
 use crate::analysis::_ops_check::{check_usable, flatten_members, is_num, widen_literal};
+use crate::analysis::_order_check_ext::refresh_cls_for_order;
 use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::type_subst::{collect_class_bundle, collect_class_members};
+use crate::analysis::type_subst::collect_class_bundle;
 use crate::syntax::ast::{CmpOp, Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::struct_sub::strip_self_for;
@@ -39,25 +40,22 @@ fn can_order_pair_inner(lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeS
             a == b || matches!((ba.as_deref(), bb.as_deref()), (Some(x), Some(y)) if can_order_pair_inner(x, y, env, seen)),
         (TType::Class(c1), TType::Class(c2)) =>
         {
-            if c1.is_ordered && c1.name == c2.name
+            let (c1r, c2r) = (refresh_cls_for_order(c1, env), refresh_cls_for_order(c2, env));
+            if c1r.is_ordered && c1r.name == c2r.name
             {
-                if !seen.insert(c1.name.clone()) { return true; }
-                let mut f_ts = Vec::new();
-                collect_compared_dc_fields(c1, env, &mut BTreeSet::new(), &mut f_ts);
-                let ok = f_ts.iter().all(|ft| is_self_orderable_inner(ft, env, seen));
-                seen.remove(&c1.name);
+                let pair_key = format!("{}:{:?}:{:?}", c1r.name, c1r.type_args, c2r.type_args);
+                if !seen.insert(pair_key.clone()) { return true; }
+                let (mut f1s, mut f2s) = (Vec::new(), Vec::new());
+                collect_compared_dc_fields(&c1r, env, &mut BTreeSet::new(), &mut f1s);
+                collect_compared_dc_fields(&c2r, env, &mut BTreeSet::new(), &mut f2s);
+                let ok = f1s.len() == f2s.len() && f1s.iter().zip(&f2s).all(|(a, b)| can_order_pair_inner(a, b, env, seen));
+                seen.remove(&pair_key);
                 return ok;
             }
-            let b1 = collect_class_bundle(&lw, env);
-            let b2 = collect_class_bundle(&rw, env);
-            ["__lt__", "__le__", "__gt__", "__ge__"].iter().any(|d| b1.methods.contains_key(*d) || b2.methods.contains_key(*d))
+            check_order_dunder(CmpOp::Lt, &lw, &rw, env) || check_order_dunder(CmpOp::LtE, &lw, &rw, env)
         }
         (TType::Interface(_), TType::Interface(_)) | (TType::Class(_), TType::Interface(_)) | (TType::Interface(_), TType::Class(_)) =>
-        {
-            let b1 = collect_class_bundle(&lw, env);
-            let b2 = collect_class_bundle(&rw, env);
-            ["__lt__", "__le__", "__gt__", "__ge__"].iter().any(|d| b1.methods.contains_key(*d) || b2.methods.contains_key(*d))
-        }
+            check_order_dunder(CmpOp::Lt, &lw, &rw, env) || check_order_dunder(CmpOp::LtE, &lw, &rw, env),
         _ => false,
     }
 }
@@ -98,9 +96,16 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
                 if !ok { ctx.expr_error(expr, "TY204", format!("Cannot compare '{}' and '{}'", format_type(&lr), format_type(&rr))); }
             }
         }
-        else if matches!(op, CmpOp::In | CmpOp::NotIn)
+        else if matches!(op, CmpOp::In | CmpOp::NotIn) { check_membership(&prev_t, &comp_t, comp, expr, ctx); }
+        else if matches!(op, CmpOp::Eq | CmpOp::NotEq)
         {
-            check_membership(&prev_t, &comp_t, comp, expr, ctx);
+            crate::analysis::_order_check::check_member_order(&prev_t, "__eq__", expr.span, ctx);
+            crate::analysis::_order_check::check_member_order(&comp_t, "__eq__", expr.span, ctx);
+            if *op == CmpOp::NotEq
+            {
+                crate::analysis::_order_check::check_member_order(&prev_t, "__ne__", expr.span, ctx);
+                crate::analysis::_order_check::check_member_order(&comp_t, "__ne__", expr.span, ctx);
+            }
         }
         prev_t = comp_t;
     }
@@ -142,22 +147,16 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                 {
                     crate::analysis::_order_check::check_member_order(&nom, "__contains__", expr.span, ctx);
                     let s = strip_self_for(m, b.static_methods.contains("__contains__"));
-                    if !s.any_params && !matches!(lr, TType::Never | TType::Unknown)
+                    if !dunder_arity_ok(&s, 1) { ctx.expr_error(expr, "TY204", format!("'{}' __contains__ must accept 1 argument", format_type(&nom))); }
+                    else if !s.any_params && !matches!(lr, TType::Never | TType::Unknown)
                     {
                         if let Some(p0) = s.params.first()
                         {
-                            if !is_assignable(&lr, &p0.ty, &ctx.type_env)
-                            {
-                                ctx.expr_error(expr, "TY204", format!("Operand '{}' incompatible with __contains__ parameter '{}'", format_type(&lr), format_type(&p0.ty)));
-                            }
+                            if !is_assignable(&lr, &p0.ty, &ctx.type_env) { ctx.expr_error(expr, "TY204", format!("Operand '{}' incompatible with __contains__ parameter '{}'", format_type(&lr), format_type(&p0.ty))); }
                         }
                     }
                 }
-                else if !b.methods.contains_key("__iter__")
-                {
-                    ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&nom)));
-                }
-                let _ = collect_class_members;
+                else if !b.methods.contains_key("__iter__") { ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&nom))); }
             }
             other =>
             {

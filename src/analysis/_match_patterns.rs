@@ -167,6 +167,7 @@ fn match_value(expr: &Expr, target: &TType, ctx: &mut CheckContext) -> MatchResu
 
 fn match_or(patterns: &[Pattern], target: &TType, ctx: &mut CheckContext) -> MatchResult
 {
+    crate::analysis::_scope_checks::check_or_pattern_names(patterns, ctx);
     let (mut m_parts, mut bind_list, mut key_sets) = (Vec::new(), Vec::new(), Vec::new());
     let mut cur_rem = target.clone();
     let mut int_cov = false;

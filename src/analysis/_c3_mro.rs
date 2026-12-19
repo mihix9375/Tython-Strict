@@ -14,7 +14,8 @@ fn direct_base_entries(cls: &ClassType, env: &TypeEnv) -> Vec<(String, Option<Cl
         {
             if bn == "Generic" { continue; }
             if bn == "object" { out.push(("object".to_string(), None)); continue; }
-            let bc = cls.base_types.iter().find_map(|bt| match resolve_type(bt, env) { TType::Class(c) if c.name == *bn => Some(c), _ => None })
+            let tail = bn.rsplit('.').next().unwrap_or(bn.as_str());
+            let bc = cls.base_types.iter().find_map(|bt| match resolve_type(bt, env) { TType::Class(c) if c.name == *bn || c.name == tail => Some(c), _ => None })
                 .or_else(|| match resolve_type(&TType::TypeRef(bn.clone()), env) { TType::Class(c) => Some(c), _ => None });
             if let Some(c) = bc { out.push((c.name.clone(), Some(c))); }
         }

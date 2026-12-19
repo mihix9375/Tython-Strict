@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_import_probe::{is_self_init_target, merge_module_types, resolve_module_type_impl, warn_if_missing_module, wrap_dotted_module};
+use crate::analysis::_import_probe::{is_self_init_target, merge_module_types, resolve_module_type_impl, warn_if_missing_module};
 use crate::analysis::module_loader::{ModuleExports, ModuleLoader};
 use crate::analysis::scope::{ScopeId, ScopeTable, Symbol, SymbolKind};
 use crate::diagnostics::Diagnostic;
@@ -55,37 +55,24 @@ pub fn bind_import_stmt(
             {
                 if name == "*" { continue; }
                 let bound = alias.clone().unwrap_or_else(|| name.split('.').next().unwrap_or(name).to_string());
-                let target_mod = if alias.is_some() || !name.contains('.') { name.as_str() } else { bound.as_str() };
-                let exports = loader.resolve(target_mod, 0, Some(filename), diagnostics, line, col);
-                let sym_t = if let Some(exp) = exports
+                let sym_t = if name.contains('.') && alias.is_none()
                 {
-                    merge_diags(diagnostics, &exp.diagnostics);
-                    let mut mt = exp.to_module_type();
-                    if name.contains('.') && alias.is_none()
+                    if let Some(mt) = crate::analysis::_pyi_reexport::bind_dotted_import(&bound, name, filename, line, col, loader, diagnostics)
                     {
-                        if let Some(sub) = loader.resolve(name, 0, Some(filename), diagnostics, line, col)
-                        {
-                            merge_diags(diagnostics, &sub.diagnostics);
-                            mt = merge_module_types(&mt, &wrap_dotted_module(&bound, name, sub.to_module_type()));
-                        }
-                        else { warn_if_missing_module(name, filename, &loader.search_paths, line, col, diagnostics); }
-                    }
-                    let mod_t = TType::Module(mt);
-                    type_env.insert(bound.clone(), mod_t.clone());
-                    mod_t
-                }
-                else if name.contains('.') && alias.is_none()
-                {
-                    if let Some(sub) = loader.resolve(name, 0, Some(filename), diagnostics, line, col)
-                    {
-                        merge_diags(diagnostics, &sub.diagnostics);
-                        let mod_t = TType::Module(wrap_dotted_module(&bound, name, sub.to_module_type()));
+                        let mod_t = TType::Module(mt);
                         type_env.insert(bound.clone(), mod_t.clone());
                         mod_t
                     }
-                    else { warn_if_missing_module(name, filename, &loader.search_paths, line, col, diagnostics); TType::Unknown }
+                    else { TType::Unknown }
                 }
-                else { warn_if_missing_module(target_mod, filename, &loader.search_paths, line, col, diagnostics); TType::Unknown };
+                else if let Some(exp) = loader.resolve(name.as_str(), 0, Some(filename), diagnostics, line, col)
+                {
+                    merge_diags(diagnostics, &exp.diagnostics);
+                    let mod_t = TType::Module(exp.to_module_type());
+                    type_env.insert(bound.clone(), mod_t.clone());
+                    mod_t
+                }
+                else { warn_if_missing_module(name.as_str(), filename, &loader.search_paths, line, col, diagnostics); TType::Unknown };
                 define_import(scopes, scope, type_env, bound, sym_t, line, col, diagnostics, filename);
             }
         }

@@ -168,6 +168,20 @@ pub(crate) fn scan_stmts_names(stmts: &[Stmt], for_decls: bool) -> (HashSet<Stri
     (vars, dicts)
 }
 
+/// Verify all alternatives in an OR-pattern bind the same set of names (`#249`).
+pub(super) fn check_or_pattern_names(patterns: &[Pattern], ctx: &mut CheckContext)
+{
+    let Some((first_p, rest_ps)) = patterns.split_first() else { return; };
+    let mut first_names = HashSet::new();
+    collect_pattern_names(first_p, &mut first_names);
+    for p in rest_ps
+    {
+        let mut names = HashSet::new();
+        collect_pattern_names(p, &mut names);
+        if names != first_names { ctx.span_error(p.span, "TY001", "Alternative patterns bind different names"); return; }
+    }
+}
+
 /// Pre-scan function body statements for locally declared names, stopping before nested
 /// `FuncDef`/`ClassDef` and excluding `global`/`nonlocal` names.
 pub(crate) fn collect_fn_local_decls(stmts: &[Stmt]) -> HashSet<String>

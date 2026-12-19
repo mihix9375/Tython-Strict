@@ -17,6 +17,11 @@ use crate::types::typesys::{FieldSpec, TType, TypedDictShape};
 /// Parse a `.pyi` stub file on disk into exported symbols, `TypeEnv`, and diagnostics.
 pub fn load_pyi_symbols(path: &Path) -> (HashMap<String, Symbol>, TypeEnv, Vec<Diagnostic>)
 {
+    load_pyi_inner(path, &mut std::collections::HashSet::new())
+}
+
+pub(super) fn load_pyi_inner(path: &Path, seen: &mut std::collections::HashSet<std::path::PathBuf>) -> (HashMap<String, Symbol>, TypeEnv, Vec<Diagnostic>)
+{
     let filename = path.to_string_lossy().into_owned();
     let Ok(src) = std::fs::read_to_string(path)
     else
@@ -24,11 +29,16 @@ pub fn load_pyi_symbols(path: &Path) -> (HashMap<String, Symbol>, TypeEnv, Vec<D
         let diag = Diagnostic::error(&filename, 1, 1, "TY001", "Failed to read .pyi stub file");
         return (HashMap::new(), HashMap::new(), vec![diag]);
     };
-    parse_pyi_str(&src, &filename)
+    parse_pyi_str_inner(&src, &filename, Some(path), seen)
 }
 
 /// Parse a `.pyi` stub source string into exported symbols, `TypeEnv`, and diagnostics.
 pub fn parse_pyi_str(source: &str, filename: &str) -> (HashMap<String, Symbol>, TypeEnv, Vec<Diagnostic>)
+{
+    parse_pyi_str_inner(source, filename, None, &mut std::collections::HashSet::new())
+}
+
+fn parse_pyi_str_inner(source: &str, filename: &str, stub_path: Option<&Path>, seen: &mut std::collections::HashSet<std::path::PathBuf>) -> (HashMap<String, Symbol>, TypeEnv, Vec<Diagnostic>)
 {
     let module = match parse_source(source, filename)
     {
@@ -106,6 +116,7 @@ pub fn parse_pyi_str(source: &str, filename: &str) -> (HashMap<String, Symbol>, 
             _ => {}
         }
     }
+    crate::analysis::_pyi_reexport::collect_pyi_reexports(&module, stub_path, &mut symbols, &mut type_env, seen);
     (symbols, type_env, Vec::new())
 }
 

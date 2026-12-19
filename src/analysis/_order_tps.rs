@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::syntax::ast::{CmpOp, Expr, ExprKind, ParamNode, Stmt, StmtKind, TypeNode};
 
-fn collect_type_node_tps(node: &TypeNode, tps: &BTreeSet<String>, out: &mut BTreeSet<String>)
+pub(super) fn collect_type_node_tps(node: &TypeNode, tps: &BTreeSet<String>, out: &mut BTreeSet<String>)
 {
     match node
     {

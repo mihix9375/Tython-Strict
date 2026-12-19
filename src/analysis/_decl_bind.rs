@@ -147,8 +147,12 @@ pub(crate) fn resolve_class_full(
     for f in fields
     {
         let ann_base = match &f.type_ann { TypeNode::Named { name: n, .. } => n.as_str(), _ => "" };
-        if matches!(ann_base, "KW_ONLY" | "dataclasses.KW_ONLY") { after_kw_only = true; continue; }
-        let is_init_var = matches!(ann_base, "InitVar" | "dataclasses.InitVar");
+        if crate::analysis::type_resolve::is_imported_dc_marker(ann_base, "KW_ONLY", type_env)
+        {
+            if after_kw_only { diags.push(Diagnostic::error(filename, f.span.line, f.span.col, "TY204", format!("KW_ONLY can only be specified once in class '{name}'"))); }
+            after_kw_only = true; continue;
+        }
+        let is_init_var = crate::analysis::type_resolve::is_imported_dc_marker(ann_base, "InitVar", type_env);
         let has_def = f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
         let (di, dk, cmp) = dc_flags.get(f.name.as_str()).copied().unwrap_or((true, None, true));
         let eff_kw = dk.or(if after_kw_only { Some(true) } else { None });

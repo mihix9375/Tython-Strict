@@ -1,7 +1,5 @@
 //! Branch declaration hoisting (`#159`) and nested `nonlocal` write tracking (`#158`).
 
-use std::collections::HashSet;
-
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::scope::{ScopeId, Symbol, SymbolKind};
 use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind};
@@ -14,22 +12,27 @@ pub(super) fn hoist_if_decls(
 {
     if !then_t && !else_t && else_scope.is_none() { return; }
     let mut surviving = Vec::new();
-    if !then_t { surviving.push(then_scope); }
-    if !else_t { if let Some(es) = else_scope { surviving.push(es); } }
+    if !then_t { surviving.push((then_scope, None)); }
+    if !else_t { if let Some(es) = else_scope { surviving.push((es, None)); } }
     hoist_common_decls(&surviving, ctx);
 }
 
-/// Hoist symbols (e.g. `import ... as T`) defined in all surviving `try`/`except` scopes (`#198`).
-pub(super) fn hoist_try_decls(scopes: &[ScopeId], ctx: &mut CheckContext) { hoist_common_decls(scopes, ctx); }
+/// Hoist symbols (e.g. `import ... as T`) defined in all surviving `try`/`except` scopes, excluding `except as` names (`#198`, `#228`).
+pub(super) fn hoist_try_decls(scopes: &[(ScopeId, Option<String>)], ctx: &mut CheckContext) { hoist_common_decls(scopes, ctx); }
 
-fn hoist_common_decls(scopes: &[ScopeId], ctx: &mut CheckContext)
+fn hoist_common_decls(scopes: &[(ScopeId, Option<String>)], ctx: &mut CheckContext)
 {
-    let Some((&first, rest)) = scopes.split_first() else { return; };
-    let Some(first_syms) = ctx.scopes.symbols(first) else { return; };
+    let Some(((first, first_ex), rest)) = scopes.split_first() else { return; };
+    let Some(first_syms) = ctx.scopes.symbols(*first) else { return; };
     let to_hoist: Vec<Symbol> = first_syms.iter().filter_map(|(name, fs)|
     {
+        if first_ex.as_deref() == Some(name.as_str()) { return None; }
         let mut syms = vec![fs];
-        for &sc in rest { syms.push(ctx.scopes.symbols(sc)?.get(name)?); }
+        for (sc, ex) in rest
+        {
+            if ex.as_deref() == Some(name.as_str()) { return None; }
+            syms.push(ctx.scopes.symbols(*sc)?.get(name)?);
+        }
         let kind = if syms.iter().all(|s| s.kind == fs.kind) { fs.kind } else if syms.iter().all(|s| s.kind == SymbolKind::Const) { SymbolKind::Const } else { SymbolKind::Let };
         let ty = make_union(syms.iter().map(|s| s.ty.clone()).collect());
         let is_priv = syms.iter().any(|s| s.is_private);
@@ -38,16 +41,26 @@ fn hoist_common_decls(scopes: &[ScopeId], ctx: &mut CheckContext)
     for sym in to_hoist
     {
         if !ctx.in_func { ctx.runtime_defined.insert(sym.name.clone()); }
-        if matches!(sym.kind, SymbolKind::Class) { if let crate::types::typesys::TType::Type(inner) = &sym.ty { ctx.type_env.insert(sym.name.clone(), (**inner).clone()); } else { ctx.type_env.insert(sym.name.clone(), sym.ty.clone()); } }
+        if matches!(sym.kind, SymbolKind::Class)
+        {
+            let unwrapped = match &sym.ty
+            {
+                crate::types::typesys::TType::Type(inner) => (**inner).clone(),
+                crate::types::typesys::TType::Union(ms) if ms.iter().all(|m| matches!(m, crate::types::typesys::TType::Type(_))) =>
+                    make_union(ms.iter().filter_map(|m| if let crate::types::typesys::TType::Type(i) = m { Some((**i).clone()) } else { None }).collect()),
+                other => other.clone(),
+            };
+            ctx.type_env.insert(sym.name.clone(), unwrapped);
+        }
         else if matches!(sym.kind, SymbolKind::Import | SymbolKind::TypeAlias) && matches!(sym.ty, crate::types::typesys::TType::Module(_)) { ctx.type_env.insert(sym.name.clone(), sym.ty.clone()); }
         ctx.scopes.redefine(ctx.scope, sym);
     }
 }
 
-/// Pre-bind top-level `VarDecl`s declared in both branches of an `if`/`else` (`#159`).
+/// Pre-bind top-level `VarDecl`s and `ClassDef`s declared in both branches of an `if`/`else` (`#159`, `#238`).
 pub(super) fn prebind_if_vars(
     stmts: &[Stmt], scopes: &mut crate::analysis::scope::ScopeTable, root: ScopeId,
-    env: &crate::types::subtyping::TypeEnv, diags: &mut Vec<crate::diagnostics::Diagnostic>, filename: &str,
+    env: &mut crate::types::subtyping::TypeEnv, diags: &mut Vec<crate::diagnostics::Diagnostic>, filename: &str,
 )
 {
     let empty_tp = std::collections::BTreeSet::new();
@@ -56,8 +69,9 @@ pub(super) fn prebind_if_vars(
         let StmtKind::If { body, orelse, .. } = &s.kind else { continue; };
         if orelse.is_empty() { continue; }
         let (mut tv, mut ev) = (std::collections::HashMap::new(), std::collections::HashMap::new());
-        collect_branch_vars(body, &mut tv);
-        collect_branch_vars(orelse, &mut ev);
+        let (mut tc, mut ec) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        collect_branch_decls(body, &mut tv, &mut tc);
+        collect_branch_decls(orelse, &mut ev, &mut ec);
         for (name, ts) in tv
         {
             let Some(es) = ev.get(name) else { continue; };
@@ -68,22 +82,37 @@ pub(super) fn prebind_if_vars(
             let sk = if *tk == crate::syntax::ast::VarKind::Const && *ek == crate::syntax::ast::VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
             scopes.define(root, Symbol::new(name, make_union(vec![tt, et]), sk, ts.span.line, ts.span.col, *tp || *ep));
         }
+        for (name, ts) in tc
+        {
+            let Some(es) = ec.get(name) else { continue; };
+            if scopes.lookup_local(root, name).is_some() { continue; }
+            let (StmtKind::ClassDef { type_params: ttp, bases: tb, fields: tf, methods: tm, body: tbody, decorators: td, is_private: tpriv, .. },
+                 StmtKind::ClassDef { type_params: etp, bases: eb, fields: ef, methods: em, body: ebody, decorators: ed, is_private: epriv, .. }) = (&ts.kind, &es.kind) else { continue; };
+            let c1 = crate::types::typesys::TType::Class(crate::analysis::_decl_bind::resolve_class_full(name, ttp, tb, tf, tm, tbody, td, env, diags, filename));
+            let c2 = crate::types::typesys::TType::Class(crate::analysis::_decl_bind::resolve_class_full(name, etp, eb, ef, em, ebody, ed, env, diags, filename));
+            let u = make_union(vec![c1, c2]);
+            env.insert(name.to_string(), u.clone());
+            scopes.define(root, Symbol::new(name, crate::types::typesys::TType::Type(Box::new(u)), SymbolKind::Class, ts.span.line, ts.span.col, *tpriv || *epriv));
+        }
     }
 }
 
-fn collect_branch_vars<'a>(stmts: &'a [Stmt], out: &mut std::collections::HashMap<&'a str, &'a Stmt>)
+fn collect_branch_decls<'a>(stmts: &'a [Stmt], vars: &mut std::collections::HashMap<&'a str, &'a Stmt>, clss: &mut std::collections::HashMap<&'a str, &'a Stmt>)
 {
     for s in stmts
     {
         match &s.kind
         {
-            StmtKind::VarDecl { name, .. } => { out.entry(name.as_str()).or_insert(s); }
+            StmtKind::VarDecl { name, .. } => { vars.entry(name.as_str()).or_insert(s); }
+            StmtKind::ClassDef { name, .. } => { clss.entry(name.as_str()).or_insert(s); }
             StmtKind::If { body, orelse, .. } =>
             {
-                let (mut t, mut e) = (std::collections::HashMap::new(), std::collections::HashMap::new());
-                collect_branch_vars(body, &mut t);
-                collect_branch_vars(orelse, &mut e);
-                for (k, st) in t { if e.contains_key(k) { out.entry(k).or_insert(st); } }
+                let (mut tv, mut ev) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+                let (mut tc, mut ec) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+                collect_branch_decls(body, &mut tv, &mut tc);
+                collect_branch_decls(orelse, &mut ev, &mut ec);
+                for (k, st) in tv { if ev.contains_key(k) { vars.entry(k).or_insert(st); } }
+                for (k, st) in tc { if ec.contains_key(k) { clss.entry(k).or_insert(st); } }
             }
             _ => {}
         }
@@ -128,67 +157,5 @@ pub(crate) fn bind_target(
             for sub in elts { bind_target(sub, &u, val_expr, line, col, dst_scope, facts, ctx); }
         }
         _ => {}
-    }
-}
-
-/// Collect variables declared `nonlocal` inside a nested function and mutated there (`#158`).
-pub(crate) fn collect_nonlocal_writes(stmts: &[Stmt]) -> HashSet<String>
-{
-    let (mut decls, mut writes) = (HashSet::new(), HashSet::new());
-    scan_nonlocal_decls(stmts, &mut decls);
-    if decls.is_empty() { return writes; }
-    scan_writes(stmts, &decls, &mut writes);
-    writes
-}
-
-fn scan_nonlocal_decls(stmts: &[Stmt], out: &mut HashSet<String>)
-{
-    for s in stmts
-    {
-        match &s.kind
-        {
-            StmtKind::Nonlocal(ns) => out.extend(ns.iter().cloned()),
-            StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => { scan_nonlocal_decls(body, out); scan_nonlocal_decls(orelse, out); }
-            StmtKind::With { body, .. } => scan_nonlocal_decls(body, out),
-            StmtKind::Try { body, handlers, orelse, finalbody } => { scan_nonlocal_decls(body, out); scan_nonlocal_decls(orelse, out); scan_nonlocal_decls(finalbody, out); for h in handlers { scan_nonlocal_decls(&h.body, out); } }
-            StmtKind::Match { cases, .. } => for c in cases { scan_nonlocal_decls(&c.body, out); },
-            _ => {}
-        }
-    }
-}
-
-fn record_target_name(t: &Expr, decls: &HashSet<String>, out: &mut HashSet<String>)
-{
-    match &t.kind
-    {
-        ExprKind::Name(n) if decls.contains(n) => { out.insert(n.clone()); }
-        ExprKind::Tuple(es) | ExprKind::List(es) => for e in es { record_target_name(e, decls, out); },
-        ExprKind::Starred(i) => record_target_name(i, decls, out),
-        _ => {}
-    }
-}
-
-fn scan_writes(stmts: &[Stmt], decls: &HashSet<String>, out: &mut HashSet<String>)
-{
-    for s in stmts
-    {
-        match &s.kind
-        {
-            StmtKind::Assign { target, .. } => record_target_name(target, decls, out),
-            StmtKind::AssignChain { targets, .. } => for t in targets { record_target_name(t, decls, out); },
-            StmtKind::Del { targets } => for t in targets { record_target_name(t, decls, out); },
-            StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } =>
-                { scan_writes(body, decls, out); scan_writes(orelse, decls, out); }
-            StmtKind::For { target, body, orelse, .. } =>
-                { record_target_name(target, decls, out); scan_writes(body, decls, out); scan_writes(orelse, decls, out); }
-            StmtKind::With { body, .. } => scan_writes(body, decls, out),
-            StmtKind::Try { body, handlers, orelse, finalbody } =>
-            {
-                scan_writes(body, decls, out); scan_writes(orelse, decls, out); scan_writes(finalbody, decls, out);
-                for h in handlers { scan_writes(&h.body, decls, out); }
-            }
-            StmtKind::Match { cases, .. } => for c in cases { scan_writes(&c.body, decls, out); },
-            _ => {}
-        }
     }
 }

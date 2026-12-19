@@ -14,8 +14,10 @@ use crate::types::typesys::{ClassType, TType};
 /// Enforce required non-default fields initialized on all paths & not read early (`#143`–`#157`, `#185`, `#194`–`#196`).
 pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: &mut CheckContext)
 {
-    if has_dc { crate::analysis::_init_loops::check_dc_post_init(stmt, cls, ctx); return; }
-    let StmtKind::ClassDef { methods, .. } = &stmt.kind else { return; };
+    let StmtKind::ClassDef { methods, decorators, .. } = &stmt.kind else { return; };
+    let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__init__"));
+    let dc_init_false = crate::analysis::_dataclass::has_dc_flag_false(decorators, &ctx.dc_aliases, "init");
+    if has_dc && !dc_init_false && !has_init { crate::analysis::_init_loops::check_dc_post_init(stmt, cls, ctx); return; }
     let base_bundle = collect_concrete_base_bundle(cls, &ctx.type_env);
     let req_own: Vec<&str> = cls.attrs.iter().filter(|f| f.required && !f.has_default).map(|f| f.name.as_str()).collect();
     let base_req: Vec<&str> = base_bundle.attrs.values().filter(|f| f.required && !f.has_default).map(|f| f.name.as_str()).collect();

@@ -60,7 +60,7 @@ pub(crate) fn check_sorted(call: &Expr, args: &[Expr], keywords: &[(Option<Strin
     let first_t = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
     let elem = if matches!(first_t, TType::Never) { TType::Never } else { iter_elem_type(&first_t, &args[0], ctx) };
     let key_t = check_sort_kws(&elem, "sorted", keywords, ctx);
-    if !matches!(key_t, TType::Never | TType::Unknown) && !is_self_orderable(&key_t, &ctx.type_env)
+    if !matches!(first_t, TType::Unknown | TType::Never) && !matches!(key_t, TType::Never) && !is_self_orderable(&key_t, &ctx.type_env)
     {
         ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in sorted()", format_type(&key_t)));
     }
@@ -74,7 +74,7 @@ pub(crate) fn check_list_sort(call: &Expr, recv: &Expr, args: &[Expr], keywords:
     let TType::List(elem) = rt else { return None; };
     if !args.is_empty() { ctx.expr_error(call, "TY204", "list.sort() takes no positional arguments"); }
     let key_t = check_sort_kws(&elem, "list.sort", keywords, ctx);
-    if !matches!(key_t, TType::Never | TType::Unknown) && !is_self_orderable(&key_t, &ctx.type_env)
+    if !matches!(key_t, TType::Never) && !is_self_orderable(&key_t, &ctx.type_env)
     {
         ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in list.sort()", format_type(&key_t)));
     }
@@ -124,10 +124,11 @@ pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(
         else if k.as_deref() == Some("key") { key_t = check_key_arg(v, &item_t, name, ctx); }
         else { check_expr(v, ctx, None); ctx.expr_error(v, "TY204", format!("Unexpected keyword in {name}()")); }
     }
-    if !matches!(key_t, TType::Never | TType::Unknown)
+    if !matches!(key_t, TType::Never) && !(is_iter && matches!(item_t, TType::Unknown) && keywords.is_empty())
     {
         let kr = resolve_type(&key_t, &ctx.type_env);
         if is_possibly_none(&kr) { ctx.expr_error(call, "TY206", format!("Cannot compare possibly None '{}' in {name}()", format_type(&kr))); }
+        else if matches!(kr, TType::Unknown) { ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in {name}()", format_type(&kr))); }
         else
         {
             let ms = flatten_members(&kr);
@@ -164,6 +165,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
     let mut locked = std::collections::HashSet::new();
     for (i, et) in elems.iter().enumerate()
     {
+        if i == 0 { crate::analysis::_order_check_ext::check_hof_callable(&args[0], et, &args[1], "map", ctx); }
         if let Some(pt) = callable.params.get(i)
         {
             if !callable.type_params.is_empty() { unify_tv(&pt.ty, et, &mut map, &mut locked, false, &ctx.type_env); }

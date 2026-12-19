@@ -112,18 +112,7 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
 /// Return `true` if values of `ty` are hashable (valid as `dict` keys or `set` elements).
 pub(crate) fn is_hashable(ty: &TType, env: &TypeEnv) -> bool
 {
-    match resolve_type(ty, env)
-    {
-        TType::List(_) | TType::Set(_) | TType::Dict(_, _) | TType::TypedDict(_)
-        | TType::DictView(_) | TType::Iterator(_) | TType::Iterable(_) => false,
-        TType::Tuple { elems, .. } => elems.iter().all(|e| is_hashable(e, env)),
-        TType::Union(ms) => ms.iter().all(|m| is_hashable(m, env)),
-        TType::TypeVar { bound: Some(b), .. } => is_hashable(&b, env),
-        TType::Class(c) if c.is_dataclass =>
-            c.is_frozen || c.unsafe_hash || !c.dc_eq
-                || crate::analysis::type_subst::collect_class_bundle(&TType::Class(c), env).methods.contains_key("__hash__"),
-        _ => true,
-    }
+    crate::analysis::_order_check_ext::is_hashable_inner(ty, env, &mut BTreeSet::new())
 }
 
 /// Resolve a runtime type expression (used in `isinstance` or `match`) into a `TType`.

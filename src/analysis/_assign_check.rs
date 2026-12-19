@@ -29,18 +29,12 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
     let mut narrowed_t = None;
     let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&vt), format_type(ann))); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
 
-    if !ctx.in_func && *kind == VarKind::Const
-    {
-        if let Some(Expr { kind: ExprKind::Str(s), .. }) = value { ctx.const_str_values.insert(name.clone(), s.clone()); }
-    }
+    if !ctx.in_func && *kind == VarKind::Const { if let Some(Expr { kind: ExprKind::Str(s), .. }) = value { ctx.const_str_values.insert(name.clone(), s.clone()); } }
+    if ctx.in_func { if let Some(Expr { kind: ExprKind::Name(src), .. }) = value { if ctx.closure_flow.knows_nested(src) { ctx.closure_flow.fn_aliases.insert(name.clone(), src.clone()); } } }
     if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
     ctx.var_types.insert(stmt.id, var_t.clone());
     let skind = if *kind == VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
-    if !ctx.scopes.define(ctx.scope, Symbol::new(name, var_t, skind, stmt.span.line, stmt.span.col, *is_private))
-    {
-        ctx.span_error(stmt.span, "TY101", format!("Duplicate variable '{name}' in scope"));
-        return;
-    }
+    if !ctx.scopes.define(ctx.scope, Symbol::new(name, var_t, skind, stmt.span.line, stmt.span.col, *is_private)) { ctx.span_error(stmt.span, "TY101", format!("Duplicate variable '{name}' in scope")); return; }
     ctx.facts = drop_var_facts(&ctx.facts, name);
     if value.is_some() { ctx.unassigned.remove(name); if let Some(nt) = narrowed_t { ctx.facts.var_types.insert(name.clone(), nt); } }
     else { ctx.unassigned.insert(name.clone()); }
@@ -82,12 +76,18 @@ pub(crate) fn assign_target_val(target: &Expr, val_t: &TType, val_expr: &Expr, s
 
 fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, span: Span, ctx: &mut CheckContext)
 {
+    if ctx.in_func && !ctx.fn_explicit_outer.contains(id) && ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, id).is_none() && ctx.fn_local_decls.contains(id)
+    {
+        if let Ok(v) = rhs { check_expr(v, ctx, None); }
+        ctx.span_error(span, "TY202", format!("Local variable '{id}' referenced before declaration")); return;
+    }
     let Some(sym) = ctx.scopes.lookup(ctx.scope, id).cloned() else
     {
         if let Ok(v) = rhs { check_expr(v, ctx, None); }
         ctx.span_error(span, "TY202", format!("Undeclared variable '{id}'"));
         return;
     };
+    if ctx.in_func { if let Ok(Expr { kind: ExprKind::Name(src), .. }) = rhs { if ctx.closure_flow.knows_nested(src) { ctx.closure_flow.fn_aliases.insert(id.to_string(), src.clone()); } } }
     if !check_not_const_rebind(id, span, ctx) { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
     let assigned_t = match (op, rhs)
     {

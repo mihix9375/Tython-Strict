@@ -57,9 +57,10 @@ pub(crate) fn check_call_expr(
     let raw_callee = check_expr(func, ctx, None);
     let callee_t = resolve_type(&raw_callee, &ctx.type_env);
     let ret = dispatch_callee(&callee_t, call, args, keywords, ctx, expected);
+    crate::analysis::_order_check_ext::check_direct_call_extras(func, args, call, ctx);
     if !ctx.in_func && ctx.checking_top_level
     {
-        crate::analysis::_order_check::check_call_order(func, &callee_t, call.span, ctx);
+        crate::analysis::_order_check::check_call_order(func, args, keywords, &callee_t, call.span, ctx);
     }
     ret
 }

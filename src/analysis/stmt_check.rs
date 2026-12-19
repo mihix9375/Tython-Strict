@@ -10,12 +10,12 @@ use crate::analysis::_inherit_check::check_interface_def;
 use crate::analysis::_scope_checks::{check_global, check_nonlocal};
 use crate::analysis::_try_check::check_with_stmt;
 use crate::analysis::binder::{bind_import, bind_resolve_func_type};
-use crate::analysis::builtins::{resolve_type_expr, EXCEPTION_NAMES};
+use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::match_check::check_match_stmt;
 use crate::analysis::module_loader::ModuleLoader;
-use crate::analysis::narrowing::{combine_facts, extract_narrowing};
+use crate::analysis::narrowing::combine_facts;
 use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::syntax::ast::{Expr, Stmt, StmtKind};
@@ -60,15 +60,6 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
                 fn_t.is_async = *is_async;
                 fn_t.orderable_tps = crate::analysis::_order_tps::infer_orderable_tps(params, body, type_params);
                 ctx.scopes.define(ctx.scope, Symbol::new(name, TType::Func(fn_t), SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
-            }
-            if ctx.in_func
-            {
-                let writes = crate::analysis::_ctrl_hoist::collect_nonlocal_writes(body);
-                if !writes.is_empty()
-                {
-                    ctx.all_nonlocal_mutated.extend(writes.iter().cloned());
-                    ctx.nonlocal_writers.insert(name.clone(), writes);
-                }
             }
             if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
             check_func_header(stmt, ctx, None, &[]);
@@ -182,8 +173,9 @@ fn check_raise(exc: Option<&Expr>, cause: Option<&Expr>, ctx: &mut CheckContext)
 
 fn check_assert(test: &Expr, msg: Option<&Expr>, ctx: &mut CheckContext)
 {
-    check_expr(test, ctx, None);
-    let (tf, ef) = extract_narrowing(test, &|n| ctx.lookup_var(n), &|e| resolve_type_expr(e, ctx), &ctx.type_env);
+    let tt = check_expr(test, ctx, None);
+    crate::analysis::_order_check_ext::check_truthy(&tt, test, ctx);
+    let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
     if let Some(m) = msg { let prev = ctx.facts.clone(); ctx.facts = combine_facts(&prev, &ef); check_expr(m, ctx, None); ctx.facts = prev; }
     ctx.facts = combine_facts(&ctx.facts, &tf);
 }

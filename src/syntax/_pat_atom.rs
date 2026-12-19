@@ -123,6 +123,7 @@ pub(super) fn parse_value_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagno
             }
             ExprKind::Str(s)
         }
+        TokenKind::RawPyStr(raw) if !neg => ExprKind::RawPyStr(raw.clone()),
         TokenKind::Bytes(b) if !neg =>
         {
             let mut s = b.clone();

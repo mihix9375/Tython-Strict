@@ -9,12 +9,11 @@ use crate::analysis::_comp_check::extract_dict_loop_key;
 use crate::analysis::_flow_merge::{
     filter_flow_to_scope, invalidate_mutations, join_facts, join_flow, save_flow, FlowState,
 };
-use crate::analysis::builtins::resolve_type_expr;
 use crate::analysis::check_ctx::{CheckContext, LoopFrame};
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::module_loader::ModuleLoader;
 use crate::analysis::narrowing::{
-    block_terminates_with_never, combine_facts, contains_break, extract_narrowing, NarrowFacts,
+    block_terminates_with_never, combine_facts, contains_break, NarrowFacts,
 };
 use crate::analysis::scope::ScopeId;
 use crate::analysis::stmt_check::check_block;
@@ -49,8 +48,9 @@ fn join_flows_opt(flows: &[FlowState], ctx: &CheckContext) -> Option<FlowState>
 pub(crate) fn check_if_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
 {
     let StmtKind::If { test, body, orelse } = &stmt.kind else { return; };
-    check_expr(test, ctx, None);
-    let (tf, ef) = extract_narrowing(test, &|n| ctx.lookup_var(n), &|e| resolve_type_expr(e, ctx), &ctx.type_env);
+    let test_t = check_expr(test, ctx, None);
+    crate::analysis::_order_check_ext::check_truthy(&test_t, test, ctx);
+    let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
     let base = save_flow(ctx);
     let (then_exit, then_scope) = run_branch_scoped(body, combine_facts(&base.facts, &tf), &base.unassigned, &base.unassigned, ctx, loader);
     let (else_exit, else_scope) = if orelse.is_empty()
@@ -86,8 +86,9 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
         ctx.unassigned = loop_un.clone();
         let (ef, body_exit) = ctx.with_facts_scope(loop_scope, loop_facts.clone(), |c|
         {
-            check_expr(test, c, None);
-            let (tf, ef) = extract_narrowing(test, &|n| c.lookup_var(n), &|e| resolve_type_expr(e, c), &c.type_env);
+            let test_t = check_expr(test, c, None);
+            crate::analysis::_order_check_ext::check_truthy(&test_t, test, c);
+            let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, c);
             c.facts = combine_facts(&c.facts, &tf);
             c.loop_depth += 1; check_block(body, c, loader); c.loop_depth -= 1;
             (ef, save_flow(c))
@@ -112,6 +113,7 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     let has_brk = contains_break(body);
     let mut out_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
     let mut out_facts = if !has_brk { combine_facts(&post_facts, &exit_ef) } else { post_facts };
+    for bf in &final_breaks { for k in &bf.unassigned { out_un.insert(k.clone()); out_facts.var_types.remove(k); } }
     if matches!(test.kind, ExprKind::Bool(true))
     {
         if let Some(bm) = join_flows_opt(&final_breaks, ctx) { out_facts = bm.facts; out_un = bm.unassigned; }
@@ -136,7 +138,7 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     let StmtKind::For { target, iter_expr, body, orelse, is_async } = &stmt.kind else { return; };
     if *is_async && !ctx.in_async { ctx.span_error(stmt.span, "TY204", "'async for' outside async function"); }
     let iter_t = check_expr(iter_expr, ctx, None);
-    let elem_t = iter_elem_type(&iter_t, iter_expr, ctx);
+    let elem_t = if *is_async { crate::analysis::_order_check_ext::async_iter_elem_type(&iter_t, iter_expr, ctx) } else { iter_elem_type(&iter_t, iter_expr, ctx) };
     let base = save_flow(ctx);
     let (mut loop_facts, mut loop_un, diag_mark) = (base.facts.clone(), base.unassigned.clone(), ctx.diagnostics.len());
     let (mut final_un, mut final_breaks, mut last_scope) = (loop_un.clone(), Vec::new(), None);
@@ -174,11 +176,12 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         let non_empty = crate::analysis::_order_extra::is_statically_non_empty(iter_expr);
         for tn in tnames
         {
-            if let Some(sym) = ctx.scopes.lookup_local(ls, &tn).cloned() { if ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, &tn).is_none() { ctx.scopes.define(ctx.scope, sym); if !non_empty { out_un.insert(tn); } } }
+            if let Some(sym) = ctx.scopes.lookup_local(ls, &tn).cloned() { if ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, &tn).is_none() { ctx.scopes.define(ctx.scope, sym); if !ctx.in_func { ctx.runtime_defined.insert(tn.clone()); } if !non_empty { out_un.insert(tn); } } }
         }
     }
     let mut post_facts = invalidate_mutations(body, &[target], &loop_facts);
     for (k, v) in &loop_facts.var_types { post_facts.var_types.entry(k.clone()).or_insert_with(|| v.clone()); }
+    for bf in &final_breaks { for k in &bf.unassigned { out_un.insert(k.clone()); post_facts.var_types.remove(k); } }
     if !orelse.is_empty()
     {
         let else_exit = run_branch(orelse, post_facts.clone(), &out_un, &base.unassigned, ctx, loader);

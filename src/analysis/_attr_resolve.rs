@@ -47,6 +47,8 @@ pub fn resolve_attribute(obj_t: &TType, attr: &str, err_node: &Expr, ctx: &mut C
         {
             if m.private_names.contains(attr) { ctx.expr_error(err_node, "TY211", format!("Symbol '{attr}' is private to module '{}'", m.name)); return TType::Never; }
             if let Some((_, ty)) = m.members.iter().find(|(k, _)| k == attr) { return ty.clone(); }
+            if matches!(attr, "__name__" | "__file__") { return TType::str(); }
+            if matches!(attr, "__package__" | "__doc__") { return make_union(vec![TType::str(), TType::none()]); }
             ctx.expr_error(err_node, "TY204", format!("Module '{}' has no exported member '{attr}'", m.name)); TType::Never
         }
         TType::Type(inner) => resolve_class_obj_attr(inner, attr, err_node, ctx),
@@ -121,7 +123,7 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
     let bundle = collect_class_bundle(&inner_res, &ctx.type_env);
     if let Some(mut ty) = lookup_bundle_attr(&bundle, attr, true)
     {
-        if bundle.class_methods.contains(attr) && !c.type_params.is_empty() && c.type_args.is_empty()
+        if (bundle.class_methods.contains(attr) || bundle.static_methods.contains(attr)) && !c.type_params.is_empty() && c.type_args.is_empty()
         {
             let mut gen_c = c.clone();
             gen_c.type_args = c.type_params.iter().map(|tp| TType::TypeVar { name: tp.clone(), bound: None }).collect();

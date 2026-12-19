@@ -110,14 +110,21 @@ fn extract_name_const<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a str, O
     None
 }
 
-/// Drop `dict_keys` invalidated by mutating/impure calls inside an `and` operand (`#197`).
-pub(super) fn invalidate_expr_dict_keys(root: &Expr, acc: &mut crate::analysis::narrowing::NarrowFacts)
+/// Drop `dict_keys` invalidated by mutating/impure calls inside an `and`/`or` operand (`#197`, `#222`).
+pub(super) fn invalidate_expr_dict_keys(
+    root: &Expr, acc: &mut crate::analysis::narrowing::NarrowFacts,
+    ctx_mut: Option<&dyn Fn(&Expr, &str) -> bool>,
+)
 {
     if acc.dict_keys.is_empty() { return; }
     let (mut vars, mut dicts) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     crate::analysis::_flow_merge::walk_expr_mutations(root, &mut vars, &mut dicts, true);
     for d in &dicts { acc.dict_keys.remove(d); }
-    if expr_has_impure_call(root) { acc.dict_keys.clear(); }
+    if let Some(check_d) = ctx_mut
+    {
+        acc.dict_keys.retain(|d, _| !check_d(root, d));
+    }
+    else if expr_has_impure_call(root) { acc.dict_keys.clear(); }
 }
 
 fn expr_has_impure_call(expr: &Expr) -> bool

@@ -73,7 +73,7 @@ fn merge_base(base: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, acc: &mu
     }
 }
 
-fn collect_public_members_full(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> MemberBundle
+pub(crate) fn collect_public_members_full(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> MemberBundle
 {
     let mut acc: MemberBundle = (HashMap::new(), HashMap::new(), BTreeSet::new());
     match ty

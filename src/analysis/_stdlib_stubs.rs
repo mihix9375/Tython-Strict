@@ -69,6 +69,8 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
         {
             let ko = |n: &str, t: TType| ParamType::with_kind(n, t, true, ParamKind::KwOnly);
             m.vs(&["dataclass", "replace", "InitVar", "KW_ONLY"], &TType::Unknown);
+            m.ty("KW_ONLY", TType::TypeRef("__dc_KW_ONLY__".into()));
+            m.ty("InitVar", TType::TypeRef("__dc_InitVar__".into()));
             m.f("field", vec![ko("default", TType::Unknown), ko("default_factory", TType::Unknown), ko("init", TType::bool()), ko("repr", TType::bool()), ko("hash", TType::Unknown), ko("compare", TType::bool()), ko("metadata", TType::Unknown), ko("kw_only", TType::bool())], TType::Unknown);
             m.f("asdict", vec![p("obj", TType::Unknown, false)], TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)));
             m.f("astuple", vec![p("obj", TType::Unknown, false)], TType::Tuple { elems: vec![TType::Unknown], variadic: true });
