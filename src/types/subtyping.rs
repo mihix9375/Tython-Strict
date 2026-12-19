@@ -134,7 +134,7 @@ pub(crate) fn is_assignable_inner(
         (TType::Class(sc), TType::Class(dc)) =>
         {
             let mut seen = BTreeSet::new();
-            is_subclass(sc, dc, env, &mut seen)
+            is_subclass(sc, dc, env, &mut seen, visited)
         }
         (TType::Super(a), TType::Super(b)) => a == b,
         _ => collection_assignable(&src, &dst, env, visited),

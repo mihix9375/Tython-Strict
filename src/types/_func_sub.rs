@@ -61,6 +61,7 @@ pub fn func_assignable(
 ) -> bool
 {
     if !is_assignable_inner(&effective_ret(src), &effective_ret(dst), env, visited) { return false; }
+    if src.any_params || dst.any_params { return true; }
     let sv = build_view(src);
     let dv = build_view(dst);
     let mut satisfied = vec![false; src.params.len()];

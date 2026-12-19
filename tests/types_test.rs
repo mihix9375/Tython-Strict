@@ -23,12 +23,15 @@ fn make_class(name: &str) -> ClassType
         static_methods: BTreeSet::new(),
         class_methods: BTreeSet::new(),
         is_frozen: false,
+        type_args: vec![],
+        is_dataclass: false,
+        match_args: None,
     }
 }
 
 fn make_fn(params: Vec<ParamType>, ret: TType, is_async: bool) -> FuncType
 {
-    FuncType { params, ret: Box::new(ret), type_params: vec![], is_async }
+    FuncType { params, ret: Box::new(ret), type_params: vec![], is_async, any_params: false }
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub type NodeId = usize;
 pub enum FStringPart
 {
     Literal(String),
+    NamedUnicode(String),
     Interp
     {
         expr: Box<Expr>,
@@ -107,7 +108,7 @@ pub enum ExprKind
     SetComp { elt: Box<Expr>, generators: Vec<Comprehension> },
     GeneratorExp { elt: Box<Expr>, generators: Vec<Comprehension> },
     DictComp { key: Box<Expr>, value: Box<Expr>, generators: Vec<Comprehension> },
-    Lambda { params: Vec<String>, body: Box<Expr> },
+    Lambda { params: Vec<ParamNode>, body: Box<Expr> },
     Await(Box<Expr>),
     Starred(Box<Expr>),
     NamedExpr { target: String, value: Box<Expr> },

@@ -85,8 +85,17 @@ pub(super) fn lex_number(cur: &mut LexCursor<'_>) -> Result<Token, Diagnostic>
     while matches!(cur.peek(), Some(c) if c.is_ascii_digit() || c == '_') { cur.advance(); }
     if cur.peek() == Some('.') && !cur.starts_with("...")
     {
-        let after = cur.src[cur.pos + 1..].chars().next();
+        let tail = &cur.src[cur.pos + 1..];
+        let after = tail.chars().next();
+        let mut ti = tail.chars();
+        let starts_exp = matches!(ti.next(), Some('e' | 'E')) && match ti.next()
+        {
+            Some('+' | '-') => ti.next().is_some_and(|c| c.is_ascii_digit()),
+            Some(c) => c.is_ascii_digit(),
+            None => false,
+        };
         if after.is_some_and(|c| c.is_ascii_digit())
+            || starts_exp
             || !after.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         {
             is_float = true;
@@ -106,6 +115,10 @@ pub(super) fn lex_number(cur: &mut LexCursor<'_>) -> Result<Token, Diagnostic>
             cur.advance();
         }
         if !has_exp { return Err(cur.err(s_line, s_col, "Invalid exponent in float literal")); }
+    }
+    if matches!(cur.peek(), Some('j' | 'J'))
+    {
+        return Err(cur.err(s_line, s_col, "Complex literals are not supported yet"));
     }
     let lexeme = cur.src[s_pos..cur.pos].to_string();
     let clean: String = lexeme.chars().filter(|&c| c != '_').collect();

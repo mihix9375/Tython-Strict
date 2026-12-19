@@ -75,66 +75,44 @@ pub fn py_repr_literal(val: &LiteralVal) -> String
     }
 }
 
-/// Format an `ExprKind::FString` as a Python 3.12+ `f"..."` literal.
+/// Format an `ExprKind::FString` as a Python 3.12+ `f"..."` literal (`#67`, `#94`).
 pub fn emit_fstring(parts: &[FStringPart]) -> String
 {
-    let mut out = String::from("f\"");
+    let has_dq = parts.iter().any(|p| matches!(p, FStringPart::Interp { fmt_spec: Some(s), .. } if s.contains('"')));
+    let has_sq = parts.iter().any(|p| matches!(p, FStringPart::Interp { fmt_spec: Some(s), .. } if s.contains('\'')));
+    let quote = if has_dq && !has_sq { '\'' } else { '"' };
+    let mut out = format!("f{quote}");
     for part in parts
     {
         match part
         {
-            FStringPart::Literal(lit) => emit_fstring_lit(lit, &mut out),
+            FStringPart::Literal(lit) => emit_fstring_lit(lit, quote, &mut out),
+            FStringPart::NamedUnicode(raw) => out.push_str(raw),
             FStringPart::Interp { expr, conversion, fmt_spec } =>
             {
                 let mut rendered = emit_expr(expr);
-                if matches!(&expr.kind, ExprKind::Lambda { .. })
-                {
-                    rendered = format!("({rendered})");
-                }
+                if matches!(&expr.kind, ExprKind::Lambda { .. }) { rendered = format!("({rendered})"); }
                 out.push('{');
                 if rendered.starts_with('{') { out.push(' '); }
                 out.push_str(&rendered);
                 if rendered.ends_with('}') { out.push(' '); }
                 if let Some(conv) = conversion { out.push('!'); out.push(*conv); }
-                if let Some(spec) = fmt_spec
-                {
-                    out.push(':');
-                    out.push_str(spec);
-                }
+                if let Some(spec) = fmt_spec { out.push(':'); out.push_str(spec); }
                 out.push('}');
             }
         }
     }
-    out.push('"');
+    out.push(quote);
     out
 }
 
-fn emit_fstring_lit(lit: &str, out: &mut String)
+fn emit_fstring_lit(lit: &str, quote: char, out: &mut String)
 {
-    let bytes = lit.as_bytes();
-    let mut i = 0;
-    while i < bytes.len()
+    for ch in lit.chars()
     {
-        if lit[i..].starts_with("\\N{")
-        {
-            if let Some(rel) = lit[i + 3..].find('}')
-            {
-                let name = &lit[i + 3..i + 3 + rel];
-                let valid = !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-');
-                if valid
-                {
-                    out.push_str(&lit[i..=i + 3 + rel]);
-                    i += 4 + rel;
-                    continue;
-                }
-            }
-        }
-        let ch = lit[i..].chars().next().unwrap_or('\0');
         if ch == '{' { out.push_str("{{"); }
         else if ch == '}' { out.push_str("}}"); }
-        else { push_escaped_char(out, ch, '"', false); }
-        i += ch.len_utf8();
+        else { push_escaped_char(out, ch, quote, false); }
     }
 }
 

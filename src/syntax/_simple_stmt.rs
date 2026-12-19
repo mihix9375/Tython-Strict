@@ -9,12 +9,39 @@ use crate::syntax::_stmt_extra::{
 use crate::syntax::ast::{NodeId, Stmt, StmtKind, VarKind};
 use crate::syntax::expr_parser::parse_expr_or_tuple;
 use crate::syntax::stmt_parser::Parser;
-use crate::syntax::token::{find_top_level_op, Span, Token};
+use crate::syntax::token::{find_top_level_op, split_top_level, Span, Token};
 use crate::syntax::type_parser::parse_type_tokens;
 
 const ASSIGN_OPS: &[&str] = &[
     "=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "&=", "|=", "^=", ">>=", "<<=", "@=",
 ];
+
+/// Parse one or more `;`-separated simple statements from a single logical line.
+pub(super) fn parse_simple_stmts(
+    parser: &mut Parser<'_>,
+    line_toks: &[Token],
+) -> Result<Vec<Stmt>, Vec<Diagnostic>>
+{
+    let mut groups = split_top_level(line_toks, ";");
+    if groups.len() == 1 { return parse_simple_stmt(parser, groups[0]).map(|s| vec![s]); }
+    if groups.last().is_some_and(|g| g.is_empty()) { groups.pop(); }
+    let mut out = Vec::with_capacity(groups.len());
+    for (idx, grp) in groups.into_iter().enumerate()
+    {
+        if grp.is_empty()
+        {
+            let sp = line_toks[0].span;
+            return Err(vec![Diagnostic::error(parser.filename, sp.line, sp.col, "TY001", "Empty statement before ';'")]);
+        }
+        if idx > 0 && matches!(grp[0].lexeme.as_str(), "if" | "elif" | "else" | "while" | "for" | "try" | "except" | "finally" | "with" | "def" | "class" | "async" | "interface")
+        {
+            let sp = grp[0].span;
+            return Err(vec![Diagnostic::error(parser.filename, sp.line, sp.col, "TY001", format!("Compound statement '{}' not allowed after ';'", grp[0].lexeme))]);
+        }
+        out.push(parse_simple_stmt(parser, grp)?);
+    }
+    Ok(out)
+}
 
 /// Parse a single non-compound statement.
 pub(super) fn parse_simple_stmt(
@@ -30,7 +57,9 @@ pub(super) fn parse_simple_stmt(
 
     if kw == "yield"
     {
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "'yield' is not supported yet")]);
+        let msg = if toks.get(1).is_some_and(|t| t.is_ident("from")) { "'yield from' is not supported yet" }
+        else { "'yield' is not supported yet" };
+        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", msg)]);
     }
     if matches!(kw, "pass" | "break" | "continue")
     {

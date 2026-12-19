@@ -2,11 +2,12 @@
 
 use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
-use crate::syntax::ast::{BinOp, CmpOp, Expr, ExprKind, UnaryOp};
+use crate::syntax::ast::{BinOp, Expr, ExprKind, UnaryOp};
 use crate::types::format::format_type;
 use crate::types::subtyping::resolve_type;
-use crate::types::typesys::{make_union, LiteralVal, Primitive, TType};
+use crate::types::typesys::{make_union, FieldSpec, LiteralVal, Primitive, TType, TypedDictShape};
+
+pub(crate) use crate::analysis::_cmp_check::check_compare;
 
 /// Widen `TType::Literal` to its underlying primitive type for operator checks.
 pub(crate) fn widen_literal(ty: &TType) -> TType
@@ -20,7 +21,7 @@ pub(crate) fn widen_literal(ty: &TType) -> TType
     }
 }
 
-fn flatten_members(ty: &TType) -> Vec<TType>
+pub(super) fn flatten_members(ty: &TType) -> Vec<TType>
 {
     match ty
     {
@@ -29,7 +30,7 @@ fn flatten_members(ty: &TType) -> Vec<TType>
     }
 }
 
-fn check_usable(ty: &TType, expr: &Expr, ctx: &mut CheckContext, op_desc: &str) -> Option<TType>
+pub(super) fn check_usable(ty: &TType, expr: &Expr, ctx: &mut CheckContext, op_desc: &str) -> Option<TType>
 {
     let res = resolve_type(ty, &ctx.type_env);
     if matches!(res, TType::Never) { return None; }
@@ -70,7 +71,7 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     make_union(out)
 }
 
-fn is_num(ty: &TType) -> bool { matches!(ty, TType::Primitive(Primitive::Int | Primitive::Float)) }
+pub(super) fn is_num(ty: &TType) -> bool { matches!(ty, TType::Primitive(Primitive::Int | Primitive::Float)) }
 
 fn is_nonneg_int_literal(mut expr: &Expr) -> bool
 {
@@ -151,39 +152,44 @@ fn bin_single(op: BinOp, lt: &TType, rt: &TType, right_expr: &Expr) -> Option<TT
         | (BinOp::Mult, TType::Primitive(Primitive::Int), TType::Primitive(Primitive::Bytes)) => Some(TType::bytes()),
         (BinOp::Mult, TType::List(_), TType::Primitive(Primitive::Int)) => Some(lt.clone()),
         (BinOp::Mult, TType::Primitive(Primitive::Int), TType::List(_)) => Some(rt.clone()),
+        (BinOp::Mult, TType::Tuple { elems, .. }, TType::Primitive(Primitive::Int))
+        | (BinOp::Mult, TType::Primitive(Primitive::Int), TType::Tuple { elems, .. }) =>
+        {
+            if elems.is_empty() { Some(TType::Tuple { elems: Vec::new(), variadic: false }) }
+            else { Some(TType::Tuple { elems: vec![make_union(elems.clone())], variadic: true }) }
+        }
         (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, TType::Set(le), TType::Set(re)) =>
         {
             Some(TType::Set(Box::new(make_union(vec![(**le).clone(), (**re).clone()]))))
+        }
+        (BinOp::Sub, TType::Set(le), TType::Set(_)) => Some(TType::Set(le.clone())),
+        (BinOp::BitOr, TType::Dict(lk, lv), TType::Dict(rk, rv)) =>
+        {
+            Some(TType::Dict(Box::new(make_union(vec![(**lk).clone(), (**rk).clone()])), Box::new(make_union(vec![(**lv).clone(), (**rv).clone()]))))
+        }
+        (BinOp::BitOr, TType::TypedDict(ls), TType::TypedDict(rs)) => Some(merge_td_shapes(ls, rs)),
+        (BinOp::BitOr, TType::Dict(dk, dv), TType::TypedDict(s))
+        | (BinOp::BitOr, TType::TypedDict(s), TType::Dict(dk, dv)) =>
+        {
+            let mut vs = vec![(**dv).clone()];
+            for f in &s.fields { vs.push(f.ty.clone()); }
+            Some(TType::Dict(Box::new(make_union(vec![(**dk).clone(), TType::str()])), Box::new(make_union(vs))))
         }
         _ => None,
     }
 }
 
-/// Type-check comparison chains (`==`, `!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`, `in`, `not in`).
-pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], expr: &Expr, ctx: &mut CheckContext) -> TType
+fn merge_td_shapes(ls: &TypedDictShape, rs: &TypedDictShape) -> TType
 {
-    let mut prev_t = check_expr(left, ctx, None);
-    for (op, comp) in ops.iter().zip(comparators.iter())
+    let mut fields: Vec<FieldSpec> = ls.fields.clone();
+    for rf in &rs.fields
     {
-        let comp_t = check_expr(comp, ctx, None);
-        if matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)
+        if let Some(lf) = fields.iter_mut().find(|f| f.name == rf.name)
         {
-            if let (Some(lr), Some(rr)) = (check_usable(&prev_t, expr, ctx, "compare"), check_usable(&comp_t, comp, ctx, "compare"))
-            {
-                let ok = flatten_members(&lr).iter().all(|lm|
-                {
-                    let lw = widen_literal(lm);
-                    flatten_members(&rr).iter().all(|rm|
-                    {
-                        let rw = widen_literal(rm);
-                        (is_num(&lw) && is_num(&rw)) || (lw == rw && matches!(lw, TType::Primitive(p) if p != Primitive::None))
-                    })
-                });
-                if !ok { ctx.expr_error(expr, "TY204", format!("Cannot compare '{}' and '{}'", format_type(&lr), format_type(&rr))); }
-            }
+            lf.ty = if rf.required { rf.ty.clone() } else { make_union(vec![lf.ty.clone(), rf.ty.clone()]) };
+            lf.required |= rf.required;
         }
-        else if matches!(op, CmpOp::In | CmpOp::NotIn) { check_usable(&comp_t, comp, ctx, "check membership in"); }
-        prev_t = comp_t;
+        else { fields.push(rf.clone()); }
     }
-    TType::bool()
+    TType::TypedDict(TypedDictShape { name: None, fields })
 }

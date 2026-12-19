@@ -56,9 +56,13 @@ pub fn parse_expr_or_tuple(
         return Err(vec![Diagnostic::error(filename, 1, 1, "TY001", "Expected expression")]);
     }
     let mut c = TokCursor::new(tokens, filename, next_id, "Unexpected end of expression");
-    let first = parse_single_expr(&mut c)?;
+    let first = parse_tuple_item(&mut c)?;
     if !c.match_op(",")
     {
+        if matches!(first.kind, ExprKind::Starred(_))
+        {
+            return Err(vec![Diagnostic::error(filename, first.span.line, first.span.col, "TY001", "Starred expression requires a tuple")]);
+        }
         if !c.at_end()
         {
             let tok = c.peek()?;
@@ -70,7 +74,7 @@ pub fn parse_expr_or_tuple(
     let mut items = vec![first];
     while !c.at_end()
     {
-        items.push(parse_single_expr(&mut c)?);
+        items.push(parse_tuple_item(&mut c)?);
         if !c.match_op(",") { break; }
     }
     if !c.at_end()
@@ -81,6 +85,18 @@ pub fn parse_expr_or_tuple(
     let span = start.to(c.prev_span());
     let id = c.alloc();
     Ok(Expr { id, span, kind: ExprKind::Tuple(items) })
+}
+
+fn parse_tuple_item(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+{
+    if c.match_op("*")
+    {
+        let star_span = c.prev_span();
+        let inner = parse_single_expr(c)?;
+        let id = c.alloc();
+        return Ok(Expr { id, span: star_span.to(inner.span), kind: ExprKind::Starred(Box::new(inner)) });
+    }
+    parse_single_expr(c)
 }
 
 pub(super) fn parse_single_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>

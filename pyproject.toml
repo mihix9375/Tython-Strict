@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tython-strict"
-version = "0.2.1"
+version = "0.2.2"
 description = "Strict TypeScript-like typed superset transpiler, checker, and LSP written in Rust"
 readme = "README.md"
 license = "MIT"

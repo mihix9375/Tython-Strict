@@ -54,14 +54,14 @@ impl<'a, 'b> WalkCtx<'a, 'b>
             StmtKind::Del { targets } => self.exprs(targets),
             StmtKind::Assign { target, value, .. } => { self.expr(target); self.expr(value); }
             StmtKind::AssignChain { targets, value } => { self.exprs(targets); self.expr(value); }
-            StmtKind::With { items, body } =>
+            StmtKind::With { items, body, .. } =>
             {
                 for it in items { self.expr(&it.context); if let Some(t) = &it.target { self.expr(t); } }
                 self.stmts(body);
             }
             StmtKind::If { test, body, orelse } => { self.expr(test); self.stmts(body); self.stmts(orelse); }
-            StmtKind::While { test, body } => { self.expr(test); self.stmts(body); }
-            StmtKind::For { target, iter_expr, body, orelse } =>
+            StmtKind::While { test, body, orelse } => { self.expr(test); self.stmts(body); self.stmts(orelse); }
+            StmtKind::For { target, iter_expr, body, orelse, .. } =>
             {
                 self.expr(target); self.expr(iter_expr); self.stmts(body); self.stmts(orelse);
             }

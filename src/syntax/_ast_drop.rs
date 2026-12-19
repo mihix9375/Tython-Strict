@@ -33,7 +33,12 @@ fn push_expr_children(kind: ExprKind, exprs: &mut Vec<Expr>)
         {
             for part in parts { if let FStringPart::Interp { expr, .. } = part { exprs.push(*expr); } }
         }
-        ExprKind::Unary { operand, .. } | ExprKind::Lambda { body: operand, .. } => exprs.push(*operand),
+        ExprKind::Unary { operand, .. } => exprs.push(*operand),
+        ExprKind::Lambda { params, body } =>
+        {
+            for p in params { if let Some(d) = p.default { exprs.push(d); } }
+            exprs.push(*body);
+        }
         ExprKind::Await(inner) | ExprKind::Starred(inner) => exprs.push(*inner),
         ExprKind::Attribute { value, .. } | ExprKind::NamedExpr { value, .. } => exprs.push(*value),
         ExprKind::Binary { left, right, .. } => { exprs.push(*left); exprs.push(*right); }

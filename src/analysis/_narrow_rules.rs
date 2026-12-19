@@ -1,10 +1,12 @@
 //! Comparison and `isinstance` narrowing rules for `analysis::narrowing`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
-use crate::syntax::ast::{CmpOp, Expr, ExprKind, UnaryOp};
-use crate::types::subtyping::{is_assignable, narrow_none, resolve_type, TypeEnv};
+use crate::syntax::ast::{Expr, ExprKind, UnaryOp};
+use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, LiteralVal, Primitive, TType};
+
+pub(super) use crate::analysis::_narrow_cmp::narrow_compare_parts;
 
 /// Return a canonical key string for simple dict lookup expressions (`x in d`).
 pub fn canonical_key(expr: &Expr) -> Option<String>
@@ -78,7 +80,14 @@ pub fn filter_type(cur: &TType, target: &TType, env: &TypeEnv, keep: bool) -> TT
     if let TType::Union(ts) = target
     {
         if keep { return make_union(ts.iter().map(|m| filter_type(cur, m, env, true)).collect()); }
-        return ts.iter().fold(cur.clone(), |acc, m| filter_type(&acc, m, env, false));
+        let mut acc = cur.clone();
+        for _ in 0..=ts.len()
+        {
+            let next = ts.iter().fold(acc.clone(), |a, m| filter_type(&a, m, env, false));
+            if next == acc { break; }
+            acc = next;
+        }
+        return acc;
     }
     let (cur_r, tgt_r) = (resolve_type(cur, env), resolve_type(target, env));
     if let TType::TypeVar { bound, .. } = &cur_r
@@ -106,83 +115,4 @@ pub fn filter_type(cur: &TType, target: &TType, env: &TypeEnv, keep: bool) -> TT
         else { TType::Never }
     }
     else if is_assignable(&cur_r, &tgt_r, env) { TType::Never } else { cur.clone() }
-}
-
-pub(super) type CmpNarrowParts = (
-    HashMap<String, TType>, HashMap<String, TType>,
-    HashMap<String, BTreeSet<String>>, HashMap<String, BTreeSet<String>>,
-);
-
-fn empty_cmp() -> CmpNarrowParts { (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new()) }
-
-/// Return `(then_vt, else_vt, then_dk, else_dk)` from a single comparison expression.
-pub(super) fn narrow_compare_parts(cmp: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, type_env: &TypeEnv) -> CmpNarrowParts
-{
-    let ExprKind::Compare { left, ops, comparators } = &cmp.kind else { return empty_cmp(); };
-    if ops.len() != 1 || comparators.len() != 1 { return empty_cmp(); }
-    let (op, right) = (ops[0], &comparators[0]);
-    if matches!(op, CmpOp::In | CmpOp::NotIn)
-    {
-        if let (ExprKind::Name(dict_name), Some(key)) = (&right.kind, canonical_key(left))
-        {
-            let dk = HashMap::from([(dict_name.clone(), BTreeSet::from([key]))]);
-            return if op == CmpOp::In { (HashMap::new(), HashMap::new(), dk, HashMap::new()) }
-            else { (HashMap::new(), HashMap::new(), HashMap::new(), dk) };
-        }
-        return empty_cmp();
-    }
-    let Some((var_name, val_opt)) = extract_name_const(left, right) else { return empty_cmp(); };
-    let Some(cur) = lookup_var(var_name) else { return empty_cmp(); };
-    let cur_res = resolve_type(&cur, type_env);
-    if val_opt.is_none() && matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::Eq | CmpOp::NotEq)
-    {
-        let is_eq = matches!(op, CmpOp::Is | CmpOp::Eq);
-        return (
-            HashMap::from([(var_name.to_string(), narrow_none(&cur_res, is_eq))]),
-            HashMap::from([(var_name.to_string(), narrow_none(&cur_res, !is_eq))]),
-            HashMap::new(), HashMap::new(),
-        );
-    }
-    if let Some(lit_val) = val_opt
-    {
-        if matches!(op, CmpOp::Eq | CmpOp::NotEq)
-        {
-            let lit = TType::Literal(lit_val);
-            let mut pos = filter_type(&cur_res, &lit, type_env, true);
-            if pos == TType::Never && is_assignable(&lit, &cur_res, type_env) { pos = lit.clone(); }
-            let mut neg = filter_type(&cur_res, &lit, type_env, false);
-            if neg == TType::Never && !matches!(cur_res, TType::Literal(_)) { neg = cur_res; }
-            let (then_t, else_t) = if op == CmpOp::Eq { (pos, neg) } else { (neg, pos) };
-            return (
-                HashMap::from([(var_name.to_string(), then_t)]),
-                HashMap::from([(var_name.to_string(), else_t)]),
-                HashMap::new(), HashMap::new(),
-            );
-        }
-    }
-    empty_cmp()
-}
-
-fn extract_const(expr: &Expr) -> Option<Option<LiteralVal>>
-{
-    match &expr.kind
-    {
-        ExprKind::NoneLit => Some(None),
-        ExprKind::Bool(b) => Some(Some(LiteralVal::Bool(*b))),
-        ExprKind::Int(n) => n.parse::<i128>().ok().map(|v| Some(LiteralVal::Int(v))),
-        ExprKind::Str(s) => Some(Some(LiteralVal::Str(s.clone()))),
-        ExprKind::Unary { op: UnaryOp::Neg, operand } => match &operand.kind
-        {
-            ExprKind::Int(n) => format!("-{n}").parse::<i128>().ok().map(|v| Some(LiteralVal::Int(v))),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn extract_name_const<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a str, Option<LiteralVal>)>
-{
-    if let (Some(n), Some(c)) = (extract_var_name(left), extract_const(right)) { return Some((n, c)); }
-    if let (Some(n), Some(c)) = (extract_var_name(right), extract_const(left)) { return Some((n, c)); }
-    None
 }

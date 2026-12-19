@@ -44,6 +44,7 @@ pub fn resolve_type_node(
     {
         TypeNode::Literal { value, .. } => TType::Literal(value.clone()),
         TypeNode::Ellipsis { span, .. } => { err(diagnostics, filename, *span, "Unexpected '...' in type".into()); TType::Unknown }
+        TypeNode::EmptyTuple { .. } => TType::Tuple { elems: Vec::new(), variadic: false },
         TypeNode::Union { members, .. } => make_union(resolve_list(members, type_env, diagnostics, filename, type_params)),
         TypeNode::DictShape { fields, .. } =>
         {
@@ -54,17 +55,15 @@ pub fn resolve_type_node(
         }
         TypeNode::Callable { params, ret, .. } =>
         {
-            let ps = if params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. })
-            {
-                vec![ParamType::with_kind("*args", TType::Unknown, true, ParamKind::VarArgs)]
-            }
+            let any_params = params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. });
+            let ps = if any_params { Vec::new() }
             else
             {
                 resolve_list(params, type_env, diagnostics, filename, type_params).into_iter().enumerate()
                     .map(|(i, ty)| ParamType::with_kind(format!("p{i}"), ty, false, ParamKind::PosOnly)).collect()
             };
             let rt = resolve_type_node(ret, type_env, diagnostics, filename, type_params, None);
-            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false })
+            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params })
         }
         TypeNode::Named { name, args, span, .. } => resolve_named(name, args, *span, type_env, diagnostics, filename, type_params),
     }
@@ -150,7 +149,9 @@ fn resolve_unary_generic(
     let is_unary = matches!(
         name,
         "list" | "typing.List" | "set" | "typing.Set" | "type" | "typing.Type"
-        | "Iterable" | "typing.Iterable" | "Iterator" | "typing.Iterator" | "DictView" | "Awaitable" | "typing.Awaitable"
+        | "Iterable" | "typing.Iterable" | "collections.abc.Iterable"
+        | "Iterator" | "typing.Iterator" | "collections.abc.Iterator"
+        | "DictView" | "Awaitable" | "typing.Awaitable" | "collections.abc.Awaitable"
     );
     if !is_unary { return None; }
     if args.len() != 1 { err(diagnostics, filename, span, format!("{name} requires exactly 1 type argument")); return Some(TType::Unknown); }
@@ -164,8 +165,8 @@ fn resolve_unary_generic(
         "list" | "typing.List" => TType::List(Box::new(elem)),
         "set" | "typing.Set" => TType::Set(Box::new(elem)),
         "type" | "typing.Type" => TType::Type(Box::new(elem)),
-        "Iterable" | "typing.Iterable" => TType::Iterable(Box::new(elem)),
-        "Iterator" | "typing.Iterator" => TType::Iterator(Box::new(elem)),
+        "Iterable" | "typing.Iterable" | "collections.abc.Iterable" => TType::Iterable(Box::new(elem)),
+        "Iterator" | "typing.Iterator" | "collections.abc.Iterator" => TType::Iterator(Box::new(elem)),
         "DictView" => TType::DictView(Box::new(elem)),
         _ => TType::Awaitable(Box::new(elem)),
     })

@@ -5,7 +5,9 @@ use tython::types::TType;
 
 fn codes(src: &str) -> Vec<String>
 {
-    check_source(src, "test.typy").diagnostics.into_iter().map(|d| d.code).collect()
+    check_source(src, "test.typy").diagnostics.into_iter()
+        .filter(|d| d.severity == tython::diagnostics::Severity::Error)
+        .map(|d| d.code).collect()
 }
 
 #[test]

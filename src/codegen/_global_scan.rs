@@ -123,7 +123,7 @@ impl ScopeScan
             StmtKind::Del { targets } => for t in targets { scan_target(self, t, false); },
             StmtKind::Global(ns) => self.explicit_globals.extend(ns.iter().cloned()),
             StmtKind::Nonlocal(ns) => self.explicit_nonlocals.extend(ns.iter().cloned()),
-            StmtKind::With { items, body } =>
+            StmtKind::With { items, body, .. } =>
             {
                 for it in items
                 {
@@ -132,20 +132,19 @@ impl ScopeScan
                 }
                 self.scan_stmts(body);
             }
-            StmtKind::For { target, iter_expr, body, orelse } =>
+            StmtKind::For { target, iter_expr, body, orelse, .. } =>
             {
                 scan_target(self, target, true);
                 scan_expr(self, iter_expr);
                 self.scan_stmts(body);
                 self.scan_stmts(orelse);
             }
-            StmtKind::If { test, body, orelse } =>
+            StmtKind::If { test, body, orelse } | StmtKind::While { test, body, orelse } =>
             {
                 scan_expr(self, test);
                 self.scan_stmts(body);
                 self.scan_stmts(orelse);
             }
-            StmtKind::While { test, body } => { scan_expr(self, test); self.scan_stmts(body); }
             StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
                 self.scan_stmts(body);
@@ -154,8 +153,8 @@ impl ScopeScan
                     if let Some(exc) = &h.exc_type { scan_expr(self, exc); }
                     if let Some(nm) = &h.name
                     {
+                        self.hard_locals.insert(nm.clone());
                         self.assigned.insert(nm.clone());
-                        self.soft_bindings.insert(nm.clone());
                     }
                     self.scan_stmts(&h.body);
                 }

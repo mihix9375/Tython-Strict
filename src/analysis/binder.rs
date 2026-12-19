@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::analysis::_decl_bind::{resolve_class_full, resolve_func_type_full, resolve_interface};
 use crate::analysis::_import_bind::bind_import_stmt;
+use crate::analysis::_import_probe::{contains_type_ref, has_unguarded_alias_cycle};
 use crate::analysis::module_loader::{real_file_path, CheckTypyFn, ModuleLoader};
 use crate::analysis::scope::{BindResult, ScopeTable, Symbol, SymbolKind};
 use crate::analysis::type_resolve::resolve_type_node;
@@ -53,21 +54,6 @@ fn decl_name(stmt: &Stmt) -> Option<(&str, bool, bool)>
         | StmtKind::ClassDef { name, is_private, .. } => Some((name.as_str(), *is_private, false)),
         StmtKind::FuncDef { name, is_private, .. } => Some((name.as_str(), *is_private, true)),
         _ => None,
-    }
-}
-
-fn contains_type_ref(ty: &TType) -> bool
-{
-    match ty
-    {
-        TType::TypeRef(_) => true,
-        TType::List(e) | TType::Set(e) | TType::Iterable(e) | TType::Iterator(e)
-        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_type_ref(e),
-        TType::Dict(k, v) => contains_type_ref(k) || contains_type_ref(v),
-        TType::Tuple { elems, .. } | TType::Union(elems) => elems.iter().any(contains_type_ref),
-        TType::TypedDict(s) => s.fields.iter().any(|f| contains_type_ref(&f.ty)),
-        TType::Func(f) => f.params.iter().any(|p| contains_type_ref(&p.ty)) || contains_type_ref(&f.ret),
-        _ => false,
     }
 }
 
@@ -147,6 +133,21 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
                 let resolved = resolve_type_node(value, &type_env, &mut ignored, filename, &tp, Some(name));
                 type_env.insert(name.clone(), resolved.clone());
                 scopes.redefine(root_scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
+            }
+        }
+    }
+
+    for stmt in &module.body
+    {
+        if !primary_stmts.contains(&stmt.id) { continue; }
+        if let StmtKind::TypeAlias { name, is_private, .. } = &stmt.kind
+        {
+            let cyclic = type_env.get(name).is_some_and(|t| has_unguarded_alias_cycle(name, t, &type_env));
+            if cyclic
+            {
+                diagnostics.push(Diagnostic::error(filename, stmt.span.line, stmt.span.col, "TY102", format!("Type alias '{name}' refers to itself directly or through a union")));
+                type_env.insert(name.clone(), TType::Unknown);
+                scopes.redefine(root_scope, Symbol::new(name, TType::Unknown, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
             }
         }
     }

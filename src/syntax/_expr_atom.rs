@@ -3,12 +3,12 @@
 use crate::diagnostics::Diagnostic;
 use crate::syntax::_expr_coll::{parse_brace_expr, parse_list_expr, parse_paren_expr};
 use crate::syntax::_expr_postfix::{parse_call_args, parse_subscript_slice};
-use crate::syntax::_fstring::parse_fstring_parts;
+use crate::syntax::_fstring::{parse_fstring_parts, split_named_unicode_parts};
+pub(super) use crate::syntax::_lambda_parser::parse_lambda;
 use crate::syntax::_lex_esc::strip_py_quotes;
 use crate::syntax::_tok_cursor::TokCursor;
 use crate::syntax::ast::{Expr, ExprKind, FStringPart};
-use crate::syntax::expr_parser::parse_single_expr;
-use crate::syntax::token::{Span, TokenKind};
+use crate::syntax::token::TokenKind;
 
 /// Parse `atom` followed by zero or more `.attr`, `[slice]`, `(args)` suffixes.
 pub(super) fn parse_primary(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
@@ -96,13 +96,19 @@ pub(super) fn parse_leaf_atom(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnos
         return Ok(Expr { id, span: start, kind: ExprKind::Ellipsis });
     }
     if matches!(&tok.kind, TokenKind::Str { .. } | TokenKind::RawPyStr(_)) { return parse_str_chain(c); }
+    if matches!(&tok.kind, TokenKind::Bytes(_)) { return parse_bytes_chain(c); }
     let t = c.advance()?;
     let kind = match &t.kind
     {
         TokenKind::Ident(s) if s == "True" => ExprKind::Bool(true),
         TokenKind::Ident(s) if s == "False" => ExprKind::Bool(false),
         TokenKind::Ident(s) if s == "None" => ExprKind::NoneLit,
-        TokenKind::Ident(s) if s == "yield" => return Err(vec![c.err(t, "'yield' is not supported yet")]),
+        TokenKind::Ident(s) if s == "yield" =>
+        {
+            let msg = if c.peek_opt().is_some_and(|n| n.is_ident("from")) { "'yield from' is not supported yet" }
+            else { "'yield' is not supported yet" };
+            return Err(vec![c.err(t, msg)]);
+        }
         TokenKind::Ident(s) if !t.is_valid_ident() =>
         {
             return Err(vec![c.err(t, format!("Unexpected keyword '{s}' in expression"))]);
@@ -110,7 +116,6 @@ pub(super) fn parse_leaf_atom(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnos
         TokenKind::Ident(s) => ExprKind::Name(s.clone()),
         TokenKind::Int(v) => ExprKind::Int(v.clone()),
         TokenKind::Float(v) => ExprKind::Float(*v),
-        TokenKind::Bytes(v) => ExprKind::Bytes(v.clone()),
         _ => return Err(vec![c.err(t, format!("Unexpected token '{}' in expression", t.lexeme))]),
     };
     let id = c.alloc();
@@ -142,7 +147,7 @@ fn parse_str_chain(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
             TokenKind::RawPyStr(raw_src) =>
             {
                 is_any_raw_py = true;
-                parts.push(FStringPart::Literal(strip_py_quotes(raw_src)));
+                parts.extend(split_named_unicode_parts(&strip_py_quotes(raw_src)));
             }
             _ => {}
         }
@@ -156,34 +161,20 @@ fn parse_str_chain(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
     Ok(Expr { id, span, kind: ExprKind::Str(combined) })
 }
 
-/// Parse `lambda [p1, p2, ...]: body`.
-pub(super) fn parse_lambda(c: &mut TokCursor<'_>, start: Span) -> Result<Expr, Vec<Diagnostic>>
+fn parse_bytes_chain(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
-    let mut g = c.guard_depth(start)?;
-    let c = &mut *g;
-    let mut params = Vec::new();
-    if !c.match_op(":")
+    let start = c.peek()?.span;
+    let mut combined = String::new();
+    while let Some(nxt) = c.peek_opt()
     {
-        loop
+        if matches!(nxt.kind, TokenKind::Str { .. } | TokenKind::RawPyStr(_))
         {
-            let _ = c.match_op("**") || c.match_op("*");
-            let tok = c.peek()?;
-            if !tok.is_valid_ident()
-            {
-                return Err(vec![c.err(tok, "Expected lambda parameter name")]);
-            }
-            params.push(c.advance()?.lexeme.clone());
-            if c.match_op("=") { let _ = parse_single_expr(c)?; }
-            if c.match_op(",")
-            {
-                if c.peek()?.is_op(":") { break; }
-            }
-            else { break; }
+            return Err(vec![c.err(nxt, "Cannot mix bytes and nonbytes literals")]);
         }
-        c.expect_op(":")?;
+        let TokenKind::Bytes(v) = &nxt.kind else { break; };
+        combined.push_str(v);
+        c.advance()?;
     }
-    let body = Box::new(parse_single_expr(c)?);
-    let span = start.to(body.span);
     let id = c.alloc();
-    Ok(Expr { id, span, kind: ExprKind::Lambda { params, body } })
+    Ok(Expr { id, span: start.to(c.prev_span()), kind: ExprKind::Bytes(combined) })
 }

@@ -1,99 +1,48 @@
-//! Base class validation (`#7`) and inheritance soundness checks (`#13`, `#14`, `#15`, `#33`).
+//! Inheritance soundness checks (`#13`, `#14`, `#15`, `#33`, `#110`).
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::analysis::_decl_bind::expr_to_type_node;
-use crate::analysis::_pyi_types::expr_chain;
-use crate::analysis::builtins::{lookup_builtin_value, EXCEPTION_NAMES};
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
-use crate::analysis::scope::SymbolKind;
-use crate::analysis::type_resolve::resolve_type_node;
 use crate::analysis::type_subst::{collect_base_bundle, collect_concrete_bundle};
-use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind, SubscriptSlice};
+use crate::syntax::ast::{Stmt, StmtKind};
 use crate::syntax::token::Span;
 use crate::types::format::format_type;
 use crate::types::struct_sub::{func_assignable, strip_self_for};
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv, VisitedSet};
-use crate::types::typesys::{ClassType, FieldSpec, TType};
+use crate::types::typesys::{ClassType, FieldSpec, ParamType, TType};
 
-fn unwrap_base(ty: &TType, env: &TypeEnv) -> TType
-{
-    match resolve_type(ty, env) { TType::Type(inner) => resolve_type(&inner, env), other => other }
-}
+pub(crate) use crate::analysis::_base_bind::check_class_bases;
 
-/// Validate every base expression of a `ClassDef` (`#7`).
-pub(crate) fn check_class_bases(cls_name: &str, bases: &[Expr], tp: &[String], ctx: &mut CheckContext)
+/// Validate parameter and return annotations on `InterfaceDef` methods (`TY201`).
+pub(crate) fn check_interface_def(stmt: &Stmt, ctx: &mut CheckContext)
 {
-    let tp_set: BTreeSet<String> = tp.iter().cloned().collect();
-    for b in bases
+    let StmtKind::InterfaceDef { methods, .. } = &stmt.kind else { return; };
+    for m in methods
     {
-        match &b.kind
+        for (idx, p) in m.params.iter().enumerate()
         {
-            ExprKind::Name(id) => check_base_name(cls_name, id, b.span, ctx),
-            ExprKind::Attribute { .. } => if let Some(chain) = expr_chain(b)
-            {
-                if !matches!(chain.as_str(), "typing.Generic" | "typing.Protocol") { check_dotted_base(cls_name, &chain, b.span, ctx); }
-            }
-            else { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid base class expression"); },
-            ExprKind::Subscript { value, slice } =>
-            {
-                let Some(head) = expr_chain(value) else { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid generic base class"); continue; };
-                if matches!(head.as_str(), "Generic" | "typing.Generic") { continue; }
-                if head.contains('.') { check_dotted_base(cls_name, &head, b.span, ctx); } else { check_base_name(cls_name, &head, value.span, ctx); }
-                if let SubscriptSlice::Index(idx) = slice.as_ref()
-                {
-                    let items = match &idx.kind { ExprKind::Tuple(vs) => vs.as_slice(), _ => std::slice::from_ref(idx.as_ref()) };
-                    for item in items { if let Some(tn) = expr_to_type_node(item) { resolve_type_node(&tn, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &tp_set, None); } }
-                }
-            }
-            _ => { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid base class expression"); }
+            if idx == 0 && (p.name == "self" || p.name == "cls") { continue; }
+            if p.type_ann.is_none() { ctx.span_error(p.span, "TY201", format!("Parameter '{}' of method '{}' requires a type annotation", p.name, m.name)); }
         }
+        if m.ret.is_none() && m.name != "__init__" { ctx.span_error(m.span, "TY201", format!("Method '{}' requires a return annotation", m.name)); }
     }
 }
 
-fn check_base_name(cls_name: &str, id: &str, span: Span, ctx: &mut CheckContext)
+/// Validate `@prop.setter` and `@prop.deleter` against an existing `@property`.
+pub(super) fn check_prop_accessor(stmt: &Stmt, in_class: Option<&str>, setter_t: Option<&str>, deleter_t: Option<&str>, plen: usize, params: &[ParamType], ctx: &mut CheckContext)
 {
-    if id == cls_name { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); return; }
-    if matches!(id, "Generic" | "object") || EXCEPTION_NAMES.contains(&id) { return; }
-    if let Some(sym) = ctx.scopes.lookup(ctx.scope, id)
+    let Some(prop_n) = setter_t.or(deleter_t) else { return; };
+    let Some(cls_n) = in_class else { return; };
+    let Some(TType::Class(cls_t)) = ctx.type_env.get(cls_n) else { return; };
+    let Some(prop) = cls_t.properties.iter().find(|p| p.name == prop_n) else { ctx.span_error(stmt.span, "TY204", format!("No @property '{prop_n}' defined on class '{cls_n}'")); return; };
+    if setter_t.is_some()
     {
-        if !ctx.runtime_defined.contains(id) && matches!(sym.kind, SymbolKind::Class | SymbolKind::Interface | SymbolKind::Func | SymbolKind::Import)
+        if plen != 2 { ctx.span_error(stmt.span, "TY204", format!("Property setter '{prop_n}' must take (self, value)")); }
+        else if let Some(vt) = params.get(1).map(|p| &p.ty)
         {
-            ctx.span_error(span, "TY202", format!("Base class '{id}' referenced before definition"));
-            return;
+            if !is_assignable(&prop.ty, vt, &ctx.type_env) { ctx.span_error(stmt.span, "TY204", format!("Setter value '{}' incompatible with property '{}'", format_type(vt), format_type(&prop.ty))); }
         }
-        let bt = unwrap_base(&sym.ty, &ctx.type_env);
-        if !matches!(bt, TType::Class(_) | TType::Interface(_) | TType::Unknown)
-        {
-            ctx.span_error(span, "TY204", format!("Invalid base class '{id}' of type '{}'", format_type(&bt)));
-        }
-        return;
     }
-    if lookup_builtin_value(id).is_some() { ctx.span_error(span, "TY204", format!("Cannot inherit from built-in '{id}'")); }
-    else { ctx.span_error(span, "TY202", format!("Undeclared base class '{id}'")); }
-}
-
-fn check_dotted_base(cls_name: &str, chain: &str, span: Span, ctx: &mut CheckContext)
-{
-    let parts: Vec<&str> = chain.split('.').collect();
-    let Some(root) = parts.first() else { ctx.span_error(span, "TY202", format!("Undeclared base class '{chain}'")); return; };
-    let Some(sym) = ctx.scopes.lookup(ctx.scope, root) else { ctx.span_error(span, "TY202", format!("Undeclared base class '{chain}'")); return; };
-    if !ctx.runtime_defined.contains(*root) { ctx.span_error(span, "TY202", format!("Module '{root}' referenced before import")); return; }
-    let mut cur = resolve_type(&sym.ty, &ctx.type_env);
-    for part in &parts[1..]
-    {
-        let TType::Module(m) = cur else { ctx.span_error(span, "TY204", format!("Invalid base class '{chain}'")); return; };
-        if m.private_names.contains(*part) { ctx.span_error(span, "TY211", format!("Member '{part}' is private to module '{}'", m.name)); return; }
-        let Some((_, nt)) = m.types.iter().find(|(k, _)| k == part).or_else(|| m.members.iter().find(|(k, _)| k == part)) else
-        {
-            ctx.span_error(span, "TY204", format!("Module '{}' has no member '{part}'", m.name)); return;
-        };
-        cur = resolve_type(nt, &ctx.type_env);
-    }
-    let base_t = unwrap_base(&cur, &ctx.type_env);
-    if matches!(&base_t, TType::Class(c) if c.name == cls_name) { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); }
-    else if !matches!(base_t, TType::Class(_) | TType::Interface(_) | TType::Unknown) { ctx.span_error(span, "TY204", format!("Invalid base class '{chain}'")); }
 }
 
 fn has_cycle(target: &str, ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
@@ -105,7 +54,7 @@ fn has_cycle(target: &str, ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String
     c.bases.iter().any(|bn| has_cycle(target, &TType::TypeRef(bn.clone()), env, seen))
 }
 
-/// Enforce inheritance soundness (`#13` overrides, `#14` field invariance, `#15` privacy, `#33` interfaces).
+/// Enforce inheritance soundness (`#13` overrides, `#14` field invariance, `#15` privacy, `#33` interfaces, `#110` field/method).
 pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckContext)
 {
     let StmtKind::ClassDef { methods, fields, .. } = &stmt.kind else { return; };
@@ -143,6 +92,10 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
     for cf in &cls.attrs
     {
         let sp = f_spans.get(cf.name.as_str()).copied().unwrap_or(stmt.span);
+        if base_b.methods.contains_key(&cf.name)
+        {
+            ctx.span_error(sp, "TY204", format!("Field '{}' in '{}' cannot override base method", cf.name, cls.name));
+        }
         if let Some(pf) = base_b.attrs.get(&cf.name)
         {
             if !pf.is_private && cf.is_private { ctx.span_error(sp, "TY211", format!("Cannot redeclare public field '{}' as private", cf.name)); }
@@ -155,6 +108,10 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
     for cp in &cls.properties
     {
         let sp = m_spans.get(cp.name.as_str()).copied().unwrap_or(stmt.span);
+        if base_b.methods.contains_key(&cp.name)
+        {
+            ctx.span_error(sp, "TY204", format!("Property '{}' in '{}' cannot override base method", cp.name, cls.name));
+        }
         if let Some(pp) = base_b.properties.get(&cp.name)
         {
             if !pp.is_private && cp.is_private { ctx.span_error(sp, "TY211", format!("Cannot override public property '{}' as private", cp.name)); }

@@ -61,6 +61,23 @@ pub(crate) fn check_seq(kind: SeqKind, elts: &[Expr], expr: &Expr, ctx: &mut Che
 {
     let res_exp = expected.map(|e| narrow_none(&resolve_type(e, &ctx.type_env), false));
     if matches!(kind, SeqKind::Tuple) { return check_tuple_lit(elts, res_exp.as_ref(), ctx); }
+    if matches!(kind, SeqKind::List) && elts.len() == 1 && matches!(elts[0].kind, ExprKind::List(_)) && res_exp.is_none()
+    {
+        let mut depth = 0usize;
+        let mut cur = &elts[0];
+        let mut ids = Vec::new();
+        while let ExprKind::List(inner) = &cur.kind
+        {
+            if inner.len() != 1 { break; }
+            ids.push(cur.id);
+            depth += 1;
+            cur = &inner[0];
+        }
+        let mut t = check_expr(cur, ctx, None);
+        for id in ids.into_iter().rev() { t = TType::List(Box::new(t)); ctx.expr_types.insert(id, t.clone()); }
+        let _ = depth;
+        return TType::List(Box::new(t));
+    }
     let is_list = matches!(kind, SeqKind::List);
     if elts.is_empty()
     {

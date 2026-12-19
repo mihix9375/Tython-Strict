@@ -134,7 +134,7 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
     }
     if let Some(found) = ctx.lookup_var(id)
     {
-        if ctx.unassigned.contains(id) { ctx.expr_error(expr, "TY202", format!("Variable '{id}' may be unbound before assignment")); return TType::Never; }
+        if ctx.unassigned.contains(id) { ctx.expr_error(expr, "TY202", format!("Variable '{id}' may be unbound")); return TType::Never; }
         return found;
     }
     if let Some(builtin) = lookup_builtin_value(id) { return builtin; }

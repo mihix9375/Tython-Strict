@@ -11,6 +11,7 @@ use crate::types::typesys::{FuncType, TType};
 pub fn format_func(name: &str, fn_t: &FuncType) -> String
 {
     let pfx = if fn_t.is_async { "async def" } else { "def" };
+    if fn_t.any_params { return format!("{pfx} {name}(...) -> {}", format_type(&fn_t.ret)); }
     let params: Vec<String> = fn_t.params.iter()
         .map(|p| format!("{}: {}", p.name, format_type(&p.ty)))
         .collect();
@@ -120,7 +121,12 @@ fn find_decl_in_stmts(
                 if let Some(lbl) = find_decl_in_stmts(result, body, word, lineno, None) { return Some(lbl); }
                 if let Some(lbl) = find_decl_in_stmts(result, orelse, word, lineno, None) { return Some(lbl); }
             }
-            StmtKind::While { body, .. } | StmtKind::With { body, .. } =>
+            StmtKind::While { body, orelse, .. } =>
+            {
+                if let Some(lbl) = find_decl_in_stmts(result, body, word, lineno, None) { return Some(lbl); }
+                if let Some(lbl) = find_decl_in_stmts(result, orelse, word, lineno, None) { return Some(lbl); }
+            }
+            StmtKind::With { body, .. } =>
             {
                 if let Some(lbl) = find_decl_in_stmts(result, body, word, lineno, None) { return Some(lbl); }
             }

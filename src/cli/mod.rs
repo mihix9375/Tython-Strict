@@ -2,6 +2,7 @@
 
 mod _build_plan;
 mod _fs_run;
+mod _run_pkg;
 pub mod args;
 pub mod commands;
 

@@ -15,9 +15,10 @@ pub(super) fn is_target_expr(expr: &Expr, allow_unpack: bool) -> bool
         ExprKind::Name(_) | ExprKind::Attribute { .. } | ExprKind::Subscript { .. } => true,
         ExprKind::Tuple(items) | ExprKind::List(items) if allow_unpack =>
         {
-            items.iter().all(|e| is_target_expr(e, true))
+            items.iter().filter(|e| matches!(e.kind, ExprKind::Starred(_))).count() <= 1
+                && items.iter().all(|e| is_target_expr(e, true))
         }
-        ExprKind::Starred(inner) if allow_unpack => is_target_expr(inner, true),
+        ExprKind::Starred(inner) if allow_unpack => !matches!(inner.kind, ExprKind::Starred(_)) && is_target_expr(inner, true),
         _ => false,
     }
 }
@@ -26,6 +27,7 @@ pub(super) fn is_target_expr(expr: &Expr, allow_unpack: bool) -> bool
 pub(super) fn parse_with(
     parser: &mut Parser<'_>,
     line_toks: &[Token],
+    is_async: bool,
     span: Span,
 ) -> Result<Stmt, Vec<Diagnostic>>
 {
@@ -72,7 +74,7 @@ pub(super) fn parse_with(
     }
     let body = parser.parse_suite(&inline.to_vec())?;
     let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::With { items, body } })
+    Ok(Stmt { id, span, kind: StmtKind::With { items, body, is_async } })
 }
 
 fn unwrap_with_parens(clause: &[Token]) -> &[Token]

@@ -1,15 +1,16 @@
 //! Special built-in calls (`isinstance`, `len`, `range`, `enumerate`, `zip`, containers).
 
-use crate::analysis::_num_builtins::check_num_builtin;
-use crate::analysis::_ops_check::widen_literal;
-use crate::analysis::builtins::{is_hashable, is_possibly_none, resolve_type_expr};
+use crate::analysis::_call_extra::check_type_call;
+use crate::analysis::_hof_calls::check_sorted;
+use crate::analysis::_num_builtins::{check_len, check_num_builtin};
+use crate::analysis::builtins::{is_hashable, resolve_type_expr};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
-use crate::types::typesys::{make_union, Primitive, TType};
+use crate::types::typesys::{make_union, TType};
 
 pub(crate) use crate::analysis::_dict_get::{check_dict_get, iter_elem_type};
 
@@ -37,6 +38,24 @@ pub(crate) fn check_special_builtin(
             }
             Some(TType::bool())
         }
+        "issubclass" =>
+        {
+            if args.len() != 2 || !keywords.is_empty()
+            {
+                ctx.expr_error(call, "TY204", "issubclass() requires exactly 2 positional arguments");
+                return Some(TType::bool());
+            }
+            let t0 = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
+            let ok0 = (resolve_type_expr(&args[0], ctx).is_some() && !matches!(&args[0].kind, ExprKind::Tuple(_) | ExprKind::Binary { .. }))
+                || matches!(t0, TType::Type(_) | TType::Never) || is_untyped_import(&args[0], ctx);
+            if !ok0 { ctx.expr_error(&args[0], "TY204", "issubclass() arg 1 must be a class"); }
+            let t1 = resolve_type(&check_expr(&args[1], ctx, None), &ctx.type_env);
+            let ok1 = resolve_type_expr(&args[1], ctx).is_some() || matches!(t1, TType::Type(_) | TType::Never) || is_untyped_import(&args[1], ctx);
+            if !ok1 { ctx.expr_error(&args[1], "TY204", "issubclass() arg 2 must be a class or tuple of classes"); }
+            Some(TType::bool())
+        }
+        "type" => Some(check_type_call(call, args, keywords, ctx)),
+        "sorted" => Some(check_sorted(call, args, keywords, ctx)),
         "len" => Some(check_len(call, args, keywords, ctx)),
         "range" =>
         {
@@ -49,12 +68,12 @@ pub(crate) fn check_special_builtin(
             }
             Some(TType::Range)
         }
-        "enumerate" | "sorted" | "reversed" =>
+        "enumerate" | "reversed" =>
         {
             let Some(first) = args.first() else
             {
                 ctx.expr_error(call, "TY204", format!("{name}() requires an iterable argument"));
-                return Some(if name == "sorted" { TType::List(Box::new(TType::Unknown)) } else { TType::Iterator(Box::new(TType::Unknown)) });
+                return Some(TType::Iterator(Box::new(TType::Unknown)));
             };
             let first_t = resolve_type(&check_expr(first, ctx, None), &ctx.type_env);
             let elem = if matches!(first_t, TType::Never) { TType::Never }
@@ -68,7 +87,6 @@ pub(crate) fn check_special_builtin(
             };
             for a in &args[1..] { check_expr(a, ctx, None); }
             for (_, kv) in keywords { check_expr(kv, ctx, None); }
-            if name == "sorted" { return Some(TType::List(Box::new(elem))); }
             let inner = if name == "enumerate" { TType::Tuple { elems: vec![TType::int(), elem], variadic: false } } else { elem };
             Some(TType::Iterator(Box::new(inner)))
         }
@@ -96,29 +114,6 @@ pub(crate) fn check_special_builtin(
         "list" | "set" | "dict" | "tuple" if args.len() == 1 && keywords.is_empty() => Some(check_iter_ctor(name, &args[0], ctx)),
         _ => None,
     }
-}
-
-fn has_len(ty: &TType) -> bool
-{
-    match ty
-    {
-        TType::List(_) | TType::Set(_) | TType::Dict(_, _) | TType::Tuple { .. } | TType::TypedDict(_)
-        | TType::Range | TType::DictView(_) | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
-        TType::Union(ms) => !ms.is_empty() && ms.iter().all(has_len),
-        _ => false,
-    }
-}
-
-fn check_len(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
-{
-    if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "len() takes exactly 1 positional argument"); return TType::int(); }
-    let raw = check_expr(&args[0], ctx, None);
-    let arg_t = widen_literal(&resolve_type(&raw, &ctx.type_env));
-    if matches!(arg_t, TType::Never) { return TType::int(); }
-    if matches!(arg_t, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot call len() on 'unknown' without narrowing"); }
-    else if is_possibly_none(&arg_t) { ctx.expr_error(&args[0], "TY206", "Cannot call len() on possibly None value"); }
-    else if !has_len(&arg_t) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
-    TType::int()
 }
 
 fn check_empty_ctor(name: &str, call: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
@@ -185,7 +180,7 @@ fn check_iter_ctor(name: &str, arg: &Expr, ctx: &mut CheckContext) -> TType
     }
 }
 
-fn is_untyped_import(expr: &Expr, ctx: &CheckContext) -> bool
+pub(crate) fn is_untyped_import(expr: &Expr, ctx: &CheckContext) -> bool
 {
     let ExprKind::Name(id) = &expr.kind else { return false; };
     ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import && matches!(s.ty, TType::Unknown))

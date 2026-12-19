@@ -71,19 +71,18 @@ pub(super) fn resolve_pyi_type_node(
         }
         TypeNode::Callable { params, ret, .. } =>
         {
-            let ps = if params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. })
-            {
-                vec![ParamType::with_kind("*args", TType::Unknown, true, ParamKind::VarArgs)]
-            }
+            let any_params = params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. });
+            let ps = if any_params { Vec::new() }
             else
             {
                 resolve_pyi_list(params, type_env, type_params, self_type).into_iter().enumerate()
                     .map(|(i, ty)| ParamType::with_kind(format!("p{i}"), ty, false, ParamKind::PosOnly)).collect()
             };
             let rt = resolve_pyi_type_node(ret, type_env, type_params, self_type);
-            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false })
+            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params })
         }
         TypeNode::Ellipsis { .. } => TType::Unknown,
+        TypeNode::EmptyTuple { .. } => TType::Tuple { elems: Vec::new(), variadic: false },
         TypeNode::Named { name, args, .. } => resolve_pyi_named(name, args, type_env, type_params, self_type),
     }
 }

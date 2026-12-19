@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::analysis::_import_probe::warn_if_missing_module;
 use crate::analysis::module_loader::{ModuleExports, ModuleLoader};
 use crate::analysis::scope::{ScopeId, ScopeTable, Symbol, SymbolKind};
 use crate::analysis::type_resolve::resolve_type_node;
@@ -22,10 +23,7 @@ fn define_import(
     line: usize, col: usize, diagnostics: &mut Vec<Diagnostic>, filename: &str,
 )
 {
-    if !scopes.define(scope, Symbol::new(name.clone(), ty, SymbolKind::Import, line, col, false))
-    {
-        diagnostics.push(Diagnostic::error(filename, line, col, "TY101", format!("Duplicate name '{name}'")));
-    }
+    if !scopes.define(scope, Symbol::new(name.clone(), ty, SymbolKind::Import, line, col, false)) { diagnostics.push(Diagnostic::error(filename, line, col, "TY101", format!("Duplicate name '{name}'"))); }
 }
 
 /// Bind `Import` or `ImportFrom` statement names using `loader`.
@@ -66,9 +64,9 @@ pub fn bind_import_stmt(
                         type_env.insert(bound.clone(), mod_t.clone());
                         mod_t
                     }
-                    else { TType::Unknown }
+                    else { warn_if_missing_module(name, filename, &loader.search_paths, line, col, diagnostics); TType::Unknown }
                 }
-                else { TType::Unknown };
+                else { warn_if_missing_module(target_mod, filename, &loader.search_paths, line, col, diagnostics); TType::Unknown };
                 define_import(scopes, scope, bound, sym_t, line, col, diagnostics, filename);
             }
         }
@@ -84,10 +82,11 @@ pub fn bind_import_stmt(
             if *level > 0 && !module.is_empty() && !emitted_cycle
             {
                 let dots = ".".repeat(*level);
-                diagnostics.push(Diagnostic::error(
-                    filename, line, col, "TY104",
-                    format!("Cannot resolve relative module '{dots}{module}'"),
-                ));
+                diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{dots}{module}'")));
+            }
+            else if *level == 0 && !module.is_empty() && !emitted_cycle
+            {
+                warn_if_missing_module(module, filename, &loader.search_paths, line, col, diagnostics);
             }
             for (name, alias) in names
             {
@@ -107,10 +106,7 @@ pub fn bind_import_stmt(
                     else if !emitted_cycle && !diagnostics[sub_before..].iter().any(|d| d.code == "TY103")
                     {
                         let dots = ".".repeat(*level);
-                        diagnostics.push(Diagnostic::error(
-                            filename, line, col, "TY104",
-                            format!("Cannot resolve relative module '{dots}{name}'"),
-                        ));
+                        diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{dots}{name}'")));
                     }
                 }
                 define_import(scopes, scope, bound, sym_t, line, col, diagnostics, filename);

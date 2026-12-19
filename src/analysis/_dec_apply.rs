@@ -1,11 +1,13 @@
-//! Decorator type evaluation and return-type propagation for Tython.
+//! Decorator type evaluation, return-type propagation, and decorated method updates (`#37`, `#102`, `#112`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::analysis::_dataclass::is_dc_dec;
 use crate::analysis::builtins::BUILTIN_DECORATORS;
-use crate::analysis::call_check::unify_tv;
+use crate::analysis::_call_extra::unify_tv;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
+use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::type_subst::{collect_class_members, substitute_type_vars};
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
@@ -13,20 +15,32 @@ use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{ParamKind, TType};
 
+fn is_stdlib_dec_expr(dec: &Expr, ctx: &CheckContext) -> bool
+{
+    if is_dc_dec(dec, &ctx.dc_aliases) { return true; }
+    let target = match &dec.kind { ExprKind::Call { func, .. } => func.as_ref(), _ => dec };
+    match &target.kind
+    {
+        ExprKind::Name(id) =>
+        {
+            if matches!(id.as_str(), "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod")
+            {
+                return ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import);
+            }
+            BUILTIN_DECORATORS.contains(&id.as_str())
+        }
+        ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter" | "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod"),
+        _ => false,
+    }
+}
+
 /// Evaluate decorators bottom-up (`#37`), returning `(transformed_type, used_user_decorator)`.
 pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut CheckContext) -> (TType, bool)
 {
     let mut used_user = false;
     for dec in decorators.iter().rev()
     {
-        let is_builtin = match &dec.kind
-        {
-            ExprKind::Name(id) => BUILTIN_DECORATORS.contains(&id.as_str()),
-            ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter"),
-            ExprKind::Call { func, .. } => matches!(&func.kind, ExprKind::Name(id) if BUILTIN_DECORATORS.contains(&id.as_str())),
-            _ => false,
-        };
-        if is_builtin
+        if is_stdlib_dec_expr(dec, ctx)
         {
             if let ExprKind::Call { args, keywords, .. } = &dec.kind
             {
@@ -40,6 +54,30 @@ pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut Ch
         cur = apply_single_dec(dec, &dec_t, &cur, ctx);
     }
     (cur, used_user)
+}
+
+/// Persist a user-decorator-transformed method signature on `cls_name` (`#112`).
+pub(crate) fn update_decorated_method(cls_name: &str, method_name: &str, is_st: bool, is_cl: bool, new_ty: &TType, ctx: &mut CheckContext)
+{
+    let Some(TType::Class(mut cls_t)) = ctx.type_env.get(cls_name).cloned() else { return; };
+    if let TType::Func(mut ft) = resolve_type(new_ty, &ctx.type_env)
+    {
+        if !is_st
+        {
+            if let Some(p0) = ft.params.first_mut()
+            {
+                if p0.name == "p0" { p0.name = if is_cl { "cls" } else { "self" }.to_string(); }
+            }
+        }
+        if let Some((_, slot)) = cls_t.methods.iter_mut().find(|(mn, _)| mn == method_name) { *slot = ft; }
+        else { cls_t.methods.push((method_name.to_string(), ft)); }
+    }
+    let ct = TType::Class(cls_t);
+    ctx.type_env.insert(cls_name.to_string(), ct.clone());
+    if let Some(existing) = ctx.scopes.lookup(ctx.scope, cls_name).cloned()
+    {
+        ctx.scopes.redefine(ctx.scope, Symbol::new(cls_name, TType::Type(Box::new(ct)), SymbolKind::Class, existing.line, existing.col, existing.is_private));
+    }
 }
 
 fn apply_single_dec(dec: &Expr, dec_t: &TType, cur: &TType, ctx: &mut CheckContext) -> TType
@@ -61,7 +99,8 @@ fn apply_single_dec(dec: &Expr, dec_t: &TType, cur: &TType, ctx: &mut CheckConte
                 return TType::Unknown;
             }
             let mut map = HashMap::new();
-            if !df.type_params.is_empty() { unify_tv(&p0.ty, cur, &mut map, &ctx.type_env); }
+            let mut locked = HashSet::new();
+            if !df.type_params.is_empty() { unify_tv(&p0.ty, cur, &mut map, &mut locked, false, &ctx.type_env); }
             let exp0 = if map.is_empty() { p0.ty.clone() } else { substitute_type_vars(&p0.ty, &map) };
             if !is_assignable(cur, &exp0, &ctx.type_env)
             {

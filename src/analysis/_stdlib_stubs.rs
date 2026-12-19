@@ -1,14 +1,15 @@
 //! Built-in stdlib stubs for math, typing, collections, itertools, time, datetime, etc.
 
+use crate::analysis::_stdlib_stubs_extra::lookup_extra_stdlib;
 use crate::analysis::_stdlib_stubs_io::{fld, fn_t, kw, lookup_io_stdlib, mk_cls, p, va, StubMod};
 use crate::analysis::module_loader::ModuleExports;
 use crate::analysis::scope::TYPING_SYMBOLS;
-use crate::types::typesys::TType;
+use crate::types::typesys::{FuncType, ParamKind, ParamType, TType};
 
 /// Lookup any built-in stdlib module stub by dotted name.
 pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
 {
-    if let Some(exp) = lookup_io_stdlib(module) { return Some(exp); }
+    if let Some(exp) = lookup_io_stdlib(module).or_else(|| lookup_extra_stdlib(module)) { return Some(exp); }
     let flt1 = &[p("x", TType::float(), false)];
     let flt2 = &[p("x", TType::float(), false), p("y", TType::float(), false)];
     let int1 = &[p("n", TType::int(), false)];
@@ -34,11 +35,14 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
             for s in TYPING_SYMBOLS { m.c(s, TType::Unknown); }
             m.cs(&["Iterable", "Iterator", "Awaitable", "Sequence", "Mapping", "MutableMapping", "AsyncIterator", "Protocol", "Final"], &TType::Unknown);
             m.f("cast", vec![p("typ", TType::Unknown, false), p("val", TType::Unknown, false)], TType::Unknown);
-            m.fs(&["overload", "final"], &[p("fn", TType::Unknown, false)], &TType::Unknown);
+            let tv_f = TType::TypeVar { name: "F".into(), bound: None };
+            m.gf("overload", &["F"], vec![p("fn", tv_f.clone(), false)], tv_f.clone());
+            m.gf("final", &["F"], vec![p("fn", tv_f.clone(), false)], tv_f);
             m.c("TYPE_CHECKING", TType::bool());
         }
         "collections" =>
         {
+            if let Some(sub) = lookup_extra_stdlib("collections.abc") { m.sub("abc", sub); }
             for c in ["defaultdict", "Counter", "deque", "OrderedDict"]
             {
                 m.cls(mk_cls(c, vec![], vec![("__init__", fn_t(vec![sp.clone(), va("a", TType::Unknown), kw("kw", TType::Unknown)], TType::none()))]));
@@ -51,10 +55,21 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
                 "combinations", "groupby", "accumulate", "zip_longest", "takewhile", "dropwhile",
                 "filterfalse", "starmap", "tee"], &TType::Iterator(Box::new(TType::Unknown)));
         }
-        "functools" => { m.vs(&["reduce", "partial", "lru_cache", "cache", "wraps", "cmp_to_key", "total_ordering"], &TType::Unknown); }
+        "functools" =>
+        {
+            let tv_f = TType::TypeVar { name: "F".into(), bound: None };
+            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false });
+            m.vs(&["reduce", "partial", "cmp_to_key"], &TType::Unknown);
+            m.gf("cache", &["F"], vec![p("f", tv_f.clone(), false)], tv_f.clone());
+            m.gf("total_ordering", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);
+            m.f("lru_cache", vec![p("maxsize", TType::Union(vec![TType::int(), TType::none()]), true), p("typed", TType::bool(), true)], id_dec.clone());
+            m.f("wraps", vec![p("wrapped", TType::Unknown, false), va("a", TType::Unknown), kw("kw", TType::Unknown)], id_dec);
+        }
         "dataclasses" =>
         {
-            m.vs(&["dataclass", "field", "replace"], &TType::Unknown);
+            let ko = |n: &str, t: TType| ParamType::with_kind(n, t, true, ParamKind::KwOnly);
+            m.vs(&["dataclass", "replace"], &TType::Unknown);
+            m.f("field", vec![ko("default", TType::Unknown), ko("default_factory", TType::Unknown), ko("init", TType::bool()), ko("repr", TType::bool()), ko("hash", TType::Unknown), ko("compare", TType::bool()), ko("metadata", TType::Unknown), ko("kw_only", TType::bool())], TType::Unknown);
             m.f("asdict", vec![p("obj", TType::Unknown, false)], TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)));
             m.f("astuple", vec![p("obj", TType::Unknown, false)], TType::Tuple { elems: vec![TType::Unknown], variadic: true });
             m.f("is_dataclass", vec![p("obj", TType::Unknown, false)], TType::bool());
@@ -62,10 +77,16 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
         }
         "enum" =>
         {
+            let tv_f = TType::TypeVar { name: "F".into(), bound: None };
             for c in ["Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"] { m.cls(mk_cls(c, vec![fld("value", TType::Unknown), fld("name", TType::str())], vec![])); }
-            m.v("auto", TType::Unknown); m.f("unique", vec![p("cls", TType::Unknown, false)], TType::Unknown);
+            m.v("auto", TType::Unknown); m.gf("unique", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);
         }
-        "abc" => { m.cls(mk_cls("ABC", vec![], vec![])); m.cls(mk_cls("ABCMeta", vec![], vec![])); m.f("abstractmethod", vec![p("fn", TType::Unknown, false)], TType::Unknown); }
+        "abc" =>
+        {
+            let tv_f = TType::TypeVar { name: "F".into(), bound: None };
+            m.cls(mk_cls("ABC", vec![], vec![])); m.cls(mk_cls("ABCMeta", vec![], vec![]));
+            m.gf("abstractmethod", &["F"], vec![p("fn", tv_f.clone(), false)], tv_f);
+        }
         "copy" => { m.vs(&["copy", "deepcopy"], &TType::Unknown); }
         "string" =>
         {
@@ -81,7 +102,7 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
             m.f("ctime", vec![p("secs", TType::float(), true)], TType::str());
             m.vs(&["strptime", "gmtime", "localtime"], &TType::Unknown);
         }
-        "datetime" => { build_datetime(&mut m); }
+        "datetime" => return lookup_extra_stdlib("datetime"),
         "random" =>
         {
             m.f("random", vec![], TType::float()); m.f("randint", int2.to_vec(), TType::int());
@@ -167,23 +188,4 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
         _ => return None,
     }
     Some(m.build())
-}
-
-fn build_datetime(m: &mut StubMod)
-{
-    let sp = p("self", TType::Unknown, false);
-    m.cls(mk_cls("timedelta", vec![fld("days", TType::int()), fld("seconds", TType::int())], vec![
-        ("__init__", fn_t(vec![sp.clone(), va("a", TType::Unknown), kw("kw", TType::Unknown)], TType::none())),
-        ("total_seconds", fn_t(vec![sp.clone()], TType::float())),
-    ]));
-    let mut dt = mk_cls("datetime", vec![fld("year", TType::int()), fld("month", TType::int()), fld("day", TType::int())], vec![
-        ("__init__", fn_t(vec![sp.clone(), va("a", TType::Unknown), kw("kw", TType::Unknown)], TType::none())),
-        ("isoformat", fn_t(vec![sp.clone()], TType::str())), ("strftime", fn_t(vec![sp.clone(), p("fmt", TType::str(), false)], TType::str())),
-        ("timestamp", fn_t(vec![sp.clone()], TType::float())), ("now", fn_t(vec![p("tz", TType::Unknown, true)], TType::TypeRef("datetime".into()))),
-        ("utcnow", fn_t(vec![], TType::TypeRef("datetime".into()))),
-    ]);
-    dt.class_methods.insert("now".into()); dt.static_methods.insert("utcnow".into());
-    let mut d = dt.clone(); d.name = "date".into(); m.cls(dt); m.cls(d);
-    m.cls(mk_cls("time", vec![fld("hour", TType::int()), fld("minute", TType::int())], vec![("__init__", fn_t(vec![sp.clone(), va("a", TType::Unknown)], TType::none()))]));
-    m.cls(mk_cls("timezone", vec![], vec![("__init__", fn_t(vec![sp, va("a", TType::Unknown)], TType::none()))]));
 }

@@ -35,7 +35,7 @@ where
             for p in params { walk_type(p, hoist_fn); }
             walk_type(ret, hoist_fn);
         }
-        TypeNode::Literal { .. } | TypeNode::Ellipsis { .. } => {}
+        TypeNode::Literal { .. } | TypeNode::Ellipsis { .. } | TypeNode::EmptyTuple { .. } => {}
     }
 }
 
@@ -94,14 +94,14 @@ where
                 walk_stmts(body, imported_dc, need_dc, hoist_fn);
                 walk_stmts(orelse, imported_dc, need_dc, hoist_fn);
             }
-            StmtKind::While { body, .. } | StmtKind::With { body, .. } =>
-            {
-                walk_stmts(body, imported_dc, need_dc, hoist_fn);
-            }
-            StmtKind::For { body, orelse, .. } =>
+            StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } =>
             {
                 walk_stmts(body, imported_dc, need_dc, hoist_fn);
                 walk_stmts(orelse, imported_dc, need_dc, hoist_fn);
+            }
+            StmtKind::With { body, .. } =>
+            {
+                walk_stmts(body, imported_dc, need_dc, hoist_fn);
             }
             StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
@@ -123,10 +123,8 @@ fn has_dataclass_import(stmts: &[Stmt]) -> bool
 {
     stmts.iter().any(|s| match &s.kind
     {
-        StmtKind::ImportFrom { module, names, .. } =>
-        {
-            module == "dataclasses" && names.iter().any(|(n, _)| n == "dataclass")
-        }
+        StmtKind::ImportFrom { module, names, level } =>
+            *level == 0 && module == "dataclasses" && names.iter().any(|(n, a)| n == "dataclass" && a.is_none()),
         _ => false,
     })
 }

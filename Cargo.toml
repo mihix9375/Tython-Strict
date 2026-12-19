@@ -1,6 +1,6 @@
 [package]
 name = "tython-strict"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Strict TypeScript-like typed superset transpiler and checker for Python"
 license = "MIT"

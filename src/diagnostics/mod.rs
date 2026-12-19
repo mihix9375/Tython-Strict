@@ -38,6 +38,12 @@ impl Diagnostic
         }
     }
 
+    /// Create a new warning diagnostic.
+    pub fn warning(file: impl Into<String>, line: usize, col: usize, code: &str, msg: impl Into<String>) -> Self
+    {
+        Self { file: file.into(), line, col, code: code.to_string(), message: msg.into(), severity: Severity::Warning }
+    }
+
     /// Format diagnostic in standard `file:line:col: severity[code] message` format.
     pub fn format(&self) -> String
     {

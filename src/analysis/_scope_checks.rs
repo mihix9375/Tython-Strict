@@ -145,7 +145,7 @@ pub(crate) fn scan_stmts_names(stmts: &[Stmt], for_decls: bool) -> (HashSet<Stri
                 walk_expr_mutations(value, &mut vars, &mut dicts, for_decls);
             }
             StmtKind::Del { targets } if !for_decls => for t in targets { scan_del(t, &mut vars, &mut dicts); },
-            StmtKind::For { target, iter_expr, body, orelse } =>
+            StmtKind::For { target, iter_expr, body, orelse, .. } =>
                 { collect_target_names(target, &mut vars); walk_expr_mutations(iter_expr, &mut vars, &mut dicts, for_decls); stack.extend(body.iter()); stack.extend(orelse.iter()); }
             StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
@@ -154,10 +154,10 @@ pub(crate) fn scan_stmts_names(stmts: &[Stmt], for_decls: bool) -> (HashSet<Stri
             }
             StmtKind::Match { subject, cases } =>
                 { walk_expr_mutations(subject, &mut vars, &mut dicts, for_decls); for c in cases { collect_pattern_names(&c.pattern, &mut vars); if let Some(g) = &c.guard { walk_expr_mutations(g, &mut vars, &mut dicts, for_decls); } stack.extend(c.body.iter()); } }
-            StmtKind::With { items, body } =>
+            StmtKind::With { items, body, .. } =>
                 { for it in items { walk_expr_mutations(&it.context, &mut vars, &mut dicts, for_decls); if let Some(t) = &it.target { collect_target_names(t, &mut vars); } } stack.extend(body.iter()); }
             StmtKind::If { test, body, orelse } => { walk_expr_mutations(test, &mut vars, &mut dicts, for_decls); stack.extend(body.iter()); stack.extend(orelse.iter()); }
-            StmtKind::While { test, body } => { walk_expr_mutations(test, &mut vars, &mut dicts, for_decls); stack.extend(body.iter()); }
+            StmtKind::While { test, body, orelse } => { walk_expr_mutations(test, &mut vars, &mut dicts, for_decls); stack.extend(body.iter()); stack.extend(orelse.iter()); }
             StmtKind::Return { value: Some(e) } | StmtKind::ExprStmt(e) => walk_expr_mutations(e, &mut vars, &mut dicts, for_decls),
             StmtKind::Raise { exc, cause } => for e in [exc, cause].into_iter().flatten() { walk_expr_mutations(e, &mut vars, &mut dicts, for_decls); },
             StmtKind::Assert { test, msg } => { walk_expr_mutations(test, &mut vars, &mut dicts, for_decls); if let Some(m) = msg { walk_expr_mutations(m, &mut vars, &mut dicts, for_decls); } }

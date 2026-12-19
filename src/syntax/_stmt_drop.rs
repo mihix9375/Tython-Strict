@@ -51,7 +51,7 @@ fn push_stmt_children(kind: StmtKind, stmts: &mut Vec<Stmt>, exprs: &mut Vec<Exp
         StmtKind::Del { targets } => exprs.extend(targets),
         StmtKind::Assign { target, value, .. } => { exprs.push(target); exprs.push(value); }
         StmtKind::AssignChain { targets, value } => { exprs.extend(targets); exprs.push(value); }
-        StmtKind::With { items, body } =>
+        StmtKind::With { items, body, .. } =>
         {
             for item in items
             {
@@ -61,8 +61,8 @@ fn push_stmt_children(kind: StmtKind, stmts: &mut Vec<Stmt>, exprs: &mut Vec<Exp
             stmts.extend(body);
         }
         StmtKind::If { test, body, orelse } => { exprs.push(test); stmts.extend(body); stmts.extend(orelse); }
-        StmtKind::While { test, body } => { exprs.push(test); stmts.extend(body); }
-        StmtKind::For { target, iter_expr, body, orelse } =>
+        StmtKind::While { test, body, orelse } => { exprs.push(test); stmts.extend(body); stmts.extend(orelse); }
+        StmtKind::For { target, iter_expr, body, orelse, .. } =>
         {
             exprs.push(target);
             exprs.push(iter_expr);

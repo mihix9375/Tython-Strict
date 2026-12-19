@@ -49,12 +49,13 @@ pub(super) fn consume_escape(
             if matches!(cur.peek(), Some('0'..='7')) { oct.push(cur.advance().unwrap()); }
             else { break; }
         }
-        let code = u32::from_str_radix(&oct, 8).unwrap_or(0) & 0xFF;
+        let raw = u32::from_str_radix(&oct, 8).unwrap_or(0);
+        let code = if is_bytes { raw & 0xFF } else { raw };
         if let Some(ch) = char::from_u32(code) { out.push(ch); }
         return Ok(());
     }
-    if esc == 'N' { return consume_named_unicode(cur, is_bytes, out, has_named_unicode, s_line, s_col); }
-    let hex_n = match esc { 'x' => 2, 'u' => 4, 'U' => 8, _ => 0 };
+    if !is_bytes && esc == 'N' { return consume_named_unicode(cur, out, has_named_unicode, s_line, s_col); }
+    let hex_n = match esc { 'x' => 2, 'u' if !is_bytes => 4, 'U' if !is_bytes => 8, _ => 0 };
     if hex_n > 0 { return consume_hex_escape(cur, hex_n, out, s_line, s_col); }
     out.push('\\');
     out.push(esc);
@@ -63,17 +64,12 @@ pub(super) fn consume_escape(
 
 fn consume_named_unicode(
     cur: &mut LexCursor<'_>,
-    is_bytes: bool,
     out: &mut String,
     has_named_unicode: &mut bool,
     s_line: usize,
     s_col: usize,
 ) -> Result<(), Diagnostic>
 {
-    if is_bytes
-    {
-        return Err(cur.err(s_line, s_col, "\\N{...} escape is not allowed in bytes literals"));
-    }
     if cur.advance() != Some('{')
     {
         return Err(cur.err(s_line, s_col, "Malformed \\N character escape: expected '{'"));
@@ -143,9 +139,18 @@ pub(super) fn decode_fstr_escape(chars: &[char], i: usize, lit: &mut String) -> 
             oct.push(chars[j]);
             j += 1;
         }
-        let code = u32::from_str_radix(&oct, 8).unwrap_or(0) & 0xFF;
+        let code = u32::from_str_radix(&oct, 8).unwrap_or(0);
         if let Some(c) = char::from_u32(code) { lit.push(c); }
         return j;
+    }
+    let hex_n = match next { 'x' => 2, 'u' => 4, 'U' => 8, _ => 0 };
+    if hex_n > 0 && i + 2 + hex_n <= chars.len()
+    {
+        let hex: String = chars[i + 2..i + 2 + hex_n].iter().collect();
+        if hex.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) { lit.push(ch); return i + 2 + hex_n; }
+        }
     }
     if next == 'N' && chars.get(i + 2) == Some(&'{')
     {

@@ -4,7 +4,8 @@ use crate::codegen::_global_scan::analyze_func_scope;
 use crate::codegen::_stmt_emit::{is_docstring_stmt, StmtEmitter};
 use crate::codegen::boundary::{emit_boundary_checks_with_thunks, strip_boundary_decorators};
 use crate::codegen::emit_common::{format_decorator, format_func_header};
-use crate::codegen::expr_emit::{emit_expr, emit_pattern};
+use crate::codegen::_pat_emit::emit_case_pattern;
+use crate::codegen::expr_emit::emit_expr;
 use crate::syntax::ast::{Expr, MatchCase, Stmt, StmtKind, TryHandler};
 
 pub(super) fn emit_if(
@@ -86,10 +87,18 @@ pub(super) fn emit_match(
 {
     let mut lines = vec![format!("{indent}match {}:", emit_expr(subject))];
     let (c_indent, b_indent) = (format!("{indent}    "), format!("{indent}        "));
+    let mut tmp_idx = 0usize;
     for c in cases
     {
-        let guard = c.guard.as_ref().map(|g| format!(" if {}", emit_expr(g))).unwrap_or_default();
-        lines.push(format!("{c_indent}case {}{guard}:", emit_pattern(&c.pattern)));
+        let (pat_str, extra_guard) = emit_case_pattern(&c.pattern, &mut tmp_idx);
+        let guard = match (extra_guard, c.guard.as_ref().map(emit_expr))
+        {
+            (Some(eg), Some(ug)) => format!(" if {eg} and ({ug})"),
+            (Some(eg), None) => format!(" if {eg}"),
+            (None, Some(ug)) => format!(" if {ug}"),
+            (None, None) => String::new(),
+        };
+        lines.push(format!("{c_indent}case {pat_str}{guard}:"));
         lines.extend(em.emit_block(&c.body, &b_indent, class_tp));
     }
     lines

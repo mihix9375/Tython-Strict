@@ -114,17 +114,19 @@ fn parse_class_member(
         fields.push(parse_interface_field(rest, parser.filename, vis == Some("private"), &mut parser.next_id)?);
         return Ok(());
     }
-    let stmt = parser.parse_stmt()?;
-    match &stmt.kind
+    for stmt in parser.parse_stmts()?
     {
-        StmtKind::FuncDef { .. } => methods.push(stmt.clone()),
-        StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } =>
+        match &stmt.kind
         {
-            let fid = parser.alloc();
-            fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
+            StmtKind::FuncDef { .. } => methods.push(stmt.clone()),
+            StmtKind::VarDecl { name, type_ann: Some(ty), is_private, .. } =>
+            {
+                let fid = parser.alloc();
+                fields.push(InterfaceField { id: fid, name: name.clone(), type_ann: ty.clone(), optional: false, is_private: *is_private, span: stmt.span });
+            }
+            _ => {}
         }
-        _ => {}
+        body.push(stmt);
     }
-    body.push(stmt);
     Ok(())
 }
