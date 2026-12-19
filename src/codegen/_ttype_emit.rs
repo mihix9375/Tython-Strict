@@ -17,6 +17,11 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
             Some(format!("{}[{}]", ctx.typing_sym("Literal"), py_repr_literal(v)))
         }
         TType::TypeVar { name, .. } | TType::TypeRef(name) => Some(name.clone()),
+        TType::GenericRef(b) =>
+        {
+            let args: Vec<String> = b.1.iter().map(|a| elem_or_obj(ctx, a)).collect();
+            Some(format!("{}[{}]", b.0, args.join(", ")))
+        }
         TType::Interface(i) => Some(i.name.clone()),
         TType::Class(c) =>
         {
@@ -30,6 +35,16 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
         TType::List(e) => Some(format!("list[{}]", elem_or_obj(ctx, e))),
         TType::Set(e) => Some(format!("set[{}]", elem_or_obj(ctx, e))),
         TType::Dict(k, v) => Some(format!("dict[{}, {}]", elem_or_obj(ctx, k), elem_or_obj(ctx, v))),
+        TType::Sequence(e) =>
+        {
+            ctx.needed_abc.insert("Sequence".into());
+            Some(format!("{}[{}]", ctx.abc_sym("Sequence"), elem_or_obj(ctx, e)))
+        }
+        TType::Mapping(kv) =>
+        {
+            ctx.needed_abc.insert("Mapping".into());
+            Some(format!("{}[{}, {}]", ctx.abc_sym("Mapping"), elem_or_obj(ctx, &kv.0), elem_or_obj(ctx, &kv.1)))
+        }
         TType::Iterable(e) | TType::DictView(e) =>
         {
             ctx.needed_abc.insert("Iterable".into());
@@ -134,6 +149,8 @@ pub(super) fn abc_direct(name: &str) -> Option<&'static str>
         "Iterable" | "collections.abc.Iterable" | "typing.Iterable" => Some("Iterable"),
         "Iterator" | "collections.abc.Iterator" | "typing.Iterator" => Some("Iterator"),
         "Awaitable" | "collections.abc.Awaitable" | "typing.Awaitable" => Some("Awaitable"),
+        "Sequence" | "collections.abc.Sequence" | "typing.Sequence" => Some("Sequence"),
+        "Mapping" | "collections.abc.Mapping" | "typing.Mapping" => Some("Mapping"),
         _ => None,
     }
 }

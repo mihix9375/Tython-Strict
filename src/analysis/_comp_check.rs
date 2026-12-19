@@ -100,13 +100,29 @@ fn bind_comp_target(target: &Expr, elem_t: &TType, iter_expr: &Expr, ctx: &mut C
     }
 }
 
-/// Check list, set, and generator comprehension expressions (`#28`, `#38`, `#51`).
+fn restore_comp_facts(mut prev: NarrowFacts, after: &NarrowFacts) -> NarrowFacts
+{
+    let mut kept_dk = std::collections::HashMap::new();
+    for (d, pks) in prev.dict_keys
+    {
+        if let Some(aks) = after.dict_keys.get(&d)
+        {
+            let inter: std::collections::BTreeSet<String> = pks.intersection(aks).cloned().collect();
+            if !inter.is_empty() { kept_dk.insert(d, inter); }
+        }
+    }
+    prev.dict_keys = kept_dk;
+    prev
+}
+
+/// Check list, set, and generator comprehension expressions (`#28`, `#38`, `#51`, `#146`).
 pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx: &mut CheckContext) -> TType
 {
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
     let elt_t = check_expr(elt, ctx, None);
+    let next_facts = restore_comp_facts(prev_facts, &ctx.facts);
     ctx.scope = prev_scope;
-    ctx.facts = prev_facts;
+    ctx.facts = next_facts;
     ctx.unassigned = prev_unassigned;
     match kind
     {
@@ -129,8 +145,9 @@ pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ct
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
     let kt = check_expr(key, ctx, None);
     let vt = check_expr(val, ctx, None);
+    let next_facts = restore_comp_facts(prev_facts, &ctx.facts);
     ctx.scope = prev_scope;
-    ctx.facts = prev_facts;
+    ctx.facts = next_facts;
     ctx.unassigned = prev_unassigned;
     if !matches!(kt, TType::Never) && !is_hashable(&kt, &ctx.type_env)
     {

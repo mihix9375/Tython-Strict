@@ -63,7 +63,7 @@ pub fn resolve_type_node(
                     .map(|(i, ty)| ParamType::with_kind(format!("p{i}"), ty, false, ParamKind::PosOnly)).collect()
             };
             let rt = resolve_type_node(ret, type_env, diagnostics, filename, type_params, None);
-            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params })
+            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params, is_lru_wrapped: false })
         }
         TypeNode::Named { name, args, span, .. } => resolve_named(name, args, *span, type_env, diagnostics, filename, type_params),
     }
@@ -92,16 +92,20 @@ fn resolve_named(
         return prim;
     }
     if let Some(u) = resolve_unary_generic(name, args, span, type_env, diagnostics, filename, type_params) { return u; }
-    if matches!(name, "dict" | "typing.Dict")
+    if matches!(name, "dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping")
     {
         if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Unknown; }
         let k = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
         let v = resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None);
-        if !is_hashable(&k, type_env)
+        if matches!(name, "dict" | "typing.Dict")
         {
-            diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k))));
+            if !is_hashable(&k, type_env)
+            {
+                diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k))));
+            }
+            return TType::Dict(Box::new(k), Box::new(v));
         }
-        return TType::Dict(Box::new(k), Box::new(v));
+        return TType::Mapping(Box::new((k, v)));
     }
     if matches!(name, "tuple" | "typing.Tuple")
     {
@@ -124,7 +128,11 @@ fn resolve_named(
     if let Some(target) = type_env.get(name)
     {
         let r_args = if !args.is_empty() { resolve_list(args, type_env, diagnostics, filename, type_params) } else { Vec::new() };
-        if matches!(target, TType::TypeRef(_)) { return target.clone(); }
+        if matches!(target, TType::TypeRef(_))
+        {
+            if !r_args.is_empty() { return TType::GenericRef(Box::new((name.to_string(), r_args))); }
+            return target.clone();
+        }
         if !r_args.is_empty() { return instantiate_generic(target, &r_args, diagnostics, filename, name, span); }
         return target.clone();
     }
@@ -149,6 +157,7 @@ fn resolve_unary_generic(
     let is_unary = matches!(
         name,
         "list" | "typing.List" | "set" | "typing.Set" | "type" | "typing.Type"
+        | "Sequence" | "typing.Sequence" | "collections.abc.Sequence"
         | "Iterable" | "typing.Iterable" | "collections.abc.Iterable"
         | "Iterator" | "typing.Iterator" | "collections.abc.Iterator"
         | "DictView" | "Awaitable" | "typing.Awaitable" | "collections.abc.Awaitable"
@@ -165,6 +174,7 @@ fn resolve_unary_generic(
         "list" | "typing.List" => TType::List(Box::new(elem)),
         "set" | "typing.Set" => TType::Set(Box::new(elem)),
         "type" | "typing.Type" => TType::Type(Box::new(elem)),
+        "Sequence" | "typing.Sequence" | "collections.abc.Sequence" => TType::Sequence(Box::new(elem)),
         "Iterable" | "typing.Iterable" | "collections.abc.Iterable" => TType::Iterable(Box::new(elem)),
         "Iterator" | "typing.Iterator" | "collections.abc.Iterator" => TType::Iterator(Box::new(elem)),
         "DictView" => TType::DictView(Box::new(elem)),

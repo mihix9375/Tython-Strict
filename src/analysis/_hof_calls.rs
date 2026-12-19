@@ -9,25 +9,40 @@ use crate::analysis::_ops_check::{flatten_members, widen_literal};
 use crate::analysis::builtins::{is_possibly_none, strip_self};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::type_subst::{collect_class_members, substitute_type_vars};
+use crate::analysis::type_subst::{collect_class_bundle, collect_class_members, substitute_type_vars};
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::struct_sub::strip_self_for;
+use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, TType};
+
+fn resolve_callable_ty(ty: &TType, env: &TypeEnv) -> Option<FuncType>
+{
+    match ty
+    {
+        TType::Func(f) => Some(f.clone()),
+        TType::Class(_) | TType::Interface(_) =>
+        {
+            let b = collect_class_bundle(ty, env);
+            b.methods.get("__call__").map(|m| strip_self_for(m, b.static_methods.contains("__call__")))
+        }
+        _ => None,
+    }
+}
 
 fn key_expected(elem: &TType) -> TType
 {
-    TType::Func(FuncType { params: vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false })
+    TType::Func(FuncType { params: vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
 }
 
 fn check_key_arg(kw_val: &Expr, elem: &TType, call_desc: &str, ctx: &mut CheckContext) -> TType
 {
     let exp = key_expected(elem);
     let kt = resolve_type(&check_expr(kw_val, ctx, Some(&exp)), &ctx.type_env);
+    if let Some(f) = resolve_callable_ty(&kt, &ctx.type_env) { return (*f.ret).clone(); }
     match kt
     {
         TType::Primitive(crate::types::typesys::Primitive::None) => elem.clone(),
-        TType::Func(f) => (*f.ret).clone(),
         TType::Type(inner) => *inner,
         TType::Unknown => { ctx.expr_error(kw_val, "TY205", format!("Cannot pass 'unknown' key to {call_desc}()")); TType::Unknown }
         TType::Never => TType::Never,
@@ -113,7 +128,7 @@ pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(
         else
         {
             let ms = flatten_members(&kr);
-            let ok = ms.iter().enumerate().all(|(i, a)| ms[i..].iter().all(|b| can_order_pair(a, b)));
+            let ok = ms.iter().enumerate().all(|(i, a)| ms[i..].iter().all(|b| can_order_pair(a, b, &ctx.type_env)));
             if !ok { ctx.expr_error(call, "TY204", format!("Arguments to {name}() are not mutually comparable: '{}'", format_type(&kr))); }
         }
     }
@@ -125,24 +140,23 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
 {
     if args.len() < 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "map() requires a callable and iterable(s)"); return TType::Iterator(Box::new(TType::Unknown)); }
     let elems: Vec<TType> = args[1..].iter().map(|a| { let t = resolve_type(&check_expr(a, ctx, None), &ctx.type_env); if matches!(t, TType::Never) { TType::Never } else { iter_elem_type(&t, a, ctx) } }).collect();
-    let exp_fn = TType::Func(FuncType { params: elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false });
+    let exp_fn = TType::Func(FuncType { params: elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false });
     let fn_t = resolve_type(&check_expr(&args[0], ctx, Some(&exp_fn)), &ctx.type_env);
-    let callable = match fn_t
+    let callable = if let Some(f) = resolve_callable_ty(&fn_t, &ctx.type_env) { f } else { match fn_t
     {
         TType::Never => return TType::Iterator(Box::new(TType::Never)),
         TType::Unknown => { ctx.expr_error(&args[0], "TY205", "Cannot pass 'unknown' callable to map()"); return TType::Iterator(Box::new(TType::Unknown)); }
-        TType::Func(f) => f,
         TType::Type(inner) => match resolve_type(&inner, &ctx.type_env)
         {
             TType::Class(c) =>
             {
                 let ps = collect_class_members(&TType::Class(c.clone()), &ctx.type_env).1.get("__init__").map(|m| strip_self(m).params).unwrap_or_default();
-                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false }
+                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false, is_lru_wrapped: false }
             }
             _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
         },
         _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
-    };
+    } };
     let mut map = HashMap::new();
     let mut locked = std::collections::HashSet::new();
     for (i, et) in elems.iter().enumerate()
@@ -168,7 +182,7 @@ pub(crate) fn check_filter_call(call: &Expr, args: &[Expr], keywords: &[(Option<
         let exp_fn = key_expected(&elem);
         let ft = resolve_type(&check_expr(&args[0], ctx, Some(&exp_fn)), &ctx.type_env);
         if matches!(ft, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot pass 'unknown' callable to filter()"); }
-        else if let TType::Func(f) = &ft { if !f.any_params { if let Some(p0) = f.params.first() { if !is_assignable(&elem, &p0.ty, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", "filter() predicate incompatible with element"); } } } }
+        else if let Some(f) = resolve_callable_ty(&ft, &ctx.type_env) { if !f.any_params { if let Some(p0) = f.params.first() { if !is_assignable(&elem, &p0.ty, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", "filter() predicate incompatible with element"); } } } }
         else if !matches!(ft, TType::Never | TType::Type(_)) { ctx.expr_error(&args[0], "TY204", "filter() first arg must be callable or None"); }
     }
     TType::Iterator(Box::new(elem))

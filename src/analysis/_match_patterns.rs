@@ -153,6 +153,7 @@ fn match_value(expr: &Expr, target: &TType, ctx: &mut CheckContext) -> MatchResu
         {
             LiteralVal::Int(_) => matches!(m, TType::Primitive(Primitive::Int | Primitive::Float) | TType::Unknown),
             LiteralVal::Str(_) => matches!(m, TType::Primitive(Primitive::Str) | TType::Unknown),
+            LiteralVal::Bytes(_) => matches!(m, TType::Primitive(Primitive::Bytes) | TType::Unknown),
             LiteralVal::Bool(_) => false,
         };
         let is_float_int = matches!((&lit_val, &m), (LiteralVal::Int(_), TType::Primitive(Primitive::Float)));

@@ -96,7 +96,7 @@ impl<'a> TypeEmitContext<'a>
                 format!("{}[{}]", self.typing_sym("Literal"), py_repr_literal(value))
             }
             TypeNode::Ellipsis { .. } => "...".to_string(),
-            TypeNode::EmptyTuple { .. } => "()".to_string(),
+            TypeNode::EmptyTuple { .. } => "tuple[()]".to_string(),
             TypeNode::Union { members, .. } =>
             {
                 if !members.is_empty() && members.iter().all(|m| matches!(m, TypeNode::Literal { .. }))

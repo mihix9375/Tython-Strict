@@ -126,7 +126,14 @@ pub(crate) fn check_class_bases(cls_name: &str, bases: &[Expr], tp: &[String], c
                 if let SubscriptSlice::Index(idx) = slice.as_ref()
                 {
                     let items = match &idx.kind { ExprKind::Tuple(vs) => vs.as_slice(), _ => std::slice::from_ref(idx.as_ref()) };
-                    for item in items { if let Some(tn) = expr_to_type_node(item) { resolve_type_node(&tn, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &tp_set, None); } }
+                    for item in items
+                    {
+                        if let Some(tn) = expr_to_type_node(item)
+                        {
+                            crate::analysis::_c3_mro::check_base_type_arg_defined(cls_name, &tn, &tp_set, item.span, ctx);
+                            resolve_type_node(&tn, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &tp_set, None);
+                        }
+                    }
                 }
             }
             _ => { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid base class expression"); }

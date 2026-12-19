@@ -83,11 +83,7 @@ pub(super) fn scan_interp(
                 if chars.get(i + 1) == Some(&'=') { i += 2; continue; }
                 conv_idx = Some(i);
             }
-            ':' if depth == 1 && colon_idx.is_none() =>
-            {
-                if chars.get(i + 1) == Some(&'=') { i += 2; continue; }
-                colon_idx = Some(i);
-            }
+            ':' if depth == 1 && colon_idx.is_none() => { colon_idx = Some(i); }
             _ => {}
         }
         i += 1;

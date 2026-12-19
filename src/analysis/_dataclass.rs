@@ -81,13 +81,12 @@ pub(crate) fn is_dc_dec(dec: &Expr, aliases: &DcAliases) -> bool
     }
 }
 
-/// Return `true` if any decorator in `decs` is `@dataclass(..., frozen=True)`.
-pub(crate) fn is_frozen_dc(decs: &[Expr], aliases: &DcAliases) -> bool
+fn has_dc_flag(decs: &[Expr], aliases: &DcAliases, flag: &str) -> bool
 {
     decs.iter().any(|d|
     {
         is_dc_dec(d, aliases) && matches!(&d.kind, ExprKind::Call { keywords, .. }
-            if keywords.iter().any(|(k, v)| k.as_deref() == Some("frozen") && matches!(&v.kind, ExprKind::Bool(true))))
+            if keywords.iter().any(|(k, v)| k.as_deref() == Some(flag) && matches!(&v.kind, ExprKind::Bool(true))))
     })
 }
 
@@ -96,34 +95,48 @@ pub(crate) fn refresh_class_bases(cls: &mut ClassType, env: &TypeEnv)
 {
     for bt in &mut cls.base_types
     {
-        let (name, args, is_gen_inst) = match bt
-        {
-            TType::Class(bc) => (bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()),
-            _ => continue,
-        };
+        let (name, args, is_gen_inst) = match bt { TType::Class(bc) => (bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()), _ => continue };
         if is_gen_inst || !args.is_empty() { continue; }
-        if let Some(TType::Class(latest)) = env.get(&name)
-        {
-            if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); }
-        }
+        if let Some(TType::Class(latest)) = env.get(&name) { if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); } }
     }
 }
 
-/// Validate `#86`: a dataclass field without a default cannot follow one with a default.
+/// Return `true` if any decorator in `decs` is `@dataclass(..., frozen=True)`.
+pub(crate) fn is_frozen_dc(decs: &[Expr], aliases: &DcAliases) -> bool { has_dc_flag(decs, aliases, "frozen") }
+
+/// Validate `#86`/`#131`/`#167`: ordering (ignoring `kw_only`) and no mutable literal defaults.
 pub(crate) fn check_dataclass_fields(stmt: &Stmt, params: &[ParamType], ctx: &mut CheckContext)
 {
     let mut seen_default = false;
     for p in params
     {
+        if p.kind == crate::types::typesys::ParamKind::KwOnly { continue; }
         if p.has_default { seen_default = true; }
         else if seen_default
         {
             ctx.span_error(stmt.span, "TY204", format!("Non-default dataclass field '{}' follows default field", p.name));
         }
     }
+    if let StmtKind::ClassDef { body, .. } = &stmt.kind
+    {
+        for s in body
+        {
+            if let StmtKind::VarDecl { name, value: Some(val), .. } = &s.kind
+            {
+                let is_mut = matches!(&val.kind,
+                    ExprKind::List(_) | ExprKind::Dict(_) | ExprKind::Set(_)
+                    | ExprKind::ListComp { .. } | ExprKind::DictComp { .. } | ExprKind::SetComp { .. })
+                    || matches!(&val.kind, ExprKind::Call { func, .. } if matches!(&func.kind, ExprKind::Name(n) if matches!(n.as_str(), "list" | "dict" | "set")));
+                if is_mut
+                {
+                    ctx.span_error(s.span, "TY204", format!("Mutable default for dataclass field '{name}' is not allowed; use field(default_factory=...)"));
+                }
+            }
+        }
+    }
 }
 
-/// Synthesize `__init__`, `match_args`, `is_dataclass`, and inherited `is_frozen` on `cls_t` (`#82`, `#87`, `#90`).
+/// Synthesize `__init__`, `match_args`, `is_dataclass`, `is_ordered`, and inherited `is_frozen` (`#82`, `#128`, `#131`, `#160`).
 pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: bool, has_init: bool, ctx: &mut CheckContext)
 {
     let StmtKind::ClassDef { decorators, .. } = &stmt.kind else { return; };
@@ -134,19 +147,18 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         if let TType::Class(bc) = resolve_type(bt, &ctx.type_env)
         {
             if bc.is_dataclass { inh_dc = true; }
+            if bc.is_ordered { cls_t.is_ordered = true; }
         }
     }
     if !has_dc
     {
-        if inh_dc && !cls_t.is_frozen
-        {
-            let (_, inh_frozen) = collect_dataclass_info(cls_t, &ctx.type_env);
-            cls_t.is_frozen = inh_frozen;
-        }
+        if inh_dc && !cls_t.is_frozen { cls_t.is_frozen = collect_dataclass_info(cls_t, &ctx.type_env).1; }
         return;
     }
     cls_t.is_dataclass = true;
     if is_frozen_dc(decorators, &ctx.dc_aliases) { cls_t.is_frozen = true; }
+    if has_dc_flag(decorators, &ctx.dc_aliases, "order") { cls_t.is_ordered = true; }
+    if has_dc_flag(decorators, &ctx.dc_aliases, "kw_only") { for a in &mut cls_t.attrs { a.dc_kw_only = true; } }
     let (params, inh_frozen) = collect_dataclass_info(cls_t, &ctx.type_env);
     if inh_frozen { cls_t.is_frozen = true; }
     if cls_t.match_args.is_none()
@@ -162,9 +174,10 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         let init_fn = FuncType
         {
             params: init_params, ret: Box::new(TType::none()),
-            type_params: Vec::new(), is_async: false, any_params: false,
+            type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false,
         };
         cls_t.methods.retain(|(mn, _)| mn != "__init__");
         cls_t.methods.push(("__init__".to_string(), init_fn));
     }
+    else { check_dataclass_fields(stmt, &[], ctx); }
 }

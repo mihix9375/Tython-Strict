@@ -75,31 +75,41 @@ pub fn emit_pattern(pat: &Pattern) -> String
     }
 }
 
-fn is_bare_class(p: &Pattern, name: &str) -> bool
+fn is_class_pat(p: &Pattern, name: &str) -> bool
 {
     matches!(&p.kind, PatternKind::MatchClass { cls, patterns, kwd_attrs, .. }
-        if patterns.is_empty() && kwd_attrs.is_empty() && matches!(&cls.kind, ExprKind::Name(n) if n == name))
+        if patterns.len() <= 1 && kwd_attrs.is_empty() && matches!(&cls.kind, ExprKind::Name(n) if n == name))
 }
 
 fn needs_int_bool_guard(p: &Pattern) -> bool
 {
     match &p.kind
     {
-        PatternKind::MatchClass { .. } => is_bare_class(p, "int"),
+        PatternKind::MatchClass { .. } => is_class_pat(p, "int"),
         PatternKind::MatchAs { pattern: Some(sub), .. } => needs_int_bool_guard(sub),
         PatternKind::MatchOr(ps) =>
-            ps.iter().any(needs_int_bool_guard) && !ps.iter().any(|x| is_bare_class(x, "bool")),
+            ps.iter().any(needs_int_bool_guard) && !ps.iter().any(|x| is_class_pat(x, "bool")),
         _ => false,
     }
 }
 
-/// Format a `case` pattern, injecting a `not isinstance(..., bool)` guard for bare `int()` (`#109`).
+/// Format a `case` pattern, injecting a `not isinstance(..., bool)` guard for `int()` / `int(y)` (`#109`, `#144`).
 pub(super) fn emit_case_pattern(pat: &Pattern, tmp_idx: &mut usize) -> (String, Option<String>)
 {
     if !needs_int_bool_guard(pat) { return (emit_pattern(pat), None); }
     if let PatternKind::MatchAs { pattern: Some(_), name: Some(n) } = &pat.kind
     {
         return (emit_pattern(pat), Some(format!("not isinstance({n}, bool)")));
+    }
+    if let PatternKind::MatchClass { cls, patterns, kwd_attrs, .. } = &pat.kind
+    {
+        if patterns.len() == 1 && kwd_attrs.is_empty() && matches!(&cls.kind, ExprKind::Name(cn) if cn == "int")
+        {
+            if let PatternKind::MatchAs { pattern: None, name: Some(y) } = &patterns[0].kind
+            {
+                return (emit_pattern(pat), Some(format!("not isinstance({y}, bool)")));
+            }
+        }
     }
     let tmp = format!("_tython_m{}", *tmp_idx);
     *tmp_idx += 1;

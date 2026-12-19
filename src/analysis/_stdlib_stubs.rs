@@ -58,7 +58,7 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
         "functools" =>
         {
             let tv_f = TType::TypeVar { name: "F".into(), bound: None };
-            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false });
+            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false });
             m.vs(&["reduce", "partial", "cmp_to_key"], &TType::Unknown);
             m.gf("cache", &["F"], vec![p("f", tv_f.clone(), false)], tv_f.clone());
             m.gf("total_ordering", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);

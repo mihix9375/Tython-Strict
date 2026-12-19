@@ -55,7 +55,15 @@ pub(super) fn narrow_compare_parts(cmp: &Expr, lookup_var: &dyn Fn(&str) -> Opti
             };
             if has_float && matches!(lit_val, LiteralVal::Int(_) | LiteralVal::Bool(_))
             {
-                let (then_t, else_t) = if op == CmpOp::Eq { (cur_res.clone(), cur_res) } else { (cur_res.clone(), cur_res) };
+                let num_only = match narrow_none(&cur_res, false)
+                {
+                    TType::Union(ms) => crate::types::typesys::make_union(ms.into_iter().filter(|m|
+                        matches!(resolve_type(m, type_env), TType::Primitive(Primitive::Float | Primitive::Int | Primitive::Bool) | TType::Literal(LiteralVal::Int(_) | LiteralVal::Bool(_)))
+                    ).collect()),
+                    other => other,
+                };
+                let then_t = if op == CmpOp::Eq { if num_only == TType::Never { narrow_none(&cur_res, false) } else { num_only } } else { cur_res.clone() };
+                let else_t = cur_res;
                 return (
                     HashMap::from([(var_name.to_string(), then_t)]),
                     HashMap::from([(var_name.to_string(), else_t)]),

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::analysis::_builtin_calls::iter_elem_type;
 use crate::analysis::_call_extra::unify_tv;
+use crate::analysis::_call_fresh::{check_fresh_literals, finish_deferred, is_fresh_container_lit};
 use crate::analysis::call_check::check_typed_val;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
@@ -42,7 +43,8 @@ pub(crate) fn check_func_args(
     let named_kw: HashSet<usize> = keywords.iter().filter_map(|(k, _)| k.as_deref().and_then(|n| kw_map.get(n).copied())).collect();
     let (mut map, mut locked, has_tv) = (HashMap::new(), HashSet::new(), !fn_t.type_params.is_empty());
     let (mut bound, mut pos_cur, mut unpacked_pos) = (HashSet::new(), 0usize, false);
-    let mut deferred: Vec<(&Expr, TType, TType)> = Vec::new();
+    let mut deferred: Vec<(&Expr, TType, TType, bool)> = Vec::new();
+    let mut fresh: Vec<(&Expr, TType)> = Vec::new();
     for arg in args
     {
         if let ExprKind::Starred(inner) = &arg.kind
@@ -76,7 +78,8 @@ pub(crate) fn check_func_args(
         if !unpacked_pos && pos_cur < pos_slots.len()
         {
             let idx = pos_slots[pos_cur]; pos_cur += 1; bound.insert(idx);
-            check_single_arg(arg, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred);
+            if has_tv && is_fresh_container_lit(arg) { fresh.push((arg, fn_t.params[idx].ty.clone())); }
+            else { check_single_arg(arg, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
         }
         else if let Some(va) = va_idx { bound.insert(va); check_single_arg(arg, &fn_t.params[va].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
         else { check_expr(arg, ctx, None); ctx.expr_error(arg, "TY204", format!("Expected at most {} positional args", pos_slots.len())); }
@@ -94,7 +97,8 @@ pub(crate) fn check_func_args(
         if let Some(&idx) = kw_map.get(k)
         {
             if !bound.insert(idx) { ctx.expr_error(kw_val, "TY204", format!("Multiple values for argument '{k}'")); }
-            check_single_arg(kw_val, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred);
+            if has_tv && is_fresh_container_lit(kw_val) { fresh.push((kw_val, fn_t.params[idx].ty.clone())); }
+            else { check_single_arg(kw_val, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
         }
         else if let Some(kwi) = kw_idx { bound.insert(kwi); check_single_arg(kw_val, &fn_t.params[kwi].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
         else { check_expr(kw_val, ctx, None); ctx.expr_error(kw_val, "TY204", format!("Unexpected keyword argument '{k}'")); }
@@ -102,14 +106,8 @@ pub(crate) fn check_func_args(
 
     if has_tv
     {
-        for (node, arg_t, param_t) in deferred
-        {
-            let exp = if map.is_empty() { param_t } else { substitute_type_vars(&param_t, &map) };
-            if !is_assignable(&arg_t, &exp, &ctx.type_env)
-            {
-                ctx.expr_error(node, "TY204", format!("Argument type '{}' incompatible with '{}'", format_type(&arg_t), format_type(&exp)));
-            }
-        }
+        check_fresh_literals(fresh, &mut map, &mut deferred, ctx);
+        finish_deferred(deferred, &map, ctx);
     }
     for (idx, p) in fn_t.params.iter().enumerate()
     {
@@ -125,7 +123,7 @@ pub(crate) fn check_func_args(
 fn check_kw_unpack<'a>(
     kw_val: &'a Expr, fn_t: &FuncType, kw_map: &HashMap<&str, usize>, kw_idx: Option<usize>,
     bound: &mut HashSet<usize>, map: &mut HashMap<String, TType>, locked: &mut HashSet<String>,
-    has_tv: bool, deferred: &mut Vec<(&'a Expr, TType, TType)>, ctx: &mut CheckContext,
+    has_tv: bool, deferred: &mut Vec<(&'a Expr, TType, TType, bool)>, ctx: &mut CheckContext,
 ) -> bool
 {
     let dt = resolve_type(&check_expr(kw_val, ctx, None), &ctx.type_env);
@@ -168,13 +166,13 @@ fn check_kw_unpack<'a>(
 fn record_arg<'a>(
     node: &'a Expr, arg_t: &TType, param_t: &TType, ctx: &mut CheckContext,
     map: &mut HashMap<String, TType>, locked: &mut HashSet<String>, has_tv: bool,
-    deferred: &mut Vec<(&'a Expr, TType, TType)>,
+    deferred: &mut Vec<(&'a Expr, TType, TType, bool)>,
 )
 {
     if has_tv
     {
         unify_tv(param_t, arg_t, map, locked, false, &ctx.type_env);
-        deferred.push((node, arg_t.clone(), param_t.clone()));
+        deferred.push((node, arg_t.clone(), param_t.clone(), false));
     }
     else { check_typed_val(node, arg_t, param_t, ctx, map, false); }
 }
@@ -183,7 +181,7 @@ fn record_arg<'a>(
 fn check_single_arg<'a>(
     arg: &'a Expr, param_t: &TType, ctx: &mut CheckContext,
     map: &mut HashMap<String, TType>, locked: &mut HashSet<String>, infer_tv: bool,
-    deferred: &mut Vec<(&'a Expr, TType, TType)>,
+    deferred: &mut Vec<(&'a Expr, TType, TType, bool)>,
 )
 {
     let exp = if map.is_empty() { param_t.clone() } else { substitute_type_vars(param_t, map) };

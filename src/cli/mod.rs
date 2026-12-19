@@ -1,7 +1,7 @@
 //! Command-line interface for Tython (`check`, `build`, `run`, `lsp`).
 
 mod _build_plan;
-mod _fs_run;
+pub(crate) mod _fs_run;
 mod _run_pkg;
 pub mod args;
 pub mod commands;

@@ -24,6 +24,7 @@ pub enum LiteralVal
     Bool(bool),
     Int(i128),
     Str(String),
+    Bytes(String),
 }
 
 /// Algebraic static type representation for Tython.
@@ -40,9 +41,12 @@ pub enum TType
         bound: Option<Box<TType>>,
     },
     TypeRef(String),
+    GenericRef(Box<(String, Vec<TType>)>),
     List(Box<TType>),
     Set(Box<TType>),
     Dict(Box<TType>, Box<TType>),
+    Sequence(Box<TType>),
+    Mapping(Box<(TType, TType)>),
     Range,
     Iterable(Box<TType>),
     Iterator(Box<TType>),

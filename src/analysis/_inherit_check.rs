@@ -62,6 +62,11 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
     let cyclic = if !cls.base_types.is_empty() { cls.base_types.iter().any(|bt| has_cycle(&cls.name, bt, &ctx.type_env, &mut seen)) }
     else { cls.bases.iter().any(|bn| has_cycle(&cls.name, &TType::TypeRef(bn.clone()), &ctx.type_env, &mut seen)) };
     if cyclic { ctx.span_error(stmt.span, "TY204", format!("Circular inheritance involving class '{}'", cls.name)); return; }
+    if let Err(mro_err) = crate::analysis::_c3_mro::check_c3_mro(cls, &ctx.type_env)
+    {
+        ctx.span_error(stmt.span, "TY204", mro_err);
+        return;
+    }
 
     let m_spans: HashMap<&str, Span> = methods.iter().filter_map(|m| match &m.kind { StmtKind::FuncDef { name, .. } => Some((name.as_str(), m.span)), _ => None }).collect();
     let f_spans: HashMap<&str, Span> = fields.iter().map(|f| (f.name.as_str(), f.span)).collect();

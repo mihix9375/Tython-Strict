@@ -16,25 +16,15 @@ use crate::types::typesys::{
 
 pub(crate) fn map_param_kind(k: AstPK) -> ParamKind
 {
-    match k
-    {
-        AstPK::PosOnly => ParamKind::PosOnly, AstPK::PosOrKw => ParamKind::PosOrKw,
-        AstPK::VarArgs => ParamKind::VarArgs, AstPK::KwOnly => ParamKind::KwOnly, AstPK::KwArgs => ParamKind::KwArgs,
-    }
+    match k { AstPK::PosOnly => ParamKind::PosOnly, AstPK::PosOrKw => ParamKind::PosOrKw, AstPK::VarArgs => ParamKind::VarArgs, AstPK::KwOnly => ParamKind::KwOnly, AstPK::KwArgs => ParamKind::KwArgs }
 }
-
 pub(crate) fn has_dec_name(decs: &[Expr], name: &str) -> bool
 {
     decs.iter().any(|d| match &d.kind { ExprKind::Name(id) => id == name, ExprKind::Call { func, .. } => matches!(&func.kind, ExprKind::Name(id) if id == name), _ => false })
 }
-
 pub(crate) fn prop_dec_target(decs: &[Expr], kind: &str) -> Option<String>
 {
-    decs.iter().find_map(|d| match &d.kind
-    {
-        ExprKind::Attribute { value, attr } if attr == kind => if let ExprKind::Name(p) = &value.kind { Some(p.clone()) } else { None },
-        _ => None,
-    })
+    decs.iter().find_map(|d| match &d.kind { ExprKind::Attribute { value, attr } if attr == kind => if let ExprKind::Name(p) = &value.kind { Some(p.clone()) } else { None }, _ => None })
 }
 
 fn is_frozen_dc(decs: &[Expr]) -> bool
@@ -93,7 +83,7 @@ pub(crate) fn resolve_func_type_full(
     let ps = resolve_params_flags(params, env, diags, filename, &tp, self_t, is_st, is_cl);
     let ret_t = if let Some(r) = ret { resolve_type_node(r, env, diags, filename, &tp, None) }
     else if self_t.is_some() && name == "__init__" { TType::none() } else { TType::Unknown };
-    FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async, any_params: false }
+    FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async, any_params: false, is_lru_wrapped: false }
 }
 
 /// Resolve a `StmtKind::InterfaceDef` into an `InterfaceType`.
@@ -110,7 +100,7 @@ pub fn resolve_interface(
     {
         let ps = resolve_params(&m.params, &env, diagnostics, filename, &tp, Some(&self_ref));
         let rt = m.ret.as_ref().map_or(TType::Unknown, |r| resolve_type_node(r, &env, diagnostics, filename, &tp, None));
-        (m.name.clone(), FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params: false })
+        (m.name.clone(), FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
     }).collect();
     InterfaceType { name: name.to_string(), attrs, methods: ms, type_params: type_params.to_vec() }
 }
@@ -135,7 +125,7 @@ pub(crate) fn resolve_class_full(
     let self_ref = TType::TypeRef(name.to_string());
     let mut cls_env = type_env.clone(); cls_env.insert("Self".to_string(), self_ref.clone());
     let mut var_defs: HashMap<&str, bool> = HashMap::new();
-    let mut match_args: Option<Vec<String>> = None;
+    let (mut dc_flags, mut match_args) = (HashMap::<&str, (bool, bool)>::new(), None);
     for s in body
     {
         match &s.kind
@@ -143,7 +133,8 @@ pub(crate) fn resolve_class_full(
             StmtKind::VarDecl { name: vn, value, .. } =>
             {
                 if vn == "__match_args__" { match_args = value.as_ref().and_then(extract_match_args); }
-                var_defs.insert(vn.as_str(), value.as_ref().is_some_and(has_field_default));
+                let (d, i, k) = value.as_ref().map_or((false, true, false), parse_dc_field);
+                var_defs.insert(vn.as_str(), d); dc_flags.insert(vn.as_str(), (i, k));
             }
             StmtKind::Assign { target, value, op: None } if matches!(&target.kind, ExprKind::Name(n) if n == "__match_args__") =>
                 match_args = extract_match_args(value),
@@ -153,7 +144,8 @@ pub(crate) fn resolve_class_full(
     let attrs = fields.iter().map(|f|
     {
         let has_def = f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
-        FieldSpec::with_default(f.name.clone(), resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), !f.optional, f.is_private, has_def)
+        let (di, dk) = dc_flags.get(f.name.as_str()).copied().unwrap_or((true, false));
+        FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: dk }
     }).collect();
     let (mut res_ms, mut props) = (Vec::new(), Vec::<PropertySpec>::new());
     let (mut priv_ms, mut stat_ms, mut cls_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -174,18 +166,24 @@ pub(crate) fn resolve_class_full(
     {
         name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
         type_args: Vec::new(), private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms,
-        is_frozen, is_dataclass: false, match_args,
+        is_frozen, is_dataclass: false, is_ordered: false, match_args,
     }
 }
 
-fn has_field_default(val: &Expr) -> bool
+fn parse_dc_field(val: &Expr) -> (bool, bool, bool)
 {
     if let ExprKind::Call { func, keywords, .. } = &val.kind
     {
         let is_f = matches!(&func.kind, ExprKind::Name(id) if id == "field") || matches!(&func.kind, ExprKind::Attribute { attr, .. } if attr == "field");
-        if is_f { return keywords.iter().any(|(k, _)| matches!(k.as_deref(), Some("default" | "default_factory"))); }
+        if is_f
+        {
+            let has_def = keywords.iter().any(|(k, _)| matches!(k.as_deref(), Some("default" | "default_factory")));
+            let init = !keywords.iter().any(|(k, v)| k.as_deref() == Some("init") && matches!(&v.kind, ExprKind::Bool(false)));
+            let kw_o = keywords.iter().any(|(k, v)| k.as_deref() == Some("kw_only") && matches!(&v.kind, ExprKind::Bool(true)));
+            return (has_def, init, kw_o);
+        }
     }
-    true
+    (true, true, false)
 }
 
 fn extract_match_args(val: &Expr) -> Option<Vec<String>>

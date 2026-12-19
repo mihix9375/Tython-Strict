@@ -72,6 +72,7 @@ pub fn py_repr_literal(val: &LiteralVal) -> String
         LiteralVal::Bool(false) => "False".to_string(),
         LiteralVal::Int(n) => n.to_string(),
         LiteralVal::Str(s) => py_repr_str(s),
+        LiteralVal::Bytes(b) => py_repr_bytes(b),
     }
 }
 

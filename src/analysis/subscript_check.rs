@@ -59,6 +59,10 @@ fn check_int_idx(idx_expr: &Expr, idx_t: &TType, label: &str, ctx: &mut CheckCon
 pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice, ctx: &mut CheckContext) -> TType
 {
     let Some(val_t) = check_sub_usable(value, "index", ctx) else { return TType::Never; };
+    if let (TType::Type(inner), SubscriptSlice::Index(idx)) = (&val_t, slice)
+    {
+        return crate::analysis::_call_extra::try_type_subscript(inner, idx, expr.span, ctx);
+    }
     let idx_expr = match slice
     {
         SubscriptSlice::Slice { lower, upper, step } =>
@@ -70,24 +74,17 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
     let idx_t = check_expr(idx_expr, ctx, None);
     match &val_t
     {
-        TType::List(elem) => { check_int_idx(idx_expr, &idx_t, "List", ctx); (**elem).clone() }
+        TType::List(elem) | TType::Sequence(elem) => { check_int_idx(idx_expr, &idx_t, "Sequence", ctx); (**elem).clone() }
         TType::Range => { check_int_idx(idx_expr, &idx_t, "range", ctx); TType::int() }
         TType::Primitive(Primitive::Str) => { check_int_idx(idx_expr, &idx_t, "str", ctx); TType::str() }
         TType::Primitive(Primitive::Bytes) => { check_int_idx(idx_expr, &idx_t, "bytes", ctx); TType::int() }
         TType::Tuple { elems, variadic } => check_tuple_index(elems, *variadic, idx_expr, &idx_t, ctx),
-        TType::Dict(dk, dv) =>
-        {
-            if !is_assignable(&idx_t, dk, &ctx.type_env)
-            {
-                ctx.expr_error(idx_expr, "TY204", format!("Dict key type '{}' mismatch", format_type(&idx_t)));
-            }
-            if !is_key_narrowed(value, idx_expr, ctx)
-            {
-                ctx.expr_error(expr, "TY207", "Unsafe dict indexing; use .get() or check 'key in d'");
-            }
-            (**dv).clone()
-        }
+        TType::Dict(dk, dv) => check_kv_index("Dict", dk, dv, value, idx_expr, &idx_t, expr, ctx),
+        TType::Mapping(kv) => check_kv_index("Mapping", &kv.0, &kv.1, value, idx_expr, &idx_t, expr, ctx),
         TType::TypedDict(shape) => check_shape_index(shape, value, idx_expr, expr, ctx),
+        TType::Class(_) | TType::Interface(_) =>
+            crate::analysis::_dunder_ops::check_getitem_dunder(&val_t, &idx_t, idx_expr, ctx)
+                .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t))); TType::Unknown }),
         _ =>
         {
             ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t)));
@@ -120,7 +117,7 @@ fn check_slice(
     }
     match val_t
     {
-        TType::List(_) | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes) => val_t.clone(),
+        TType::List(_) | TType::Sequence(_) | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes) => val_t.clone(),
         TType::Tuple { elems, variadic } =>
         {
             if *variadic || elems.is_empty() { return val_t.clone(); }
@@ -154,6 +151,13 @@ fn check_tuple_index(elems: &[TType], variadic: bool, idx_expr: &Expr, idx_t: &T
         return TType::Unknown;
     }
     if elems.is_empty() { TType::Unknown } else { make_union(elems.to_vec()) }
+}
+
+fn check_kv_index(label: &str, dk: &TType, dv: &TType, value: &Expr, idx_expr: &Expr, idx_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
+{
+    if !is_assignable(idx_t, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", format!("{label} key type '{}' mismatch", format_type(idx_t))); }
+    if !is_key_narrowed(value, idx_expr, ctx) { ctx.expr_error(expr, "TY207", format!("Unsafe {} indexing; use .get() or check 'key in d'", label.to_ascii_lowercase())); }
+    dv.clone()
 }
 
 fn is_key_narrowed(container: &Expr, key_expr: &Expr, ctx: &CheckContext) -> bool

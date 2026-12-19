@@ -17,6 +17,7 @@ pub(crate) fn widen_literal(ty: &TType) -> TType
         TType::Literal(LiteralVal::Bool(_)) => TType::bool(),
         TType::Literal(LiteralVal::Int(_)) => TType::int(),
         TType::Literal(LiteralVal::Str(_)) => TType::str(),
+        TType::Literal(LiteralVal::Bytes(_)) => TType::bytes(),
         other => other.clone(),
     }
 }
@@ -58,6 +59,7 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     for m in flatten_members(&res)
     {
         let w = widen_literal(&m);
+        if let Some(dt) = crate::analysis::_dunder_ops::check_unary_dunder(op, &w, &ctx.type_env) { out.push(dt); continue; }
         let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float)) };
         if !ok
         {
@@ -105,7 +107,9 @@ pub(crate) fn check_bin_op(
         for rm in &rmems
         {
             let rt = widen_literal(rm);
-            let Some(res) = bin_single(op, &lt, &rt, right_expr) else
+            let res_opt = bin_single(op, &lt, &rt, right_expr)
+                .or_else(|| crate::analysis::_dunder_ops::check_binop_dunder(op, &lt, &rt, expr, ctx));
+            let Some(res) = res_opt else
             {
                 ctx.expr_error(expr, "TY204", format!("Unsupported operand types '{}' and '{}'", format_type(&lr), format_type(&rr)));
                 return TType::Never;

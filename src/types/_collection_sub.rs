@@ -41,10 +41,57 @@ pub(crate) fn collection_assignable(
     {
         (TType::Range, TType::Range) => true,
         (s, TType::Iterable(du)) => iterable_elem_assignable(s, du, env, visited),
+        (s, TType::Sequence(de)) => sequence_elem_assignable(s, de, env, visited),
+        (s, TType::Mapping(dkv)) => mapping_assignable(s, &dkv.0, &dkv.1, env, visited),
         (TType::Iterator(se), TType::Iterator(de)) => is_assignable_inner(se, de, env, visited),
         (TType::DictView(se), TType::DictView(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Awaitable(se), TType::Awaitable(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Type(se), TType::Type(de)) => is_assignable_inner(se, de, env, visited),
+        _ => false,
+    }
+}
+
+fn sequence_elem_assignable(
+    src: &TType,
+    dst_elem: &TType,
+    env: &TypeEnv,
+    visited: &mut VisitedSet,
+) -> bool
+{
+    match src
+    {
+        TType::Range | TType::Primitive(Primitive::Bytes) => is_assignable_inner(&TType::int(), dst_elem, env, visited),
+        TType::Primitive(Primitive::Str) => is_assignable_inner(&TType::str(), dst_elem, env, visited),
+        TType::List(se) | TType::Sequence(se) => is_assignable_inner(se, dst_elem, env, visited),
+        TType::Tuple { elems, .. } => elems.iter().all(|e| is_assignable_inner(e, dst_elem, env, visited)),
+        _ => false,
+    }
+}
+
+fn mapping_assignable(
+    src: &TType,
+    dst_k: &TType,
+    dst_v: &TType,
+    env: &TypeEnv,
+    visited: &mut VisitedSet,
+) -> bool
+{
+    match src
+    {
+        TType::Dict(sk, sv) =>
+        {
+            if matches!(sk.as_ref(), TType::Never) && matches!(sv.as_ref(), TType::Never) { return true; }
+            is_assignable_inner(sk, dst_k, env, visited) && is_assignable_inner(sv, dst_v, env, visited)
+        }
+        TType::Mapping(skv) =>
+        {
+            is_assignable_inner(&skv.0, dst_k, env, visited) && is_assignable_inner(&skv.1, dst_v, env, visited)
+        }
+        TType::TypedDict(td) =>
+        {
+            is_assignable_inner(&TType::str(), dst_k, env, visited)
+                && td.fields.iter().all(|f| is_assignable_inner(&f.ty, dst_v, env, visited))
+        }
         _ => false,
     }
 }
@@ -68,10 +115,12 @@ fn iterable_elem_assignable(
         }
         TType::List(se)
         | TType::Set(se)
+        | TType::Sequence(se)
         | TType::Dict(se, _)
         | TType::Iterator(se)
         | TType::DictView(se)
         | TType::Iterable(se) => is_assignable_inner(se, dst_elem, env, visited),
+        TType::Mapping(skv) => is_assignable_inner(&skv.0, dst_elem, env, visited),
         TType::Tuple { elems, .. } =>
         {
             elems.iter().all(|e| is_assignable_inner(e, dst_elem, env, visited))

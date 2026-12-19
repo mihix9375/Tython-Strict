@@ -92,6 +92,7 @@ pub(crate) fn collect_extra_search_roots(from_dir: Option<&Path>) -> Vec<PathBuf
             cur = dir.parent();
         }
     }
+    for p in crate::analysis::_import_probe::interpreter_site_roots() { if !roots.contains(p) { roots.push(p.clone()); } }
     roots
 }
 
@@ -126,9 +127,12 @@ fn resolve_deep_ref(ty: &TType, type_env: &TypeEnv, seen: &mut BTreeSet<String>)
             seen.remove(name);
             out
         }
+        TType::GenericRef(b) => TType::GenericRef(Box::new((b.0.clone(), b.1.iter().map(|a| resolve_deep_ref(a, type_env, seen)).collect()))),
         TType::List(e) => TType::List(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Set(e) => TType::Set(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Sequence(e) => TType::Sequence(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Dict(k, v) => TType::Dict(Box::new(resolve_deep_ref(k, type_env, seen)), Box::new(resolve_deep_ref(v, type_env, seen))),
+        TType::Mapping(kv) => TType::Mapping(Box::new((resolve_deep_ref(&kv.0, type_env, seen), resolve_deep_ref(&kv.1, type_env, seen)))),
         TType::Iterable(e) => TType::Iterable(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Iterator(e) => TType::Iterator(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::DictView(e) => TType::DictView(Box::new(resolve_deep_ref(e, type_env, seen))),
@@ -151,7 +155,7 @@ pub(crate) fn resolve_func_refs(fn_t: &FuncType, type_env: &TypeEnv) -> FuncType
         ParamType::with_kind(p.name.clone(), resolve_deep_ref(&p.ty, type_env, &mut BTreeSet::new()), p.has_default, p.kind)
     }).collect();
     let ret = resolve_deep_ref(&fn_t.ret, type_env, &mut BTreeSet::new());
-    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params }
+    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params, is_lru_wrapped: fn_t.is_lru_wrapped }
 }
 
 pub(super) fn bind_typy_fallback(

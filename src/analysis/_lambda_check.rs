@@ -68,6 +68,7 @@ pub(crate) fn check_lambda(params: &[ParamNode], body: &Expr, expr: &Expr, ctx: 
     let exp_ret = exp_fn.as_ref().map(|f| (*f.ret).clone());
     let prev_diags = ctx.diagnostics.len();
     let saved = ctx.enter_func(lam_scope, exp_ret.clone().unwrap_or(TType::Unknown), ctx.in_class.clone(), ctx.type_env.clone());
+    ctx.in_lambda = true;
     let ret_t = check_expr(body, ctx, exp_ret.as_ref());
     ctx.exit_func(saved);
     if !unann_names.is_empty()
@@ -81,7 +82,7 @@ pub(crate) fn check_lambda(params: &[ParamNode], body: &Expr, expr: &Expr, ctx: 
             }
         }
     }
-    TType::Func(FuncType { params: p_types, ret: Box::new(ret_t), type_params: Vec::new(), is_async: false, any_params: false })
+    TType::Func(FuncType { params: p_types, ret: Box::new(ret_t), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
 }
 
 /// Immediately-invoked lambda `(lambda a, b: a + b)(1, 2)` infers parameter types from call args.
@@ -108,7 +109,7 @@ pub(crate) fn check_lambda_iife(
         }
         kw_ts.push((kn.clone(), t));
     }
-    let exp_fn = TType::Func(FuncType { params: inferred, ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false });
+    let exp_fn = TType::Func(FuncType { params: inferred, ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false });
     let lam_t = check_lambda(params, body, lam_expr, ctx, Some(&exp_fn));
     ctx.expr_types.insert(lam_expr.id, lam_t.clone());
     if let TType::Func(f) = lam_t

@@ -22,9 +22,10 @@ fn single_iter_elem(ty: &TType, env: &TypeEnv, seen: &mut HashSet<String>) -> Op
     match widen_literal(&resolve_type(ty, env))
     {
         TType::Never => Some(TType::Never),
-        TType::List(e) | TType::Set(e) | TType::Iterable(e)
+        TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
         | TType::Iterator(e) | TType::DictView(e) => Some(*e),
         TType::Dict(k, _) => Some(*k),
+        TType::Mapping(kv) => Some(kv.0),
         TType::Range | TType::Primitive(Primitive::Bytes) => Some(TType::int()),
         TType::TypedDict(_) | TType::Primitive(Primitive::Str) => Some(TType::str()),
         TType::Tuple { elems, .. } => Some(if elems.is_empty() { TType::Never } else { make_union(elems) }),
@@ -94,7 +95,7 @@ pub(crate) fn check_dict_get(
         ctx.expr_error(recv_expr, "TY206", "Cannot access '.get' on possibly None value");
         return Some(TType::Never);
     }
-    if !matches!(recv, TType::Dict(_, _) | TType::TypedDict(_)) { return None; }
+    if !matches!(recv, TType::Dict(_, _) | TType::Mapping(_) | TType::TypedDict(_)) { return None; }
     if !(1..=2).contains(&args.len()) || !keywords.is_empty()
     {
         ctx.expr_error(call, "TY204", "dict.get() expects 1 or 2 positional arguments");
@@ -106,11 +107,13 @@ pub(crate) fn check_dict_get(
     {
         TType::Dict(k, v) =>
         {
-            if !is_assignable(&key_t, &k, &ctx.type_env)
-            {
-                ctx.expr_error(&args[0], "TY204", format!("Invalid dict key type '{}'", format_type(&key_t)));
-            }
+            if !is_assignable(&key_t, &k, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", format!("Invalid dict key type '{}'", format_type(&key_t))); }
             Some(make_union(vec![*v, def_t]))
+        }
+        TType::Mapping(kv) =>
+        {
+            if !is_assignable(&key_t, &kv.0, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", format!("Invalid mapping key type '{}'", format_type(&key_t))); }
+            Some(make_union(vec![kv.1, def_t]))
         }
         TType::TypedDict(shape) =>
         {
@@ -155,6 +158,15 @@ pub(crate) fn check_call_and_post(
 {
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
     if !is_key_preserving_call(func, keywords, ctx) { ctx.clear_dict_keys(); }
+    if !ctx.all_nonlocal_mutated.is_empty()
+    {
+        let drop_names: Vec<String> = match &func.kind
+        {
+            ExprKind::Name(fn_name) => ctx.nonlocal_writers.get(fn_name).map(|s| s.iter().cloned().collect()).unwrap_or_default(),
+            _ => ctx.all_nonlocal_mutated.iter().cloned().collect(),
+        };
+        for dn in drop_names { ctx.facts.var_types.remove(&dn); }
+    }
     if let ExprKind::Attribute { value, attr } = &func.kind
     {
         if matches!(attr.as_str(), "pop" | "clear" | "popitem")

@@ -109,7 +109,7 @@ fn skip_fstring_interp(
         else if allow_q && ch == '\'' { in_quote = Some("'"); cur.advance(); }
         else
         {
-            if depth == 1 && ch == ':' && !cur.starts_with(":=") { in_fmt_spec = true; }
+            if depth == 1 && ch == ':' { in_fmt_spec = true; }
             cur.advance();
             if matches!(ch, '{' | '(' | '[') { depth += 1; }
             else if matches!(ch, '}' | ')' | ']') { depth -= 1; }

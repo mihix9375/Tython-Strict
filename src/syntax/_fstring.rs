@@ -57,7 +57,11 @@ pub(super) fn parse_fstring_parts(
                 {
                     if !lit.is_empty() { parts.push(FStringPart::Literal(std::mem::take(&mut lit))); }
                     let name: String = chars[i + 3..i + 3 + rel].iter().collect();
-                    parts.push(FStringPart::NamedUnicode(name));
+                    if !crate::syntax::_unicode_name::is_valid_unicode_name(&name)
+                    {
+                        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", format!("Unknown Unicode character name in \\N{{{name}}}"))]);
+                    }
+                    parts.push(FStringPart::NamedUnicode(format!("\\N{{{name}}}")));
                     i = i + 3 + rel + 1;
                     continue;
                 }
@@ -86,7 +90,8 @@ pub(super) fn split_named_unicode_parts(text: &str) -> Vec<FStringPart>
             if let Some(rel) = chars[i + 3..].iter().position(|&c| c == '}')
             {
                 if !lit.is_empty() { parts.push(FStringPart::Literal(std::mem::take(&mut lit))); }
-                parts.push(FStringPart::NamedUnicode(chars[i + 3..i + 3 + rel].iter().collect()));
+                let name: String = chars[i + 3..i + 3 + rel].iter().collect();
+                parts.push(FStringPart::NamedUnicode(format!("\\N{{{name}}}")));
                 i = i + 3 + rel + 1;
                 continue;
             }

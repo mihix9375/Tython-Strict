@@ -153,18 +153,30 @@ fn check_open(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
         let ok = matches!(&ft, TType::Never | TType::Primitive(Primitive::Str | Primitive::Bytes)) || matches!(&ft, TType::Class(c) if matches!(c.name.as_str(), "Path" | "PurePath"));
         if !ok { ctx.expr_error(a0, "TY204", format!("open() file must be str or Path, got '{}'", format_type(&ft))); }
     }
+    let mut is_bin = false;
+    if let Some(a1) = args.get(1)
+    {
+        if matches!(&a1.kind, crate::syntax::ast::ExprKind::Str(m) if m.contains('b')) { is_bin = true; }
+    }
     for a in args.iter().skip(1) { check_expr(a, ctx, None); }
-    for (_, kv) in keywords { check_expr(kv, ctx, None); }
-    TType::Class(file_io_class())
+    for (k, kv) in keywords
+    {
+        if k.as_deref() == Some("mode") && matches!(&kv.kind, crate::syntax::ast::ExprKind::Str(m) if m.contains('b')) { is_bin = true; }
+        check_expr(kv, ctx, None);
+    }
+    if is_bin { TType::Class(crate::analysis::_stdlib_stubs_io::binary_file_io_class()) }
+    else { TType::Class(file_io_class()) }
 }
 
-fn has_len(ty: &TType) -> bool
+fn has_len(ty: &TType, env: &crate::types::subtyping::TypeEnv) -> bool
 {
     match ty
     {
-        TType::List(_) | TType::Set(_) | TType::Dict(_, _) | TType::Tuple { .. } | TType::TypedDict(_)
-        | TType::Range | TType::DictView(_) | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
-        TType::Union(ms) => !ms.is_empty() && ms.iter().all(has_len),
+        TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _) | TType::Mapping(_)
+        | TType::Tuple { .. } | TType::TypedDict(_) | TType::Range | TType::DictView(_)
+        | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
+        TType::Class(_) | TType::Interface(_) => crate::analysis::_dunder_ops::has_user_len(ty, env),
+        TType::Union(ms) => !ms.is_empty() && ms.iter().all(|m| has_len(m, env)),
         _ => false,
     }
 }
@@ -177,6 +189,6 @@ pub(crate) fn check_len(call: &Expr, args: &[Expr], keywords: &[(Option<String>,
     if matches!(arg_t, TType::Never) { return TType::int(); }
     if matches!(arg_t, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot call len() on 'unknown' without narrowing"); }
     else if is_possibly_none(&arg_t) { ctx.expr_error(&args[0], "TY206", "Cannot call len() on possibly None value"); }
-    else if !has_len(&arg_t) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
+    else if !has_len(&arg_t, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
     TType::int()
 }
