@@ -31,7 +31,7 @@ pub(crate) fn run_branch(stmts: &[Stmt], facts: NarrowFacts, init_un: &HashSet<S
     filter_flow_to_scope(raw, b_scope, base_un, ctx)
 }
 
-fn run_branch_scoped(stmts: &[Stmt], facts: NarrowFacts, init_un: &HashSet<String>, base_un: &HashSet<String>, ctx: &mut CheckContext, loader: &mut ModuleLoader) -> (FlowState, ScopeId)
+pub(crate) fn run_branch_scoped(stmts: &[Stmt], facts: NarrowFacts, init_un: &HashSet<String>, base_un: &HashSet<String>, ctx: &mut CheckContext, loader: &mut ModuleLoader) -> (FlowState, ScopeId)
 {
     let b_scope = ctx.child_scope();
     ctx.unassigned = init_un.clone();
@@ -75,15 +75,15 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
 {
     let StmtKind::While { test, body, orelse } = &stmt.kind else { return; };
     let base = save_flow(ctx);
-    let (mut loop_facts, diag_mark) = (base.facts.clone(), ctx.diagnostics.len());
+    let (mut loop_facts, mut loop_un, diag_mark) = (base.facts.clone(), base.unassigned.clone(), ctx.diagnostics.len());
     let (mut exit_ef, mut final_body_facts) = (NarrowFacts::default(), loop_facts.clone());
-    let (mut final_un, mut final_breaks) = (base.unassigned.clone(), Vec::new());
+    let (mut final_un, mut final_breaks) = (loop_un.clone(), Vec::new());
     for _ in 0..3
     {
         ctx.diagnostics.truncate(diag_mark);
         let loop_scope = ctx.child_scope();
         ctx.loop_frames.push(LoopFrame::default());
-        ctx.unassigned = base.unassigned.clone();
+        ctx.unassigned = loop_un.clone();
         let (ef, body_exit) = ctx.with_facts_scope(loop_scope, loop_facts.clone(), |c|
         {
             check_expr(test, c, None);
@@ -94,12 +94,17 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
         });
         let frame = ctx.loop_frames.pop().unwrap_or_default();
         let filtered = filter_flow_to_scope(body_exit, loop_scope, &base.unassigned, ctx);
-        final_un = filtered.unassigned;
+        let body_term = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
+        let mut next_un = loop_un.clone();
+        if !body_term { next_un.extend(filtered.unassigned.iter().cloned()); }
+        next_un.extend(frame.continue_unassigned.into_iter().filter(|k| ctx.scopes.lookup(ctx.scope, k).is_some()));
+        final_un = next_un.clone();
         final_breaks = frame.break_flows.into_iter().map(|bf| filter_flow_to_scope(bf, loop_scope, &base.unassigned, ctx)).collect();
         let (widened, changed) = widen_loop_facts(&loop_facts, &filtered.facts, &frame.written, ctx);
+        let un_changed = next_un != loop_un;
         exit_ef = ef; final_body_facts = widened.clone();
-        if !changed { break; }
-        loop_facts = widened;
+        if !changed && !un_changed { break; }
+        loop_facts = widened; loop_un = next_un;
     }
     let test_inv = invalidate_mutations(std::slice::from_ref(stmt), &[], &base.facts);
     let mut post_facts = join_facts(&final_body_facts, &test_inv, ctx);
@@ -133,19 +138,16 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     let iter_t = check_expr(iter_expr, ctx, None);
     let elem_t = iter_elem_type(&iter_t, iter_expr, ctx);
     let base = save_flow(ctx);
-    let (mut loop_facts, diag_mark) = (base.facts.clone(), ctx.diagnostics.len());
-    let (mut final_un, mut final_breaks) = (base.unassigned.clone(), Vec::new());
+    let (mut loop_facts, mut loop_un, diag_mark) = (base.facts.clone(), base.unassigned.clone(), ctx.diagnostics.len());
+    let (mut final_un, mut final_breaks, mut last_scope) = (loop_un.clone(), Vec::new(), None);
     for _ in 0..3
     {
         ctx.diagnostics.truncate(diag_mark);
         let mut iter_facts = loop_facts.clone();
-        if let Some((dname, k_name)) = extract_dict_loop_key(target, iter_expr, &iter_t, ctx)
-        {
-            iter_facts.dict_keys.entry(dname.to_string()).or_default().insert(format!("name:{k_name}"));
-        }
+        if let Some((dname, k_name)) = extract_dict_loop_key(target, iter_expr, &iter_t, ctx) { iter_facts.dict_keys.entry(dname.to_string()).or_default().insert(format!("name:{k_name}")); }
         let loop_scope = ctx.child_scope();
         ctx.loop_frames.push(LoopFrame::default());
-        ctx.unassigned = base.unassigned.clone();
+        ctx.unassigned = loop_un.clone();
         bind_target(target, &elem_t, iter_expr, stmt.span.line, stmt.span.col, loop_scope, &mut iter_facts, ctx);
         let body_exit = ctx.with_facts_scope(loop_scope, iter_facts, |c|
         {
@@ -153,13 +155,28 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         });
         let frame = ctx.loop_frames.pop().unwrap_or_default();
         let filtered = filter_flow_to_scope(body_exit, loop_scope, &base.unassigned, ctx);
-        final_un = filtered.unassigned;
+        let body_term = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
+        let mut next_un = loop_un.clone();
+        if !body_term { next_un.extend(filtered.unassigned.iter().cloned()); }
+        next_un.extend(frame.continue_unassigned.into_iter().filter(|k| ctx.scopes.lookup(ctx.scope, k).is_some()));
+        final_un = next_un.clone(); last_scope = Some(loop_scope);
         final_breaks = frame.break_flows.into_iter().map(|bf| filter_flow_to_scope(bf, loop_scope, &base.unassigned, ctx)).collect();
         let (widened, changed) = widen_loop_facts(&loop_facts, &filtered.facts, &frame.written, ctx);
-        if !changed { loop_facts = widened; break; }
-        loop_facts = widened;
+        let un_changed = next_un != loop_un;
+        if !changed && !un_changed { loop_facts = widened; break; }
+        loop_facts = widened; loop_un = next_un;
     }
     let mut out_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
+    if let Some(ls) = last_scope
+    {
+        let mut tnames = HashSet::new();
+        crate::analysis::_scope_checks::collect_target_names(target, &mut tnames);
+        let non_empty = crate::analysis::_order_extra::is_statically_non_empty(iter_expr);
+        for tn in tnames
+        {
+            if let Some(sym) = ctx.scopes.lookup_local(ls, &tn).cloned() { if ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, &tn).is_none() { ctx.scopes.define(ctx.scope, sym); if !non_empty { out_un.insert(tn); } } }
+        }
+    }
     let mut post_facts = invalidate_mutations(body, &[target], &loop_facts);
     for (k, v) in &loop_facts.var_types { post_facts.var_types.entry(k.clone()).or_insert_with(|| v.clone()); }
     if !orelse.is_empty()

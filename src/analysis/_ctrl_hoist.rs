@@ -7,31 +7,39 @@ use crate::analysis::scope::{ScopeId, Symbol, SymbolKind};
 use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::types::typesys::make_union;
 
-/// Hoist variables defined locally in both surviving branches of `if`/`else` into `ctx.scope` (`#159`).
+/// Hoist variables/classes/imports defined in all surviving branches into `ctx.scope` (`#159`, `#198`).
 pub(super) fn hoist_if_decls(
     then_scope: ScopeId, else_scope: Option<ScopeId>, then_t: bool, else_t: bool, ctx: &mut CheckContext,
 )
 {
-    let to_hoist: Vec<Symbol> = match (then_t, else_t, else_scope)
+    if !then_t && !else_t && else_scope.is_none() { return; }
+    let mut surviving = Vec::new();
+    if !then_t { surviving.push(then_scope); }
+    if !else_t { if let Some(es) = else_scope { surviving.push(es); } }
+    hoist_common_decls(&surviving, ctx);
+}
+
+/// Hoist symbols (e.g. `import ... as T`) defined in all surviving `try`/`except` scopes (`#198`).
+pub(super) fn hoist_try_decls(scopes: &[ScopeId], ctx: &mut CheckContext) { hoist_common_decls(scopes, ctx); }
+
+fn hoist_common_decls(scopes: &[ScopeId], ctx: &mut CheckContext)
+{
+    let Some((&first, rest)) = scopes.split_first() else { return; };
+    let Some(first_syms) = ctx.scopes.symbols(first) else { return; };
+    let to_hoist: Vec<Symbol> = first_syms.iter().filter_map(|(name, fs)|
     {
-        (false, false, Some(es)) =>
-        {
-            let Some(t_syms) = ctx.scopes.symbols(then_scope) else { return; };
-            let Some(e_syms) = ctx.scopes.symbols(es) else { return; };
-            t_syms.iter().filter_map(|(name, ts)|
-            {
-                let es_sym = e_syms.get(name)?;
-                let kind = if ts.kind == SymbolKind::Const && es_sym.kind == SymbolKind::Const { SymbolKind::Const } else { SymbolKind::Let };
-                Some(Symbol::new(name, make_union(vec![ts.ty.clone(), es_sym.ty.clone()]), kind, ts.line, ts.col, ts.is_private || es_sym.is_private))
-            }).collect()
-        }
-        (false, true, _) => ctx.scopes.symbols(then_scope).map(|m| m.values().cloned().collect()).unwrap_or_default(),
-        (true, false, Some(es)) => ctx.scopes.symbols(es).map(|m| m.values().cloned().collect()).unwrap_or_default(),
-        _ => Vec::new(),
-    };
+        let mut syms = vec![fs];
+        for &sc in rest { syms.push(ctx.scopes.symbols(sc)?.get(name)?); }
+        let kind = if syms.iter().all(|s| s.kind == fs.kind) { fs.kind } else if syms.iter().all(|s| s.kind == SymbolKind::Const) { SymbolKind::Const } else { SymbolKind::Let };
+        let ty = make_union(syms.iter().map(|s| s.ty.clone()).collect());
+        let is_priv = syms.iter().any(|s| s.is_private);
+        Some(Symbol::new(name, ty, kind, fs.line, fs.col, is_priv))
+    }).collect();
     for sym in to_hoist
     {
         if !ctx.in_func { ctx.runtime_defined.insert(sym.name.clone()); }
+        if matches!(sym.kind, SymbolKind::Class) { if let crate::types::typesys::TType::Type(inner) = &sym.ty { ctx.type_env.insert(sym.name.clone(), (**inner).clone()); } else { ctx.type_env.insert(sym.name.clone(), sym.ty.clone()); } }
+        else if matches!(sym.kind, SymbolKind::Import | SymbolKind::TypeAlias) && matches!(sym.ty, crate::types::typesys::TType::Module(_)) { ctx.type_env.insert(sym.name.clone(), sym.ty.clone()); }
         ctx.scopes.redefine(ctx.scope, sym);
     }
 }
@@ -140,14 +148,9 @@ fn scan_nonlocal_decls(stmts: &[Stmt], out: &mut HashSet<String>)
         match &s.kind
         {
             StmtKind::Nonlocal(ns) => out.extend(ns.iter().cloned()),
-            StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } =>
-                { scan_nonlocal_decls(body, out); scan_nonlocal_decls(orelse, out); }
+            StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => { scan_nonlocal_decls(body, out); scan_nonlocal_decls(orelse, out); }
             StmtKind::With { body, .. } => scan_nonlocal_decls(body, out),
-            StmtKind::Try { body, handlers, orelse, finalbody } =>
-            {
-                scan_nonlocal_decls(body, out); scan_nonlocal_decls(orelse, out); scan_nonlocal_decls(finalbody, out);
-                for h in handlers { scan_nonlocal_decls(&h.body, out); }
-            }
+            StmtKind::Try { body, handlers, orelse, finalbody } => { scan_nonlocal_decls(body, out); scan_nonlocal_decls(orelse, out); scan_nonlocal_decls(finalbody, out); for h in handlers { scan_nonlocal_decls(&h.body, out); } }
             StmtKind::Match { cases, .. } => for c in cases { scan_nonlocal_decls(&c.body, out); },
             _ => {}
         }

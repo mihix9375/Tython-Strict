@@ -108,6 +108,7 @@ pub(crate) fn check_func_args(
     {
         check_fresh_literals(fresh, &mut map, &mut deferred, ctx);
         finish_deferred(deferred, &map, ctx);
+        crate::analysis::_order_tps::check_orderable_tps(fn_t, &map, call, ctx);
     }
     for (idx, p) in fn_t.params.iter().enumerate()
     {

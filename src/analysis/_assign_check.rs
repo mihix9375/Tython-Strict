@@ -29,6 +29,10 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
     let mut narrowed_t = None;
     let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&vt), format_type(ann))); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
 
+    if !ctx.in_func && *kind == VarKind::Const
+    {
+        if let Some(Expr { kind: ExprKind::Str(s), .. }) = value { ctx.const_str_values.insert(name.clone(), s.clone()); }
+    }
     if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
     ctx.var_types.insert(stmt.id, var_t.clone());
     let skind = if *kind == VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
@@ -91,7 +95,7 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
         {
             if ctx.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound")); }
             let (cur_t, vt) = (ctx.lookup_var(id).unwrap_or_else(|| sym.ty.clone()), check_expr(val, ctx, None));
-            let rt = aug_binop(op_s).map(|b| check_bin_op(b, &cur_t, &vt, val, val, ctx)).unwrap_or(TType::Unknown);
+            let rt = aug_binop(op_s).map(|b| crate::analysis::_dunder_ops::check_aug_dunder(b, &cur_t, &vt, val, ctx).unwrap_or_else(|| check_bin_op(b, &cur_t, &vt, val, val, ctx))).unwrap_or(TType::Unknown);
             if !is_assignable(&rt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", "Augmented assignment type mismatch"); }
             rt
         }
@@ -118,7 +122,7 @@ fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_
 {
     let (vt, span_e) = match (op, rhs)
     {
-        (Some(op_s), Ok(v)) => { let r = check_expr(v, ctx, None); (aug_binop(op_s).map(|b| check_bin_op(b, read_t, &r, v, target, ctx)).unwrap_or(TType::Unknown), v) }
+        (Some(op_s), Ok(v)) => { let r = check_expr(v, ctx, None); (aug_binop(op_s).map(|b| crate::analysis::_dunder_ops::check_aug_dunder(b, read_t, &r, target, ctx).unwrap_or_else(|| check_bin_op(b, read_t, &r, v, target, ctx))).unwrap_or(TType::Unknown), v) }
         (None, Ok(v)) => (check_expr(v, ctx, Some(dst_t)), v),
         (_, Err((t, e))) => (t.clone(), e),
     };

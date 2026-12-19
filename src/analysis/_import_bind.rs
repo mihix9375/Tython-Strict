@@ -2,14 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_import_probe::{merge_module_types, resolve_module_type_impl, warn_if_missing_module};
+use crate::analysis::_import_probe::{is_self_init_target, merge_module_types, resolve_module_type_impl, warn_if_missing_module, wrap_dotted_module};
 use crate::analysis::module_loader::{ModuleExports, ModuleLoader};
 use crate::analysis::scope::{ScopeId, ScopeTable, Symbol, SymbolKind};
 use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{Stmt, StmtKind, TypeNode};
 use crate::syntax::token::Span;
 use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::{ModuleType, TType};
+use crate::types::typesys::TType;
 
 fn merge_diags(diagnostics: &mut Vec<Diagnostic>, extra: &[Diagnostic]) { for d in extra { if !diagnostics.contains(d) { diagnostics.push(d.clone()); } } }
 
@@ -66,10 +66,9 @@ pub fn bind_import_stmt(
                         if let Some(sub) = loader.resolve(name, 0, Some(filename), diagnostics, line, col)
                         {
                             merge_diags(diagnostics, &sub.diagnostics);
-                            let sub_key = name.split('.').nth(1).unwrap_or(name).to_string();
-                            let sub_mt = ModuleType { name: bound.clone(), members: vec![(sub_key, TType::Module(sub.to_module_type()))], types: Vec::new(), private_names: BTreeSet::new() };
-                            mt = merge_module_types(&mt, &sub_mt);
+                            mt = merge_module_types(&mt, &wrap_dotted_module(&bound, name, sub.to_module_type()));
                         }
+                        else { warn_if_missing_module(name, filename, &loader.search_paths, line, col, diagnostics); }
                     }
                     let mod_t = TType::Module(mt);
                     type_env.insert(bound.clone(), mod_t.clone());
@@ -80,8 +79,7 @@ pub fn bind_import_stmt(
                     if let Some(sub) = loader.resolve(name, 0, Some(filename), diagnostics, line, col)
                     {
                         merge_diags(diagnostics, &sub.diagnostics);
-                        let sub_key = name.split('.').nth(1).unwrap_or(name).to_string();
-                        let mod_t = TType::Module(ModuleType { name: bound.clone(), members: vec![(sub_key, TType::Module(sub.to_module_type()))], types: Vec::new(), private_names: BTreeSet::new() });
+                        let mod_t = TType::Module(wrap_dotted_module(&bound, name, sub.to_module_type()));
                         type_env.insert(bound.clone(), mod_t.clone());
                         mod_t
                     }
@@ -93,11 +91,18 @@ pub fn bind_import_stmt(
         }
         StmtKind::ImportFrom { module, names, level } =>
         {
-            let before = diagnostics.len();
-            if let Some(exp) = loader.resolve(module, *level, Some(filename), diagnostics, line, col)
+            if *level > 0 && loader.pkg_depth.is_some_and(|d| *level > d)
             {
-                bind_from_exports(&exp, module, *level, names, line, col, scopes, scope, type_env, diagnostics, filename, loader);
-                return;
+                diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Relative import beyond top-level package ('{}{module}')", ".".repeat(*level))));
+            }
+            let before = diagnostics.len();
+            if !is_self_init_target(loader, module, *level, filename)
+            {
+                if let Some(exp) = loader.resolve(module, *level, Some(filename), diagnostics, line, col)
+                {
+                    bind_from_exports(&exp, module, *level, names, line, col, scopes, scope, type_env, diagnostics, filename, loader);
+                    return;
+                }
             }
             let emitted_cycle = diagnostics[before..].iter().any(|d| d.code == "TY103");
             if *level > 0 && !module.is_empty() && !emitted_cycle

@@ -132,6 +132,8 @@ fn subst_class(c: &ClassType, mapping: &HashMap<String, TType>) -> ClassType
         is_dataclass: c.is_dataclass,
         is_ordered: c.is_ordered,
         match_args: c.match_args.clone(),
+        unsafe_hash: c.unsafe_hash,
+        dc_eq: c.dc_eq,
     }
 }
 
@@ -146,6 +148,8 @@ fn subst_fields(fields: &[FieldSpec], mapping: &HashMap<String, TType>) -> Vec<F
         has_default: f.has_default,
         dc_init: f.dc_init,
         dc_kw_only: f.dc_kw_only,
+        dc_compare: f.dc_compare,
+        dc_init_only: f.dc_init_only,
     }).collect()
 }
 
@@ -162,5 +166,6 @@ fn subst_func(fn_t: &FuncType, mapping: &HashMap<String, TType>) -> FuncType
         is_async: fn_t.is_async,
         any_params: fn_t.any_params,
         is_lru_wrapped: fn_t.is_lru_wrapped,
+        orderable_tps: fn_t.orderable_tps.clone(),
     }
 }

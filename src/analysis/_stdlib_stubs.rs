@@ -58,7 +58,7 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
         "functools" =>
         {
             let tv_f = TType::TypeVar { name: "F".into(), bound: None };
-            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false });
+            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
             m.vs(&["reduce", "partial", "cmp_to_key"], &TType::Unknown);
             m.gf("cache", &["F"], vec![p("f", tv_f.clone(), false)], tv_f.clone());
             m.gf("total_ordering", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);
@@ -68,7 +68,7 @@ pub(crate) fn lookup_stdlib_module(module: &str) -> Option<ModuleExports>
         "dataclasses" =>
         {
             let ko = |n: &str, t: TType| ParamType::with_kind(n, t, true, ParamKind::KwOnly);
-            m.vs(&["dataclass", "replace"], &TType::Unknown);
+            m.vs(&["dataclass", "replace", "InitVar", "KW_ONLY"], &TType::Unknown);
             m.f("field", vec![ko("default", TType::Unknown), ko("default_factory", TType::Unknown), ko("init", TType::bool()), ko("repr", TType::bool()), ko("hash", TType::Unknown), ko("compare", TType::bool()), ko("metadata", TType::Unknown), ko("kw_only", TType::bool())], TType::Unknown);
             m.f("asdict", vec![p("obj", TType::Unknown, false)], TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)));
             m.f("astuple", vec![p("obj", TType::Unknown, false)], TType::Tuple { elems: vec![TType::Unknown], variadic: true });

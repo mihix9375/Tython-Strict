@@ -155,14 +155,15 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
     for stmt in &module.body
     {
         if !primary_stmts.contains(&stmt.id) { continue; }
-        if let StmtKind::FuncDef { name, type_params, params, ret, is_async, is_private, .. } = &stmt.kind
+        if let StmtKind::FuncDef { name, type_params, params, ret, body, is_async, is_private, .. } = &stmt.kind
         {
             let empty_tp = BTreeSet::new();
-            let fn_t = TType::Func(resolve_func_type_full(
+            let mut fn_t = resolve_func_type_full(
                 name, type_params, params, ret.as_ref(), *is_async, false, false,
                 &type_env, &mut diagnostics, filename, None, &empty_tp,
-            ));
-            scopes.define(root_scope, Symbol::new(name, fn_t, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
+            );
+            fn_t.orderable_tps = crate::analysis::_order_tps::infer_orderable_tps(params, body, type_params);
+            scopes.define(root_scope, Symbol::new(name, TType::Func(fn_t), SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
         }
     }
 

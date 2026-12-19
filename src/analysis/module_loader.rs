@@ -64,6 +64,8 @@ pub struct ModuleLoader
     pub checked_files: HashMap<PathBuf, Vec<u8>>,
     pub checked_results: HashMap<PathBuf, CheckResult>,
     pub check_dep: Option<CheckTypyFn>,
+    pub pkg_depth: Option<usize>,
+    pub broken_stubs: HashSet<PathBuf>,
 }
 
 impl ModuleLoader
@@ -78,54 +80,49 @@ impl ModuleLoader
     /// Locate the `.typy` or `.pyi` file for an import, or `None` if not found.
     pub fn resolve_path(&self, module: &str, level: usize, from_file: Option<&str>) -> Option<PathBuf>
     {
+        self.resolve_path_with_origin(module, level, from_file).map(|(p, _)| p)
+    }
+
+    /// Locate a module file along with whether it came from third-party `site-packages` (`#177`).
+    pub fn resolve_path_with_origin(&self, module: &str, level: usize, from_file: Option<&str>) -> Option<(PathBuf, bool)>
+    {
         let from_path = real_file_path(from_file);
         let from_dir = from_path.as_deref().and_then(Path::parent);
         if level > 0
         {
             let mut base = from_dir?.to_path_buf();
             for _ in 0..(level - 1) { base = base.parent()?.to_path_buf(); }
-            if module.is_empty()
-            {
-                return ["__init__.typy", "__init__.pyi"].iter().map(|n| base.join(n)).find(|p| p.is_file());
-            }
+            if module.is_empty() { return ["__init__.typy", "__init__.pyi"].iter().map(|n| base.join(n)).find(|p| p.is_file()).map(|p| (p, false)); }
             for part in module.split('.') { base.push(part); }
-            return find_module_file(&base);
+            return find_module_file(&base).map(|p| (p, false));
         }
         if module.is_empty() { return None; }
-        let mut roots: Vec<&Path> = Vec::new();
-        if let Some(d) = from_dir { roots.push(d); }
+        let mut roots: Vec<&Path> = from_dir.into_iter().collect();
         for sp in &self.search_paths { roots.push(sp.as_path()); }
         for root in roots
         {
             let mut base = root.to_path_buf();
             for part in module.split('.') { base.push(part); }
-            if let Some(found) = find_module_file(&base) { return Some(found); }
+            if let Some(found) = find_module_file(&base) { return Some((found, false)); }
         }
         let parts: Vec<&str> = module.split('.').collect();
-        for extra in collect_extra_search_roots(from_dir)
-        {
-            if let Some(found) = find_site_pkg_file(&extra, &parts) { return Some(found); }
-        }
+        for extra in collect_extra_search_roots(from_dir) { if let Some(found) = find_site_pkg_file(&extra, &parts) { return Some((found, true)); } }
         None
     }
 
     /// Resolve and load a module, caching results and detecting circular imports (`TY103`).
     pub fn resolve(
-        &mut self,
-        module: &str,
-        level: usize,
-        from_file: Option<&str>,
-        diagnostics: &mut Vec<Diagnostic>,
-        line: usize,
-        col: usize,
+        &mut self, module: &str, level: usize, from_file: Option<&str>,
+        diagnostics: &mut Vec<Diagnostic>, line: usize, col: usize,
     ) -> Option<ModuleExports>
     {
-        let Some(target) = self.resolve_path(module, level, from_file) else
+        let Some((target, is_third_party)) = self.resolve_path_with_origin(module, level, from_file) else
         {
             if level == 0 { return lookup_stdlib_module(module); }
             return None;
         };
         let resolved = std::fs::canonicalize(&target).unwrap_or(target);
+        if self.broken_stubs.contains(&resolved) { return None; }
         if let Some(cached) = self.cache.get(&resolved) { return Some(cached.clone()); }
         if self.loading.contains(&resolved)
         {
@@ -140,9 +137,18 @@ impl ModuleLoader
         else { module.to_string() };
         let exports = if resolved.extension().is_some_and(|e| e == "typy")
         {
-            self.load_typy(&resolved, mod_name)
+            let prev_d = self.pkg_depth;
+            self.pkg_depth = Some(crate::analysis::_import_probe::child_pkg_depth(prev_d, module, level, &resolved));
+            let exp = self.load_typy(&resolved, mod_name);
+            self.pkg_depth = prev_d;
+            exp
         }
-        else { self.load_pyi(&resolved, mod_name) };
+        else
+        {
+            let exp = self.load_pyi(&resolved, mod_name);
+            if is_third_party && !exp.diagnostics.is_empty() { self.broken_stubs.insert(resolved); return None; }
+            exp
+        };
         self.cache.insert(resolved, exports.clone());
         Some(exports)
     }

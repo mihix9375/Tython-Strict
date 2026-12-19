@@ -50,6 +50,7 @@ pub fn strip_self_for(fn_t: &FuncType, is_static: bool) -> FuncType
                     is_async: fn_t.is_async,
                     any_params: fn_t.any_params,
                     is_lru_wrapped: fn_t.is_lru_wrapped,
+                    orderable_tps: fn_t.orderable_tps.clone(),
                 };
             }
         }
@@ -156,8 +157,9 @@ pub fn interface_assignable(
 pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>, visited: &mut VisitedSet) -> bool
 {
     if src == dst { return true; }
-    if src.name == dst.name && !src.type_args.is_empty() && src.type_args.len() == dst.type_args.len()
+    if src.name == dst.name && src.type_args.len() == dst.type_args.len()
     {
+        if src.type_args.is_empty() { return true; }
         return src.type_args.iter().zip(&dst.type_args).all(|(s, d)| is_assignable_inner(s, d, env, visited) && is_assignable_inner(d, s, env, visited));
     }
     if !seen.insert(src.name.clone()) { return false; }

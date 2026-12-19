@@ -39,7 +39,7 @@ fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true,
 fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
 fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
 {
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
+    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
 fn exception_parent(name: &str) -> Option<&'static str>
@@ -68,7 +68,7 @@ pub fn exception_class_type(name: &str) -> TType
     let init = FuncType
     {
         params: vec![p("self", TType::Unknown, false), va("args", TType::Unknown)],
-        ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false,
+        ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(),
     };
     let bases = exception_parent(name).map(|b| vec![b.to_string()]).unwrap_or_default();
     let args_fld = crate::types::typesys::FieldSpec::new("args", TType::Tuple { elems: vec![TType::Unknown], variadic: true }, true, false);
@@ -77,7 +77,7 @@ pub fn exception_class_type(name: &str) -> TType
         name: name.to_string(), attrs: vec![args_fld], methods: vec![("__init__".to_string(), init)],
         bases, base_types: Vec::new(), type_params: Vec::new(), type_args: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
-        is_dataclass: false, is_ordered: false, match_args: None,
+        is_dataclass: false, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true,
     })
 }
 
@@ -119,6 +119,9 @@ pub(crate) fn is_hashable(ty: &TType, env: &TypeEnv) -> bool
         TType::Tuple { elems, .. } => elems.iter().all(|e| is_hashable(e, env)),
         TType::Union(ms) => ms.iter().all(|m| is_hashable(m, env)),
         TType::TypeVar { bound: Some(b), .. } => is_hashable(&b, env),
+        TType::Class(c) if c.is_dataclass =>
+            c.is_frozen || c.unsafe_hash || !c.dc_eq
+                || crate::analysis::type_subst::collect_class_bundle(&TType::Class(c), env).methods.contains_key("__hash__"),
         _ => true,
     }
 }

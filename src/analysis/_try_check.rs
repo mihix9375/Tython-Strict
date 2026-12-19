@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::analysis::_ctrl_check::{bind_target, run_branch};
+use crate::analysis::_ctrl_check::{bind_target, run_branch, run_branch_scoped};
+use crate::analysis::_ctrl_hoist::hoist_try_decls;
 use crate::analysis::_flow_merge::{
     filter_flow_to_scope, invalidate_mutations, join_facts, save_flow, FlowState,
 };
@@ -25,7 +26,7 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
 {
     let StmtKind::Try { body, handlers, orelse, finalbody } = &stmt.kind else { return; };
     let base = save_flow(ctx);
-    let mut try_exit = run_branch(body, base.facts.clone(), &base.unassigned, &base.unassigned, ctx, loader);
+    let (mut try_exit, try_scope) = run_branch_scoped(body, base.facts.clone(), &base.unassigned, &base.unassigned, ctx, loader);
     let body_inv = invalidate_mutations(body, &[], &base.facts);
     let mut norm_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
     if !orelse.is_empty() && !norm_t
@@ -36,6 +37,8 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
 
     let mut exit_facts: Option<NarrowFacts> = if norm_t { None } else { Some(try_exit.facts.clone()) };
     let mut exit_un: BTreeSet<String> = if norm_t { BTreeSet::new() } else { try_exit.unassigned.into_iter().collect() };
+    let mut hoist_scopes = Vec::new();
+    if !norm_t { hoist_scopes.push(try_scope); }
     let mut any_reaches = !norm_t;
 
     for h in handlers
@@ -74,6 +77,7 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         if !block_terminates_with_never(&h.body, &ctx.exhausted_matches, &ctx.expr_types)
         {
             any_reaches = true;
+            hoist_scopes.push(h_scope);
             exit_un.extend(h_exit.unassigned);
             exit_facts = Some(match exit_facts
             {
@@ -91,6 +95,7 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         final_facts = fin_exit.facts;
         exit_un = fin_exit.unassigned.into_iter().collect();
     }
+    hoist_try_decls(&hoist_scopes, ctx);
     let _ = any_reaches;
     ctx.facts = final_facts;
     ctx.unassigned = exit_un.into_iter().collect();

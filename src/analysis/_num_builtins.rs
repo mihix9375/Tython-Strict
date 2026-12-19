@@ -3,8 +3,8 @@
 use crate::analysis::_attr_resolve::check_super_call;
 use crate::analysis::_dict_get::iter_elem_type;
 use crate::analysis::_hof_calls::{check_filter_call, check_map_call, check_minmax};
+use crate::analysis::_num_methods::{check_abs_dunder, check_open_mode, check_sum_dunder};
 use crate::analysis::_ops_check::widen_literal;
-use crate::analysis::_stdlib_stubs_io::file_io_class;
 use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
@@ -72,7 +72,10 @@ fn check_abs(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ct
 {
     if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "abs() takes exactly 1 positional argument"); return TType::Never; }
     let Some(t) = check_usable(&args[0], ctx, "pass to abs()") else { return TType::Never; };
-    numeric_dist(&t).unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("abs() requires int or float, got '{}'", format_type(&t))); TType::Never })
+    if let Some(nt) = numeric_dist(&t) { return nt; }
+    if let Some(dt) = check_abs_dunder(&t, &args[0], ctx) { return dt; }
+    ctx.expr_error(&args[0], "TY204", format!("abs() requires int or float, got '{}'", format_type(&t)));
+    TType::Never
 }
 
 fn check_round(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
@@ -96,14 +99,19 @@ fn check_sum(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ct
 {
     if !(1..=2).contains(&args.len()) { ctx.expr_error(call, "TY204", "sum() expects 1 or 2 arguments"); return TType::int(); }
     let elem = safe_iter_elem(&args[0], ctx);
-    let mut has_flt = matches!(resolve_type(&elem, &ctx.type_env), TType::Primitive(Primitive::Float));
-    if !matches!(elem, TType::Never | TType::Unknown) && numeric_dist(&resolve_type(&elem, &ctx.type_env)).is_none()
-    {
-        ctx.expr_error(&args[0], "TY204", format!("sum() requires numeric iterable, got '{}'", format_type(&elem)));
-    }
+    let elem_r = resolve_type(&elem, &ctx.type_env);
+    let mut start_t = None;
+    let mut has_flt = matches!(elem_r, TType::Primitive(Primitive::Float));
     for extra in args.get(1..).into_iter().flatten().chain(keywords.iter().map(|(_, v)| v))
     {
-        if matches!(resolve_type(&check_expr(extra, ctx, None), &ctx.type_env), TType::Primitive(Primitive::Float)) { has_flt = true; }
+        let et = resolve_type(&check_expr(extra, ctx, None), &ctx.type_env);
+        if matches!(et, TType::Primitive(Primitive::Float)) { has_flt = true; }
+        start_t = Some(et);
+    }
+    if !matches!(elem_r, TType::Never | TType::Unknown) && numeric_dist(&elem_r).is_none()
+    {
+        if let Some(dt) = check_sum_dunder(&elem_r, start_t.as_ref(), &args[0], ctx) { return dt; }
+        ctx.expr_error(&args[0], "TY204", format!("sum() requires numeric iterable, got '{}'", format_type(&elem)));
     }
     if has_flt { TType::float() } else { TType::int() }
 }
@@ -140,7 +148,16 @@ fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
 {
     if !(1..=2).contains(&args.len()) || !keywords.is_empty() { ctx.expr_error(call, "TY204", "next() expects 1 or 2 positional arguments"); return TType::Unknown; }
     let Some(it_t) = check_usable(&args[0], ctx, "pass to next()") else { return TType::Never; };
-    let elem = match it_t { TType::Iterator(e) => *e, other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown } };
+    let elem = match it_t
+    {
+        TType::Iterator(e) => *e,
+        other @ (TType::Class(_) | TType::Interface(_)) => match crate::analysis::_dunder_ops::lookup_dunder(&other, "__next__", &ctx.type_env)
+        {
+            Some(nf) => *nf.ret,
+            None => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
+        },
+        other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
+    };
     if args.len() == 2 { make_union(vec![elem, check_expr(&args[1], ctx, None)]) } else { elem }
 }
 
@@ -153,30 +170,18 @@ fn check_open(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
         let ok = matches!(&ft, TType::Never | TType::Primitive(Primitive::Str | Primitive::Bytes)) || matches!(&ft, TType::Class(c) if matches!(c.name.as_str(), "Path" | "PurePath"));
         if !ok { ctx.expr_error(a0, "TY204", format!("open() file must be str or Path, got '{}'", format_type(&ft))); }
     }
-    let mut is_bin = false;
-    if let Some(a1) = args.get(1)
-    {
-        if matches!(&a1.kind, crate::syntax::ast::ExprKind::Str(m) if m.contains('b')) { is_bin = true; }
-    }
-    for a in args.iter().skip(1) { check_expr(a, ctx, None); }
-    for (k, kv) in keywords
-    {
-        if k.as_deref() == Some("mode") && matches!(&kv.kind, crate::syntax::ast::ExprKind::Str(m) if m.contains('b')) { is_bin = true; }
-        check_expr(kv, ctx, None);
-    }
-    if is_bin { TType::Class(crate::analysis::_stdlib_stubs_io::binary_file_io_class()) }
-    else { TType::Class(file_io_class()) }
+    check_open_mode(args, keywords, ctx)
 }
 
-fn has_len(ty: &TType, env: &crate::types::subtyping::TypeEnv) -> bool
+fn has_len(ty: &TType, arg_expr: &Expr, ctx: &mut CheckContext) -> bool
 {
     match ty
     {
         TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _) | TType::Mapping(_)
         | TType::Tuple { .. } | TType::TypedDict(_) | TType::Range | TType::DictView(_)
         | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
-        TType::Class(_) | TType::Interface(_) => crate::analysis::_dunder_ops::has_user_len(ty, env),
-        TType::Union(ms) => !ms.is_empty() && ms.iter().all(|m| has_len(m, env)),
+        TType::Class(_) | TType::Interface(_) => crate::analysis::_dunder_ops::check_user_len(ty, arg_expr, ctx),
+        TType::Union(ms) => !ms.is_empty() && ms.iter().all(|m| has_len(m, arg_expr, ctx)),
         _ => false,
     }
 }
@@ -189,6 +194,6 @@ pub(crate) fn check_len(call: &Expr, args: &[Expr], keywords: &[(Option<String>,
     if matches!(arg_t, TType::Never) { return TType::int(); }
     if matches!(arg_t, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot call len() on 'unknown' without narrowing"); }
     else if is_possibly_none(&arg_t) { ctx.expr_error(&args[0], "TY206", "Cannot call len() on possibly None value"); }
-    else if !has_len(&arg_t, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
+    else if !has_len(&arg_t, &args[0], ctx) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
     TType::int()
 }

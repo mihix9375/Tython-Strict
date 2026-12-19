@@ -44,6 +44,11 @@ fn single_iter_elem(ty: &TType, env: &TypeEnv, seen: &mut HashSet<String>) -> Op
             {
                 TType::Iterator(e) | TType::Iterable(e) | TType::List(e)
                 | TType::Set(e) | TType::DictView(e) => Some(*e),
+                it_cls @ (TType::Class(_) | TType::Interface(_)) =>
+                {
+                    let (_, im) = collect_class_members(&it_cls, env);
+                    Some((*im.get("__next__")?.ret).clone())
+                }
                 _ => None,
             }
         }
@@ -157,15 +162,10 @@ pub(crate) fn check_call_and_post(
 ) -> TType
 {
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
-    if !is_key_preserving_call(func, keywords, ctx) { ctx.clear_dict_keys(); }
-    if !ctx.all_nonlocal_mutated.is_empty()
+    if !is_key_preserving_call(func, keywords, ctx)
     {
-        let drop_names: Vec<String> = match &func.kind
-        {
-            ExprKind::Name(fn_name) => ctx.nonlocal_writers.get(fn_name).map(|s| s.iter().cloned().collect()).unwrap_or_default(),
-            _ => ctx.all_nonlocal_mutated.iter().cloned().collect(),
-        };
-        for dn in drop_names { ctx.facts.var_types.remove(&dn); }
+        ctx.clear_dict_keys();
+        crate::analysis::_order_check::invalidate_call_vars(func, ctx);
     }
     if let ExprKind::Attribute { value, attr } = &func.kind
     {

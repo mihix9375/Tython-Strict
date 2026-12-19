@@ -105,6 +105,7 @@ fn narrow_boolop(
         };
         if !is_and { or_thens.push(t_f.clone()); }
         acc = combine_facts(&acc, if is_and { &t_f } else { &e_f });
+        if is_and { crate::analysis::_narrow_cmp::invalidate_expr_dict_keys(val, &mut acc); }
     }
     if is_and { return (acc, empty_facts()); }
     (join_or_then(&or_thens), acc)
@@ -132,6 +133,7 @@ pub(crate) fn contains_break(stmts: &[Stmt]) -> bool
         {
             StmtKind::Break => return true,
             StmtKind::If { body, orelse, .. } => { stack.extend(body.iter()); stack.extend(orelse.iter()); }
+            StmtKind::For { orelse, .. } | StmtKind::While { orelse, .. } => stack.extend(orelse.iter()),
             StmtKind::With { body, .. } => stack.extend(body.iter()),
             StmtKind::Match { cases, .. } => for c in cases { stack.extend(c.body.iter()); },
             StmtKind::Try { body, handlers, orelse, finalbody } =>

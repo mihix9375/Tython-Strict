@@ -5,27 +5,55 @@ use std::collections::BTreeSet;
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{ClassType, TType};
 
-/// Validate C3 MRO linearization for `cls`, returning `Err(msg)` if inconsistent.
+fn direct_base_entries(cls: &ClassType, env: &TypeEnv) -> Vec<(String, Option<ClassType>)>
+{
+    let mut out = Vec::new();
+    if !cls.bases.is_empty()
+    {
+        for bn in &cls.bases
+        {
+            if bn == "Generic" { continue; }
+            if bn == "object" { out.push(("object".to_string(), None)); continue; }
+            let bc = cls.base_types.iter().find_map(|bt| match resolve_type(bt, env) { TType::Class(c) if c.name == *bn => Some(c), _ => None })
+                .or_else(|| match resolve_type(&TType::TypeRef(bn.clone()), env) { TType::Class(c) => Some(c), _ => None });
+            if let Some(c) = bc { out.push((c.name.clone(), Some(c))); }
+        }
+        return out;
+    }
+    for bt in &cls.base_types
+    {
+        if let TType::Class(bc) = resolve_type(bt, env)
+        {
+            if bc.name == "Generic" { continue; }
+            out.push((bc.name.clone(), (bc.name != "object").then_some(bc)));
+        }
+    }
+    out
+}
+
+/// Validate C3 MRO linearization for `cls`, returning `Err(msg)` if inconsistent (`#168`, `#202`).
 pub(crate) fn check_c3_mro(cls: &ClassType, env: &TypeEnv) -> Result<Vec<String>, String>
 {
-    let mut direct: Vec<ClassType> = Vec::new();
     let mut seen_direct: BTreeSet<String> = BTreeSet::new();
-    let base_ts: Vec<TType> = if !cls.base_types.is_empty() { cls.base_types.clone() }
-    else { cls.bases.iter().map(|n| resolve_type(&TType::TypeRef(n.clone()), env)).collect() };
-    for bt in base_ts
+    let entries = direct_base_entries(cls, env);
+    for (bn, _) in &entries
     {
-        let TType::Class(bc) = resolve_type(&bt, env) else { continue; };
-        if matches!(bc.name.as_str(), "object" | "Generic") { continue; }
-        if !seen_direct.insert(bc.name.clone())
+        if !seen_direct.insert(bn.clone())
         {
-            return Err(format!("Duplicate base class '{}' in class '{}'", bc.name, cls.name));
+            return Err(format!("Duplicate base class '{bn}' in class '{}'", cls.name));
         }
-        direct.push(bc);
     }
-    if direct.is_empty() { return Ok(vec![cls.name.clone()]); }
-    let mut seqs: Vec<Vec<String>> = Vec::with_capacity(direct.len() + 1);
-    for bc in &direct { seqs.push(c3_lin(bc, env, &mut BTreeSet::new())?); }
-    seqs.push(direct.iter().map(|b| b.name.clone()).collect());
+    if entries.is_empty() { return Ok(vec![cls.name.clone(), "object".to_string()]); }
+    let mut seqs: Vec<Vec<String>> = Vec::with_capacity(entries.len() + 1);
+    for (_, bc_opt) in &entries
+    {
+        match bc_opt
+        {
+            Some(bc) => seqs.push(c3_lin(bc, env, &mut BTreeSet::new())?),
+            None => seqs.push(vec!["object".to_string()]),
+        }
+    }
+    seqs.push(entries.into_iter().map(|(bn, _)| bn).collect());
     let mut out = vec![cls.name.clone()];
     out.extend(c3_merge(seqs).ok_or_else(|| format!("Cannot create a consistent method resolution order (MRO) for class '{}'", cls.name))?);
     Ok(out)
@@ -33,19 +61,19 @@ pub(crate) fn check_c3_mro(cls: &ClassType, env: &TypeEnv) -> Result<Vec<String>
 
 fn c3_lin(cls: &ClassType, env: &TypeEnv, stack: &mut BTreeSet<String>) -> Result<Vec<String>, String>
 {
-    if !stack.insert(cls.name.clone()) { return Ok(vec![cls.name.clone()]); }
-    let base_ts: Vec<TType> = if !cls.base_types.is_empty() { cls.base_types.clone() }
-    else { cls.bases.iter().map(|n| resolve_type(&TType::TypeRef(n.clone()), env)).collect() };
-    let mut direct = Vec::new();
-    for bt in base_ts
+    if !stack.insert(cls.name.clone()) { return Ok(vec![cls.name.clone(), "object".to_string()]); }
+    let entries = direct_base_entries(cls, env);
+    if entries.is_empty() { stack.remove(&cls.name); return Ok(vec![cls.name.clone(), "object".to_string()]); }
+    let mut seqs = Vec::with_capacity(entries.len() + 1);
+    for (_, bc_opt) in &entries
     {
-        let TType::Class(bc) = resolve_type(&bt, env) else { continue; };
-        if !matches!(bc.name.as_str(), "object" | "Generic") { direct.push(bc); }
+        match bc_opt
+        {
+            Some(bc) => seqs.push(c3_lin(bc, env, stack)?),
+            None => seqs.push(vec!["object".to_string()]),
+        }
     }
-    if direct.is_empty() { stack.remove(&cls.name); return Ok(vec![cls.name.clone()]); }
-    let mut seqs = Vec::with_capacity(direct.len() + 1);
-    for bc in &direct { seqs.push(c3_lin(bc, env, stack)?); }
-    seqs.push(direct.iter().map(|b| b.name.clone()).collect());
+    seqs.push(entries.into_iter().map(|(bn, _)| bn).collect());
     stack.remove(&cls.name);
     let mut out = vec![cls.name.clone()];
     out.extend(c3_merge(seqs).ok_or_else(|| format!("Cannot create a consistent method resolution order (MRO) for class '{}'", cls.name))?);

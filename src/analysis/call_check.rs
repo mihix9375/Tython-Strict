@@ -36,16 +36,21 @@ pub(crate) fn check_call_expr(
         }
         if let Some(special) = check_special_builtin(name, call, args, keywords, ctx, expected) { return special; }
         if ctx.is_dc_field(name) { return check_dataclass_field(call, args, keywords, ctx, expected); }
+        if ctx.dc_aliases.is_dc_replace(name) { return crate::analysis::_dc_extra::check_dataclass_replace(call, args, keywords, ctx); }
     }
     if let ExprKind::Attribute { value, attr } = &func.kind
     {
         if attr == "get" { if let Some(got) = check_dict_get(call, value, args, keywords, ctx) { return got; } }
         if attr == "sort" { if let Some(r) = check_list_sort(call, value, args, keywords, ctx) { return r; } }
-        if attr == "field"
+        if matches!(attr.as_str(), "field" | "replace")
         {
             if let ExprKind::Name(m) = &value.kind
             {
-                if ctx.is_dc_mod(m) { return check_dataclass_field(call, args, keywords, ctx, expected); }
+                if ctx.is_dc_mod(m)
+                {
+                    if attr == "field" { return check_dataclass_field(call, args, keywords, ctx, expected); }
+                    return crate::analysis::_dc_extra::check_dataclass_replace(call, args, keywords, ctx);
+                }
             }
         }
     }
@@ -150,7 +155,7 @@ fn check_class_call(
     let ret_t = if let Some(init) = methods.get("__init__")
     {
         let stripped = if cls.static_methods.contains("__init__") { strip_self_for(init, true) } else { strip_self(init) };
-        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false };
+        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() };
         check_func_args(&init_fn, call, args, keywords, ctx)
     }
     else

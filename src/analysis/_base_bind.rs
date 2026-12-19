@@ -56,11 +56,14 @@ pub(super) fn resolve_class_bases(
     {
         match &b.kind
         {
-            ExprKind::Name(id) if !matches!(id.as_str(), "Generic" | "object") =>
+            ExprKind::Name(id) if id != "Generic" =>
             {
                 names.push(id.clone());
-                if EXCEPTION_NAMES.contains(&id.as_str()) { tys.push(exception_class_type(id)); }
-                else if let Some(t) = env.get(id) { tys.push(t.clone()); }
+                if id != "object"
+                {
+                    if EXCEPTION_NAMES.contains(&id.as_str()) { tys.push(exception_class_type(id)); }
+                    else if let Some(t) = env.get(id) { tys.push(t.clone()); }
+                }
             }
             ExprKind::Attribute { .. } => if let Some(c) = expr_chain(b)
             {
