@@ -1,8 +1,10 @@
-//! Module-level definition order and transitive call-order dependency tracking (`#77`, `#103`, `#135`, `#145`, `#159`).
+//! Module-level definition order and transitive call-order dependency tracking (`#77`, `#103`, `#135`, `#145`, `#159`, `#187`, `#188`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::analysis::_order_refs::collect_block_refs;
+use crate::analysis::_init_methods::collect_class_method_reads;
+use crate::analysis::_order_extra::collect_global_writes;
+use crate::analysis::_order_refs::{build_param_classes, collect_block_refs, RefEnv};
 use crate::analysis::_scope_checks::collect_fn_local_decls;
 use crate::analysis::check_ctx::CheckContext;
 use crate::syntax::ast::{Expr, ExprKind, ModuleNode, Stmt, StmtKind};
@@ -10,12 +12,19 @@ use crate::syntax::token::Span;
 use crate::types::subtyping::resolve_type;
 use crate::types::typesys::TType;
 
-/// Tracks top-level names (for forward refs `#103`) and transitive call deps (for `#77`, `#135`, `#145`).
+pub(crate) use crate::analysis::_order_extra::invalidate_call_vars;
+
+/// Tracks top-level names, transitive call deps, class bases, globals, and `__init__` method reads.
 #[derive(Debug, Default, Clone)]
 pub struct ModuleDeps
 {
     pub top_names: HashSet<String>,
     pub fn_deps: HashMap<String, Vec<String>>,
+    pub class_bases: HashMap<String, Vec<String>>,
+    pub global_mutated: HashSet<String>,
+    pub fn_global_writes: HashMap<String, HashSet<String>>,
+    pub method_self_reads: HashMap<String, HashSet<String>>,
+    pub method_self_calls: HashMap<String, HashSet<String>>,
 }
 
 fn scan_top_names(stmts: &[Stmt], out: &mut HashSet<String>)
@@ -43,11 +52,19 @@ fn scan_top_names(stmts: &[Stmt], out: &mut HashSet<String>)
 
 impl ModuleDeps
 {
-    /// Scan top-level statements and class methods in `module` to collect `top_names` and `fn_deps`.
+    /// Scan top-level statements and class methods in `module`.
     pub fn from_module(module: &ModuleNode) -> Self
     {
         let mut out = Self::default();
         scan_top_names(&module.body, &mut out.top_names);
+        for stmt in &module.body
+        {
+            if let StmtKind::ClassDef { name: cls, bases, .. } = &stmt.kind
+            {
+                let bs: Vec<String> = bases.iter().filter_map(|b| match &b.kind { ExprKind::Name(n) if n != "object" && n != "Generic" => Some(n.clone()), _ => None }).collect();
+                out.class_bases.insert(cls.clone(), bs);
+            }
+        }
         for stmt in &module.body
         {
             match &stmt.kind
@@ -56,8 +73,9 @@ impl ModuleDeps
                 {
                     let mut locals = collect_fn_local_decls(body);
                     locals.extend(params.iter().map(|p| p.name.clone()));
+                    let env = RefEnv { top: &out.top_names, cls_ctx: None, class_bases: &out.class_bases, param_classes: build_param_classes(params) };
                     let mut refs = HashSet::new();
-                    collect_block_refs(body, &locals, &out.top_names, None, &mut refs);
+                    collect_block_refs(body, &locals, &env, &mut refs);
                     refs.remove(name);
                     out.fn_deps.insert(name.clone(), refs.into_iter().collect());
                 }
@@ -69,8 +87,9 @@ impl ModuleDeps
                         {
                             let mut locals = collect_fn_local_decls(body);
                             locals.extend(params.iter().map(|p| p.name.clone()));
+                            let env = RefEnv { top: &out.top_names, cls_ctx: Some(cls.as_str()), class_bases: &out.class_bases, param_classes: build_param_classes(params) };
                             let mut refs = HashSet::new();
-                            collect_block_refs(body, &locals, &out.top_names, Some(cls.as_str()), &mut refs);
+                            collect_block_refs(body, &locals, &env, &mut refs);
                             let key = format!("{cls}.{mn}");
                             refs.remove(&key);
                             out.fn_deps.insert(key, refs.into_iter().collect());
@@ -80,8 +99,30 @@ impl ModuleDeps
                 _ => {}
             }
         }
+        let (gm, fgw) = collect_global_writes(module);
+        out.global_mutated = gm;
+        out.fn_global_writes = fgw;
+        let (mr, mc) = collect_class_method_reads(module);
+        out.method_self_reads = mr;
+        out.method_self_calls = mc;
         out
     }
+}
+
+fn find_dep_key(raw: &str, deps: &ModuleDeps) -> Option<String>
+{
+    if deps.fn_deps.contains_key(raw) { return Some(raw.to_string()); }
+    let (cls, member) = raw.split_once('.')?;
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::from([cls.to_string()]);
+    while let Some(cur) = queue.pop_front()
+    {
+        if !visited.insert(cur.clone()) { continue; }
+        let k = format!("{cur}.{member}");
+        if deps.fn_deps.contains_key(&k) { return Some(k); }
+        if let Some(bases) = deps.class_bases.get(&cur) { for b in bases { queue.push_back(b.clone()); } }
+    }
+    None
 }
 
 fn resolve_entry(func: &Expr, callee_t: &TType, ctx: &CheckContext) -> Option<String>
@@ -95,8 +136,7 @@ fn resolve_entry(func: &Expr, callee_t: &TType, ctx: &CheckContext) -> Option<St
             {
                 if let TType::Class(c) = resolve_type(&inner, &ctx.type_env)
                 {
-                    let k = format!("{}.__init__", c.name);
-                    if ctx.module_deps.fn_deps.contains_key(&k) { return Some(k); }
+                    return find_dep_key(&format!("{}.__init__", c.name), &ctx.module_deps);
                 }
             }
             None
@@ -104,52 +144,56 @@ fn resolve_entry(func: &Expr, callee_t: &TType, ctx: &CheckContext) -> Option<St
         ExprKind::Attribute { value, attr } =>
         {
             let rt = ctx.expr_types.get(&value.id)?;
-            let res = resolve_type(rt, &ctx.type_env);
-            let cls = match res
+            let cls = match resolve_type(rt, &ctx.type_env)
             {
                 TType::Class(c) => c,
                 TType::Type(inner) => match resolve_type(&inner, &ctx.type_env) { TType::Class(c) => c, _ => return None },
                 _ => return None,
             };
-            let k = format!("{}.{attr}", cls.name);
-            if ctx.module_deps.fn_deps.contains_key(&k) { return Some(k); }
-            cls.bases.iter().find_map(|bn|
-            {
-                let bk = format!("{bn}.{attr}");
-                ctx.module_deps.fn_deps.contains_key(&bk).then_some(bk)
-            })
+            find_dep_key(&format!("{}.{attr}", cls.name), &ctx.module_deps)
         }
         _ => None,
     }
 }
 
-/// Check at top-level call time whether calling `func` transitively hits a not-yet-defined name (`#77`, `#135`, `#145`).
-pub(crate) fn check_call_order(func: &Expr, callee_t: &TType, span: Span, ctx: &mut CheckContext)
+/// Check top-level call/member entry point against `ctx.runtime_defined` (`#77`, `#135`, `#145`, `#187`, `#188`).
+pub(crate) fn check_entry_order(entry: &str, span: Span, ctx: &mut CheckContext)
 {
-    let Some(entry) = resolve_entry(func, callee_t, ctx) else { return; };
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::new();
-    visited.insert(entry.clone());
-    queue.push_back(entry.clone());
+    let Some(start) = find_dep_key(entry, &ctx.module_deps) else { return; };
+    let mut visited = HashSet::from([start.clone()]);
+    let mut queue = VecDeque::from([start.clone()]);
     while let Some(cur) = queue.pop_front()
     {
         let Some(deps) = ctx.module_deps.fn_deps.get(&cur) else { continue; };
         for dep in deps
         {
-            if let Some(cls_prefix) = dep.split('.').next().filter(|_| dep.contains('.'))
+            let needed = dep.split('.').next().unwrap_or(dep.as_str());
+            if !ctx.runtime_defined.contains(needed)
             {
-                if !ctx.runtime_defined.contains(cls_prefix)
-                {
-                    ctx.span_error(span, "TY202", format!("Function '{entry}' uses '{cls_prefix}' before its definition"));
-                    return;
-                }
-            }
-            else if !ctx.runtime_defined.contains(dep)
-            {
-                ctx.span_error(span, "TY202", format!("Function '{entry}' uses '{dep}' before its definition"));
+                ctx.span_error(span, "TY202", format!("Function '{start}' uses '{needed}' before its definition"));
                 return;
             }
-            if ctx.module_deps.fn_deps.contains_key(dep) && visited.insert(dep.clone()) { queue.push_back(dep.clone()); }
+            if let Some(next_k) = find_dep_key(dep, &ctx.module_deps)
+            {
+                if visited.insert(next_k.clone()) { queue.push_back(next_k); }
+            }
         }
     }
+}
+
+/// Check top-level `@property` or dunder access order (`#188`).
+pub(crate) fn check_member_order(ty: &TType, member: &str, span: Span, ctx: &mut CheckContext)
+{
+    if ctx.in_func || !ctx.checking_top_level { return; }
+    if let TType::Class(c) = resolve_type(ty, &ctx.type_env)
+    {
+        check_entry_order(&format!("{}.{member}", c.name), span, ctx);
+    }
+}
+
+/// Check at top-level call time whether calling `func` transitively hits a not-yet-defined name.
+pub(crate) fn check_call_order(func: &Expr, callee_t: &TType, span: Span, ctx: &mut CheckContext)
+{
+    let Some(entry) = resolve_entry(func, callee_t, ctx) else { return; };
+    check_entry_order(&entry, span, ctx);
 }

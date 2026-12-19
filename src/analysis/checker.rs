@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::analysis::_dataclass::{is_dc_dec, synthesize_dataclass, DcAliases};
-use crate::analysis::_decl_check::{check_class_body, check_class_header, check_func_body, check_func_header};
+use crate::analysis::_decl_check::{check_class_body, check_class_body_immediate, check_class_header, check_func_body, check_func_header};
 use crate::analysis::_inherit_check::check_interface_def;
 use crate::analysis::_module_fs::resolve_func_refs;
 use crate::analysis::_order_check::ModuleDeps;
@@ -98,7 +98,12 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
             },
             StmtKind::ClassDef { name, .. } =>
             {
-                if seen_decls.insert(name.clone()) { check_class_header(stmt, &mut ctx); deferred_classes.push(stmt); }
+                if seen_decls.insert(name.clone())
+                {
+                    check_class_header(stmt, &mut ctx);
+                    check_class_body_immediate(stmt, &mut ctx, loader);
+                    deferred_classes.push(stmt);
+                }
                 ctx.runtime_defined.insert(name.clone());
             }
             StmtKind::FuncDef { name, .. } =>

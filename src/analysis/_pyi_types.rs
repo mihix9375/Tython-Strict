@@ -79,7 +79,7 @@ pub(super) fn resolve_pyi_type_node(
                     .map(|(i, ty)| ParamType::with_kind(format!("p{i}"), ty, false, ParamKind::PosOnly)).collect()
             };
             let rt = resolve_pyi_type_node(ret, type_env, type_params, self_type);
-            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params, is_lru_wrapped: false })
+            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params, is_lru_wrapped: false, orderable_tps: Vec::new() })
         }
         TypeNode::Ellipsis { .. } => TType::Unknown,
         TypeNode::EmptyTuple { .. } => TType::Tuple { elems: Vec::new(), variadic: false },

@@ -19,6 +19,7 @@ const ONE_OPS: &[char] = &[
 pub fn tokenize(source: &str, filename: &str) -> Result<Vec<Token>, Vec<Diagnostic>>
 {
     let norm = source.strip_prefix('\u{FEFF}').unwrap_or(source).replace("\r\n", "\n").replace('\r', "\n");
+    crate::syntax::_unicode_name::prewarm_unicode_names(&norm);
     let mut cur = LexCursor { src: &norm, pos: 0, line: 1, col: 1, filename };
     let mut tokens: Vec<Token> = Vec::new();
     let mut indents: Vec<usize> = vec![0];

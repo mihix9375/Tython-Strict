@@ -14,7 +14,9 @@ pub struct FieldSpec
     pub is_private: bool,
     pub has_default: bool,
     pub dc_init: bool,
-    pub dc_kw_only: bool,
+    pub dc_kw_only: Option<bool>,
+    pub dc_compare: bool,
+    pub dc_init_only: bool,
 }
 
 impl FieldSpec
@@ -22,7 +24,7 @@ impl FieldSpec
     /// Construct a field spec (`has_default` defaults to `false`).
     pub fn new(name: impl Into<String>, ty: TType, required: bool, is_private: bool) -> Self
     {
-        Self { name: name.into(), ty, required, is_private, has_default: false, dc_init: true, dc_kw_only: false }
+        Self { name: name.into(), ty, required, is_private, has_default: false, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false }
     }
 
     /// Construct a field spec with an explicit `has_default` flag.
@@ -34,7 +36,7 @@ impl FieldSpec
         has_default: bool,
     ) -> Self
     {
-        Self { name: name.into(), ty, required, is_private, has_default, dc_init: true, dc_kw_only: false }
+        Self { name: name.into(), ty, required, is_private, has_default, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false }
     }
 }
 
@@ -108,6 +110,7 @@ pub struct FuncType
     pub is_async: bool,
     pub any_params: bool,
     pub is_lru_wrapped: bool,
+    pub orderable_tps: Vec<String>,
 }
 
 /// Structural object interface corresponding to `typing.Protocol`.
@@ -139,6 +142,8 @@ pub struct ClassType
     pub is_dataclass: bool,
     pub is_ordered: bool,
     pub match_args: Option<Vec<String>>,
+    pub unsafe_hash: bool,
+    pub dc_eq: bool,
 }
 
 /// Imported module namespace exposing public symbols and types.

@@ -37,11 +37,40 @@ fn unfold_ret(ret: TType, recv: &TType) -> TType
     }
 }
 
-fn lookup_dunder(ty: &TType, name: &str, env: &TypeEnv) -> Option<FuncType>
+pub(crate) fn lookup_dunder(ty: &TType, name: &str, env: &TypeEnv) -> Option<FuncType>
 {
     if !matches!(ty, TType::Class(_) | TType::Interface(_)) { return None; }
     let b = collect_class_bundle(ty, env);
     b.methods.get(name).map(|m| strip_self_for(m, b.static_methods.contains(name)))
+}
+
+fn aug_dunder_name(op: BinOp) -> &'static str
+{
+    match op
+    {
+        BinOp::Add => "__iadd__", BinOp::Sub => "__isub__", BinOp::Mult => "__imul__",
+        BinOp::Div => "__itruediv__", BinOp::FloorDiv => "__ifloordiv__", BinOp::Mod => "__imod__",
+        BinOp::Pow => "__ipow__", BinOp::BitAnd => "__iand__", BinOp::BitOr => "__ior__",
+        BinOp::BitXor => "__ixor__", BinOp::LShift => "__ilshift__", BinOp::RShift => "__irshift__",
+        BinOp::MatMult => "__imatmul__",
+    }
+}
+
+/// Dispatch augmented assignment (`+=`, `-=`, etc.) to in-place dunder (`__iadd__`, ...) first (`#199`).
+pub(crate) fn check_aug_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr, ctx: &mut CheckContext) -> Option<TType>
+{
+    let name = aug_dunder_name(op);
+    let m = lookup_dunder(lt, name, &ctx.type_env)?;
+    crate::analysis::_order_check::check_member_order(lt, name, expr.span, ctx);
+    if let Some(p0) = m.params.first()
+    {
+        if !is_assignable(rt, &p0.ty, &ctx.type_env)
+        {
+            ctx.expr_error(expr, "TY204", format!("Argument type '{}' incompatible with '{}'", format_type(rt), format_type(&p0.ty)));
+            return Some(TType::Never);
+        }
+    }
+    Some(unfold_ret(*m.ret, lt))
 }
 
 /// Dispatch binary operator to user-defined forward/reflected dunder methods (`#161`).
@@ -52,12 +81,14 @@ pub(crate) fn check_binop_dunder(
     let (fwd, rev) = binop_dunders(op)?;
     if let Some(m) = lookup_dunder(lt, fwd, &ctx.type_env)
     {
+        crate::analysis::_order_check::check_member_order(lt, fwd, expr.span, ctx);
         if let Some(p0) = m.params.first()
         {
             if is_assignable(rt, &p0.ty, &ctx.type_env) { return Some(unfold_ret(*m.ret, lt)); }
         }
         if let Some(rm) = lookup_dunder(rt, rev, &ctx.type_env)
         {
+            crate::analysis::_order_check::check_member_order(rt, rev, expr.span, ctx);
             if rm.params.first().is_some_and(|p0| is_assignable(lt, &p0.ty, &ctx.type_env))
             {
                 return Some(unfold_ret(*rm.ret, rt));
@@ -71,6 +102,7 @@ pub(crate) fn check_binop_dunder(
     }
     if let Some(rm) = lookup_dunder(rt, rev, &ctx.type_env)
     {
+        crate::analysis::_order_check::check_member_order(rt, rev, expr.span, ctx);
         if let Some(p0) = rm.params.first()
         {
             if is_assignable(lt, &p0.ty, &ctx.type_env) { return Some(unfold_ret(*rm.ret, rt)); }
@@ -108,7 +140,7 @@ pub(crate) fn check_order_dunder(op: CmpOp, lt: &TType, rt: &TType, env: &TypeEn
     };
     if let (TType::Class(c1), TType::Class(c2)) = (lt, rt)
     {
-        if c1.is_ordered && c1.name == c2.name { return true; }
+        if c1.is_ordered && c1.name == c2.name { return crate::analysis::_cmp_check::can_order_pair(lt, rt, env); }
     }
     if let Some(m) = lookup_dunder(lt, fwd, env)
     {
@@ -121,17 +153,28 @@ pub(crate) fn check_order_dunder(op: CmpOp, lt: &TType, rt: &TType, env: &TypeEn
     false
 }
 
-/// Return `true` if `ty` (or a class/interface in `env`) defines `__len__`.
-pub(crate) fn has_user_len(ty: &TType, env: &TypeEnv) -> bool
+/// Validate user-defined `__len__` signature and return type (`#183`, `#188`).
+pub(crate) fn check_user_len(ty: &TType, arg_expr: &Expr, ctx: &mut CheckContext) -> bool
 {
-    lookup_dunder(ty, "__len__", env).is_some()
+    let Some(m) = lookup_dunder(ty, "__len__", &ctx.type_env) else { return false; };
+    crate::analysis::_order_check::check_member_order(ty, "__len__", arg_expr.span, ctx);
+    if !m.any_params && m.params.iter().any(|p| !p.has_default && !matches!(p.kind, crate::types::typesys::ParamKind::VarArgs | crate::types::typesys::ParamKind::KwArgs))
+    {
+        ctx.expr_error(arg_expr, "TY204", format!("'{}' __len__ must not require arguments", format_type(ty)));
+    }
+    if !is_assignable(&m.ret, &TType::int(), &ctx.type_env)
+    {
+        ctx.expr_error(arg_expr, "TY204", format!("'{}' __len__ must return int, got '{}'", format_type(ty), format_type(&m.ret)));
+    }
+    true
 }
 
-/// Resolve `obj[idx]` via user-defined `__getitem__` (`#161`).
+/// Resolve `obj[idx]` via user-defined `__getitem__` (`#161`, `#188`).
 pub(crate) fn check_getitem_dunder(val_t: &TType, idx_t: &TType, idx_expr: &Expr, ctx: &mut CheckContext) -> Option<TType>
 {
     let res = resolve_type(val_t, &ctx.type_env);
     let m = lookup_dunder(&res, "__getitem__", &ctx.type_env)?;
+    crate::analysis::_order_check::check_member_order(&res, "__getitem__", idx_expr.span, ctx);
     if let Some(p0) = m.params.first()
     {
         if !is_assignable(idx_t, &p0.ty, &ctx.type_env)

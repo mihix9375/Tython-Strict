@@ -31,6 +31,13 @@ pub(crate) fn unify_tv(
         (TType::List(pe), TType::List(ae)) | (TType::Set(pe), TType::Set(ae)) => unify_tv(pe, ae, mapping, locked, true, env),
         (TType::Dict(pk, pv), TType::Dict(ak, av)) => { unify_tv(pk, ak, mapping, locked, true, env); unify_tv(pv, av, mapping, locked, true, env); }
         (TType::Sequence(pe), TType::Sequence(ae) | TType::List(ae)) => unify_tv(pe, ae, mapping, locked, false, env),
+        (TType::Sequence(pe), TType::Tuple { elems, .. }) =>
+        {
+            let elem_u = if elems.is_empty() { TType::Never } else { crate::types::typesys::make_union(elems.clone()) };
+            unify_tv(pe, &elem_u, mapping, locked, false, env);
+        }
+        (TType::Sequence(pe), TType::Primitive(crate::types::typesys::Primitive::Str)) => unify_tv(pe, &TType::str(), mapping, locked, false, env),
+        (TType::Sequence(pe), TType::Primitive(crate::types::typesys::Primitive::Bytes) | TType::Range) => unify_tv(pe, &TType::int(), mapping, locked, false, env),
         (TType::Mapping(pkv), TType::Mapping(akv)) => { unify_tv(&pkv.0, &akv.0, mapping, locked, false, env); unify_tv(&pkv.1, &akv.1, mapping, locked, false, env); }
         (TType::Mapping(pkv), TType::Dict(ak, av)) => { unify_tv(&pkv.0, ak, mapping, locked, false, env); unify_tv(&pkv.1, av, mapping, locked, false, env); }
         (TType::GenericRef(pb), TType::Class(ac)) if pb.0 == ac.name && pb.1.len() == ac.type_args.len() =>
@@ -103,7 +110,7 @@ pub(crate) fn check_dataclass_field(call: &Expr, args: &[Expr], keywords: &[(Opt
                 else { None };
                 let res = if let Some(c) = ft { c } else
                 {
-                    let exp_f = expected.map(|e| TType::Func(FuncType { params: Vec::new(), ret: Box::new(e.clone()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false }));
+                    let exp_f = expected.map(|e| TType::Func(FuncType { params: Vec::new(), ret: Box::new(e.clone()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }));
                     match resolve_type(&check_expr(v, ctx, exp_f.as_ref()), &ctx.type_env)
                     {
                         TType::Func(f) => *f.ret,

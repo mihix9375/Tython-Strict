@@ -27,12 +27,14 @@ fn make_class(name: &str) -> ClassType
         is_dataclass: false,
         is_ordered: false,
         match_args: None,
+        unsafe_hash: false,
+        dc_eq: true,
     }
 }
 
 fn make_fn(params: Vec<ParamType>, ret: TType, is_async: bool) -> FuncType
 {
-    FuncType { params, ret: Box::new(ret), type_params: vec![], is_async, any_params: false, is_lru_wrapped: false }
+    FuncType { params, ret: Box::new(ret), type_params: vec![], is_async, any_params: false, is_lru_wrapped: false, orderable_tps: vec![] }
 }
 
 #[test]

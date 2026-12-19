@@ -1,5 +1,6 @@
 //! Built-in method signatures and fallback built-in function signatures.
 
+use crate::analysis::_num_methods::{float_method, int_method};
 use crate::analysis::_stdlib_stubs_io::file_io_class;
 use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, Primitive, TType};
 
@@ -9,16 +10,16 @@ fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true,
 fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
 fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
 {
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
+    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
-/// Resolve unbound builtin methods like `str.lower` -> `Callable[[str], str]` (`#165`).
+/// Resolve unbound builtin methods like `str.lower` -> `Callable[[str], str]` (`#165`, `#200`).
 pub(crate) fn unbound_builtin_method(type_name: &str, attr: &str) -> Option<TType>
 {
     let (recv, tps) = match type_name
     {
-        "str" => (TType::str(), vec![]),
-        "bytes" => (TType::bytes(), vec![]),
+        "int" => (TType::int(), vec![]), "float" => (TType::float(), vec![]), "bool" => (TType::bool(), vec![]),
+        "str" => (TType::str(), vec![]), "bytes" => (TType::bytes(), vec![]),
         "list" => (TType::List(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),
         "set" => (TType::Set(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),
         "dict" => (TType::Dict(Box::new(TType::TypeVar { name: "K".into(), bound: None }), Box::new(TType::TypeVar { name: "V".into(), bound: None })), vec!["K".into(), "V".into()]),
@@ -68,6 +69,8 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
 {
     match ty
     {
+        TType::Primitive(Primitive::Int | Primitive::Bool) => int_method(attr),
+        TType::Primitive(Primitive::Float) => float_method(attr),
         TType::Primitive(Primitive::Str) => str_method(attr),
         TType::Primitive(Primitive::Bytes) => bytes_method(attr),
         TType::List(elem) => list_method(elem, attr),
@@ -82,11 +85,7 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
             "items" => Some(fn_t(vec![], TType::DictView(Box::new(TType::Tuple { elems: vec![kv.0.clone(), kv.1.clone()], variadic: false })))),
             _ => None,
         },
-        TType::Range => match attr
-        {
-            "count" | "index" => Some(fn_t(vec![p("x", TType::int(), false)], TType::int())),
-            _ => None,
-        },
+        TType::Range => match attr { "count" | "index" => Some(fn_t(vec![p("x", TType::int(), false)], TType::int())), _ => None },
         TType::Tuple { elems, .. } =>
         {
             let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) };
@@ -188,8 +187,7 @@ fn bytes_method(attr: &str) -> Option<TType>
     let sep = p("sep", make_union(vec![TType::bytes(), TType::none()]), true);
     match attr
     {
-        "decode" => Some(fn_t(vec![], TType::str())),
-        "strip" => Some(fn_t(vec![], TType::bytes())),
+        "decode" => Some(fn_t(vec![], TType::str())), "strip" => Some(fn_t(vec![], TType::bytes())),
         "split" => Some(fn_t(vec![sep], TType::List(Box::new(TType::bytes())))),
         "startswith" => Some(fn_t(vec![p("prefix", TType::bytes(), false)], TType::bool())),
         "endswith" => Some(fn_t(vec![p("suffix", TType::bytes(), false)], TType::bool())),

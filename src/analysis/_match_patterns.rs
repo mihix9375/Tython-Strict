@@ -109,7 +109,7 @@ fn extract_literal(expr: &Expr) -> Option<Result<LiteralVal, ()>>
         ExprKind::Bool(b) => Some(Ok(LiteralVal::Bool(*b))),
         ExprKind::Int(n) => n.parse::<i128>().ok().map(|v| Ok(LiteralVal::Int(v))),
         ExprKind::Str(s) => Some(Ok(LiteralVal::Str(s.clone()))),
-        ExprKind::Bytes(_) => Some(Err(())),
+        ExprKind::Bytes(b) => Some(Ok(LiteralVal::Bytes(b.clone()))),
         ExprKind::Unary { op: UnaryOp::Neg, operand } => match &operand.kind
         {
             ExprKind::Int(n) => format!("-{n}").parse::<i128>().ok().map(|v| Ok(LiteralVal::Int(v))),

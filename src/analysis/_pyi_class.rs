@@ -72,7 +72,7 @@ pub(super) fn resolve_pyi_func(
     let ret_t = if let Some(r) = ret { resolve_pyi_type_node(r, type_env, &tp, self_type) }
     else if self_type.is_some() && name == "__init__" { TType::none() }
     else { TType::Unknown };
-    FuncType { params: resolved_params, ret: Box::new(ret_t), type_params: type_params.to_vec(), is_async, any_params: false, is_lru_wrapped: false }
+    FuncType { params: resolved_params, ret: Box::new(ret_t), type_params: type_params.to_vec(), is_async, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -130,7 +130,7 @@ pub(super) fn resolve_pyi_class(
     {
         let mut init_ps = vec![ParamType::new("self", self_ref, false)];
         init_ps.extend(attrs.iter().map(|a| ParamType::new(a.name.clone(), a.ty.clone(), !a.required || a.has_default)));
-        resolved_methods.push(("__init__".into(), FuncType { params: init_ps, ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false }));
+        resolved_methods.push(("__init__".into(), FuncType { params: init_ps, ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }));
     }
     let kept: Vec<String> = base_names.into_iter().filter(|b| !b.is_empty() && b != "object" && b != "Generic").collect();
     let base_types = kept.iter().filter_map(|b| type_env.get(b).cloned()).collect();
@@ -139,7 +139,7 @@ pub(super) fn resolve_pyi_class(
         {
             name: name.to_string(), attrs, methods: resolved_methods, bases: kept, base_types,
             type_params: eff_tp, type_args: Vec::new(), private_methods: BTreeSet::new(), properties, static_methods,
-            class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args,
+            class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true,
         }),
         SymbolKind::Class,
     )

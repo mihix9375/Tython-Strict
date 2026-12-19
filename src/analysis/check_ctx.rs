@@ -18,6 +18,7 @@ pub struct LoopFrame
 {
     pub written: HashSet<String>,
     pub had_break: bool,
+    pub continue_unassigned: HashSet<String>,
     pub(crate) break_flows: Vec<crate::analysis::_flow_merge::FlowState>,
 }
 
@@ -65,6 +66,7 @@ pub struct CheckContext
     pub module_deps: ModuleDeps,
     pub nonlocal_writers: HashMap<String, HashSet<String>>,
     pub all_nonlocal_mutated: HashSet<String>,
+    pub const_str_values: HashMap<String, String>,
 }
 
 impl CheckContext
@@ -87,6 +89,7 @@ impl CheckContext
             runtime_defined: HashSet::new(), checking_top_level: false,
             dc_aliases: DcAliases::default(), module_deps: ModuleDeps::default(),
             nonlocal_writers: HashMap::new(), all_nonlocal_mutated: HashSet::new(),
+            const_str_values: HashMap::new(),
         }
     }
 

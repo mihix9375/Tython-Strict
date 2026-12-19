@@ -81,39 +81,72 @@ fn is_class_pat(p: &Pattern, name: &str) -> bool
         if patterns.len() <= 1 && kwd_attrs.is_empty() && matches!(&cls.kind, ExprKind::Name(n) if n == name))
 }
 
-fn needs_int_bool_guard(p: &Pattern) -> bool
+fn emit_pat_guarded(pat: &Pattern, tmp_idx: &mut usize, guards: &mut Vec<String>, allow_anon: bool) -> String
 {
-    match &p.kind
+    match &pat.kind
     {
-        PatternKind::MatchClass { .. } => is_class_pat(p, "int"),
-        PatternKind::MatchAs { pattern: Some(sub), .. } => needs_int_bool_guard(sub),
+        PatternKind::MatchClass { cls, patterns, kwd_attrs, kwd_patterns } =>
+        {
+            let pos_s: Vec<String> = patterns.iter().map(|p| emit_pat_guarded(p, tmp_idx, guards, allow_anon)).collect();
+            let mut parts = pos_s;
+            for (k, p) in kwd_attrs.iter().zip(kwd_patterns.iter()) { parts.push(format!("{k}={}", emit_pat_guarded(p, tmp_idx, guards, allow_anon))); }
+            let rendered = format!("{}({})", emit_expr(cls), parts.join(", "));
+            if is_class_pat(pat, "int")
+            {
+                if let Some(Pattern { kind: PatternKind::MatchAs { pattern: None, name: Some(y) }, .. }) = patterns.first()
+                {
+                    guards.push(format!("not isinstance({y}, bool)"));
+                    return rendered;
+                }
+                if allow_anon
+                {
+                    let tmp = format!("_tython_m{}", *tmp_idx);
+                    *tmp_idx += 1;
+                    guards.push(format!("not isinstance({tmp}, bool)"));
+                    return format!("{rendered} as {tmp}");
+                }
+            }
+            rendered
+        }
+        PatternKind::MatchAs { pattern: Some(sub), name: Some(n) } =>
+        {
+            let before = guards.len();
+            let inner = emit_pat_guarded(sub, tmp_idx, guards, false);
+            if is_class_pat(sub, "int") && guards.len() == before { guards.push(format!("not isinstance({n}, bool)")); }
+            if matches!(&sub.kind, PatternKind::MatchOr(_) | PatternKind::MatchAs { pattern: Some(_), .. })
+            { format!("({inner}) as {n}") } else { format!("{inner} as {n}") }
+        }
+        PatternKind::MatchAs { pattern: Some(sub), name: None } => emit_pat_guarded(sub, tmp_idx, guards, allow_anon),
+        PatternKind::MatchSequence(pats) => format!("[{}]", pats.iter().map(|p| emit_pat_guarded(p, tmp_idx, guards, allow_anon)).collect::<Vec<_>>().join(", ")),
+        PatternKind::MatchMapping { keys, patterns, rest } =>
+        {
+            let mut entries: Vec<String> = keys.iter().zip(patterns.iter()).map(|(k, p)| format!("{}: {}", emit_expr(k), emit_pat_guarded(p, tmp_idx, guards, allow_anon))).collect();
+            if let Some(r) = rest { entries.push(format!("**{r}")); }
+            format!("{{{}}}", entries.join(", "))
+        }
         PatternKind::MatchOr(ps) =>
-            ps.iter().any(needs_int_bool_guard) && !ps.iter().any(|x| is_class_pat(x, "bool")),
-        _ => false,
+        {
+            if ps.iter().any(|x| is_class_pat(x, "bool")) { return emit_pattern(pat); }
+            let has_int = ps.iter().any(|x| is_class_pat(x, "int"));
+            let inner = emit_pattern(pat);
+            if has_int && allow_anon
+            {
+                let tmp = format!("_tython_m{}", *tmp_idx);
+                *tmp_idx += 1;
+                guards.push(format!("not isinstance({tmp}, bool)"));
+                return format!("({inner}) as {tmp}");
+            }
+            inner
+        }
+        _ => emit_pattern(pat),
     }
 }
 
-/// Format a `case` pattern, injecting a `not isinstance(..., bool)` guard for `int()` / `int(y)` (`#109`, `#144`).
+/// Format a `case` pattern, injecting `not isinstance(..., bool)` guards for top-level or nested `int(...)` (`#109`, `#144`, `#208`).
 pub(super) fn emit_case_pattern(pat: &Pattern, tmp_idx: &mut usize) -> (String, Option<String>)
 {
-    if !needs_int_bool_guard(pat) { return (emit_pattern(pat), None); }
-    if let PatternKind::MatchAs { pattern: Some(_), name: Some(n) } = &pat.kind
-    {
-        return (emit_pattern(pat), Some(format!("not isinstance({n}, bool)")));
-    }
-    if let PatternKind::MatchClass { cls, patterns, kwd_attrs, .. } = &pat.kind
-    {
-        if patterns.len() == 1 && kwd_attrs.is_empty() && matches!(&cls.kind, ExprKind::Name(cn) if cn == "int")
-        {
-            if let PatternKind::MatchAs { pattern: None, name: Some(y) } = &patterns[0].kind
-            {
-                return (emit_pattern(pat), Some(format!("not isinstance({y}, bool)")));
-            }
-        }
-    }
-    let tmp = format!("_tython_m{}", *tmp_idx);
-    *tmp_idx += 1;
-    let inner = emit_pattern(pat);
-    let wrapped = if matches!(&pat.kind, PatternKind::MatchOr(_)) { format!("({inner}) as {tmp}") } else { format!("{inner} as {tmp}") };
-    (wrapped, Some(format!("not isinstance({tmp}, bool)")))
+    let mut guards = Vec::new();
+    let rendered = emit_pat_guarded(pat, tmp_idx, &mut guards, true);
+    let guard = if guards.is_empty() { None } else { Some(guards.join(" and ")) };
+    (rendered, guard)
 }

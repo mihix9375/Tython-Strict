@@ -32,14 +32,17 @@ fn resolve_callable_ty(ty: &TType, env: &TypeEnv) -> Option<FuncType>
 
 fn key_expected(elem: &TType) -> TType
 {
-    TType::Func(FuncType { params: vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false })
+    TType::Func(FuncType { params: vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
 fn check_key_arg(kw_val: &Expr, elem: &TType, call_desc: &str, ctx: &mut CheckContext) -> TType
 {
     let exp = key_expected(elem);
     let kt = resolve_type(&check_expr(kw_val, ctx, Some(&exp)), &ctx.type_env);
-    if let Some(f) = resolve_callable_ty(&kt, &ctx.type_env) { return (*f.ret).clone(); }
+    if let Some(f) = resolve_callable_ty(&kt, &ctx.type_env)
+    {
+        return crate::analysis::_num_methods::check_key_callable(&f, kw_val, elem, call_desc, ctx);
+    }
     match kt
     {
         TType::Primitive(crate::types::typesys::Primitive::None) => elem.clone(),
@@ -140,7 +143,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
 {
     if args.len() < 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "map() requires a callable and iterable(s)"); return TType::Iterator(Box::new(TType::Unknown)); }
     let elems: Vec<TType> = args[1..].iter().map(|a| { let t = resolve_type(&check_expr(a, ctx, None), &ctx.type_env); if matches!(t, TType::Never) { TType::Never } else { iter_elem_type(&t, a, ctx) } }).collect();
-    let exp_fn = TType::Func(FuncType { params: elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false });
+    let exp_fn = TType::Func(FuncType { params: elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
     let fn_t = resolve_type(&check_expr(&args[0], ctx, Some(&exp_fn)), &ctx.type_env);
     let callable = if let Some(f) = resolve_callable_ty(&fn_t, &ctx.type_env) { f } else { match fn_t
     {
@@ -151,7 +154,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
             TType::Class(c) =>
             {
                 let ps = collect_class_members(&TType::Class(c.clone()), &ctx.type_env).1.get("__init__").map(|m| strip_self(m).params).unwrap_or_default();
-                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false, is_lru_wrapped: false }
+                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }
             }
             _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
         },

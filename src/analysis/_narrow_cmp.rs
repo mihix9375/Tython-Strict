@@ -109,3 +109,43 @@ fn extract_name_const<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a str, O
     if let (Some(n), Some(c)) = (extract_var_name(right), extract_const(left)) { return Some((n, c)); }
     None
 }
+
+/// Drop `dict_keys` invalidated by mutating/impure calls inside an `and` operand (`#197`).
+pub(super) fn invalidate_expr_dict_keys(root: &Expr, acc: &mut crate::analysis::narrowing::NarrowFacts)
+{
+    if acc.dict_keys.is_empty() { return; }
+    let (mut vars, mut dicts) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    crate::analysis::_flow_merge::walk_expr_mutations(root, &mut vars, &mut dicts, true);
+    for d in &dicts { acc.dict_keys.remove(d); }
+    if expr_has_impure_call(root) { acc.dict_keys.clear(); }
+}
+
+fn expr_has_impure_call(expr: &Expr) -> bool
+{
+    let mut stack = vec![expr];
+    while let Some(cur) = stack.pop()
+    {
+        match &cur.kind
+        {
+            ExprKind::Call { func, args, keywords } =>
+            {
+                let safe = match &func.kind
+                {
+                    ExprKind::Name(n) => matches!(n.as_str(), "isinstance" | "len" | "str" | "int" | "float" | "bool" | "bytes" | "abs" | "min" | "max" | "any" | "all" | "type" | "id" | "hash" | "ord" | "chr"),
+                    ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "get" | "keys" | "values" | "items" | "copy" | "startswith" | "endswith" | "isdigit" | "isalpha" | "strip" | "lower" | "upper"),
+                    _ => false,
+                };
+                if !safe { return true; }
+                stack.extend(args.iter());
+                for (_, kv) in keywords { stack.push(kv); }
+            }
+            ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Tuple(values) | ExprKind::Set(values) => stack.extend(values.iter()),
+            ExprKind::Compare { left, comparators, .. } => { stack.push(left); stack.extend(comparators.iter()); }
+            ExprKind::Binary { left, right, .. } => { stack.push(left); stack.push(right); }
+            ExprKind::Unary { operand, .. } => stack.push(operand),
+            ExprKind::IfExp { test, body, orelse } => { stack.push(test); stack.push(body); stack.push(orelse); }
+            _ => {}
+        }
+    }
+    false
+}

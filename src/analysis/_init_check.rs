@@ -11,10 +11,10 @@ use crate::analysis::type_subst::collect_concrete_base_bundle;
 use crate::syntax::ast::{Expr, ExprKind, NodeId, PatternKind, Stmt, StmtKind};
 use crate::types::typesys::{ClassType, TType};
 
-/// Enforce required non-default fields initialized on all paths & not read early (`#143`, `#147`, `#153`, `#154`, `#155`, `#157`).
+/// Enforce required non-default fields initialized on all paths & not read early (`#143`–`#157`, `#185`, `#194`–`#196`).
 pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: &mut CheckContext)
 {
-    if has_dc { return; }
+    if has_dc { crate::analysis::_init_loops::check_dc_post_init(stmt, cls, ctx); return; }
     let StmtKind::ClassDef { methods, .. } = &stmt.kind else { return; };
     let base_bundle = collect_concrete_base_bundle(cls, &ctx.type_env);
     let req_own: Vec<&str> = cls.attrs.iter().filter(|f| f.required && !f.has_default).map(|f| f.name.as_str()).collect();
@@ -35,7 +35,8 @@ pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: 
     let StmtKind::FuncDef { params, body, .. } = &init_fn.kind else { return; };
     let self_name = params.first().map_or("self", |p| p.name.as_str());
     let (exh, etypes) = (ctx.exhausted_matches.clone(), ctx.expr_types.clone());
-    let state = analyze_block(body, self_name, &HashSet::new(), false, &req_read, &base_req, &exh, &etypes, ctx);
+    let mut nested = HashMap::new();
+    let state = analyze_block(body, self_name, &cls.name, &HashSet::new(), false, &req_read, &base_req, &exh, &etypes, &mut nested, ctx);
     let final_set = match (state.reaches_end, state.early_ret)
     {
         (true, Some(er)) => state.assigned.intersection(&er).cloned().collect(),
@@ -43,33 +44,32 @@ pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: 
         (false, Some(er)) => er,
         (false, None) => return,
     };
-    for f in &req_own
-    {
-        if state.super_called && base_bundle.attrs.contains_key(*f) { continue; }
-        if !final_set.contains(*f) { ctx.span_error(init_fn.span, "TY204", format!("Class '{}' '__init__' does not initialize field '{f}' on all paths", cls.name)); }
-    }
-    if !state.super_called
-    {
-        for f in &base_req
-        {
-            if !final_set.contains(*f) { ctx.span_error(init_fn.span, "TY204", format!("Class '{}' '__init__' does not initialize inherited field '{f}'", cls.name)); }
-        }
-    }
+    for f in &req_own { if state.super_called && base_bundle.attrs.contains_key(*f) { continue; } if !final_set.contains(*f) { ctx.span_error(init_fn.span, "TY204", format!("Class '{}' '__init__' does not initialize field '{f}' on all paths", cls.name)); } }
+    if !state.super_called { for f in &base_req { if !final_set.contains(*f) { ctx.span_error(init_fn.span, "TY204", format!("Class '{}' '__init__' does not initialize inherited field '{f}'", cls.name)); } } }
 }
 
-struct InitState { assigned: HashSet<String>, early_ret: Option<HashSet<String>>, break_assigned: Option<HashSet<String>>, super_called: bool, reaches_end: bool }
+pub(super) struct InitState { pub assigned: HashSet<String>, pub early_ret: Option<HashSet<String>>, pub break_assigned: Option<HashSet<String>>, pub super_called: bool, pub reaches_end: bool }
 
 #[allow(clippy::too_many_arguments)]
-fn analyze_block(
-    stmts: &[Stmt], self_name: &str, init_assigned: &HashSet<String>, init_super: bool,
-    req_read: &[&str], base_req: &[&str], exh: &HashSet<NodeId>, etypes: &HashMap<NodeId, TType>, ctx: &mut CheckContext,
+pub(super) fn analyze_block(
+    stmts: &[Stmt], self_name: &str, cls_name: &str, init_assigned: &HashSet<String>, init_super: bool,
+    req_read: &[&str], base_req: &[&str], exh: &HashSet<NodeId>, etypes: &HashMap<NodeId, TType>,
+    nested: &mut HashMap<String, HashSet<String>>, ctx: &mut CheckContext,
 ) -> InitState
 {
     let mut st = InitState { assigned: init_assigned.clone(), early_ret: None, break_assigned: None, super_called: init_super, reaches_end: true };
     for stmt in stmts
     {
         if !st.reaches_end { break; }
-        check_read_in_stmt(stmt, self_name, &st.assigned, req_read, ctx);
+        if let StmtKind::FuncDef { name: fn_n, body: fn_b, .. } = &stmt.kind
+        {
+            let (mut rs, mut cs) = (HashSet::new(), HashSet::new());
+            crate::analysis::_init_methods::collect_stmt_self_refs(fn_b, self_name, &mut rs, &mut cs);
+            for cm in cs { rs.extend(crate::analysis::_init_methods::resolve_transitive_self_reads(cls_name, &cm, &ctx.module_deps)); }
+            nested.insert(fn_n.clone(), rs);
+            continue;
+        }
+        check_read_in_stmt(stmt, self_name, cls_name, &st.assigned, req_read, nested, ctx);
         match &stmt.kind
         {
             StmtKind::Assign { target, op: None, .. } => collect_self_assigned(target, self_name, &mut st.assigned),
@@ -84,8 +84,8 @@ fn analyze_block(
             StmtKind::Raise { .. } | StmtKind::Continue => { st.reaches_end = false; }
             StmtKind::If { body, orelse, .. } =>
             {
-                let tb = analyze_block(body, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
-                let eb = analyze_block(orelse, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
+                let tb = analyze_block(body, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
+                let eb = analyze_block(orelse, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
                 let m = merge_two(tb, eb);
                 st.assigned = m.assigned; st.early_ret = merge_opt_set(st.early_ret, m.early_ret);
                 st.break_assigned = merge_opt_set(st.break_assigned, m.break_assigned);
@@ -93,11 +93,11 @@ fn analyze_block(
             }
             StmtKind::For { body, orelse, .. } =>
             {
-                let bb = analyze_block(body, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
+                let bb = analyze_block(body, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
                 st.early_ret = merge_opt_set(st.early_ret, bb.early_ret);
                 if !orelse.is_empty()
                 {
-                    let ob = analyze_block(orelse, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
+                    let ob = analyze_block(orelse, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
                     st.early_ret = merge_opt_set(st.early_ret, ob.early_ret);
                     if !contains_break(body)
                     {
@@ -112,7 +112,7 @@ fn analyze_block(
             }
             StmtKind::While { test, body, orelse } =>
             {
-                let bb = analyze_block(body, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
+                let bb = analyze_block(body, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
                 st.early_ret = merge_opt_set(st.early_ret, bb.early_ret);
                 if matches!(test.kind, ExprKind::Bool(true))
                 {
@@ -121,7 +121,7 @@ fn analyze_block(
                 }
                 else if !orelse.is_empty()
                 {
-                    let ob = analyze_block(orelse, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
+                    let ob = analyze_block(orelse, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
                     st.early_ret = merge_opt_set(st.early_ret, ob.early_ret);
                     if !contains_break(body) && ob.reaches_end { st.assigned = ob.assigned; st.super_called |= ob.super_called; }
                 }
@@ -130,7 +130,7 @@ fn analyze_block(
             {
                 let has_catch = cases.iter().any(|c| c.guard.is_none() && matches!(&c.pattern.kind, PatternKind::MatchAs { pattern: None, .. }));
                 let is_exh = exh.contains(&stmt.id) || has_catch;
-                let bs: Vec<InitState> = cases.iter().map(|c| analyze_block(&c.body, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx)).collect();
+                let bs: Vec<InitState> = cases.iter().map(|c| analyze_block(&c.body, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx)).collect();
                 let reaches = !is_exh || bs.iter().any(|b| b.reaches_end);
                 for b in &bs { st.early_ret = merge_opt_set(st.early_ret, b.early_ret.clone()); st.break_assigned = merge_opt_set(st.break_assigned, b.break_assigned.clone()); }
                 if is_exh
@@ -144,23 +144,25 @@ fn analyze_block(
             StmtKind::Try { body, handlers, orelse, finalbody } =>
             {
                 let (pre_a, pre_s) = (st.assigned.clone(), st.super_called);
-                let tb = analyze_block(body, self_name, &pre_a, pre_s, req_read, base_req, exh, etypes, ctx);
+                let tb = analyze_block(body, self_name, cls_name, &pre_a, pre_s, req_read, base_req, exh, etypes, nested, ctx);
                 let ob = if orelse.is_empty() { tb } else if tb.reaches_end
                 {
-                    let mut o = analyze_block(orelse, self_name, &tb.assigned, tb.super_called, req_read, base_req, exh, etypes, ctx);
+                    let mut o = analyze_block(orelse, self_name, cls_name, &tb.assigned, tb.super_called, req_read, base_req, exh, etypes, nested, ctx);
                     o.early_ret = merge_opt_set(tb.early_ret, o.early_ret); o.break_assigned = merge_opt_set(tb.break_assigned, o.break_assigned); o
                 }
                 else { InitState { assigned: HashSet::new(), early_ret: tb.early_ret, break_assigned: tb.break_assigned, super_called: false, reaches_end: false } };
                 let mut acc = ob;
-                for h in handlers { acc = merge_two(acc, analyze_block(&h.body, self_name, &pre_a, pre_s, req_read, base_req, exh, etypes, ctx)); }
-                let fb = analyze_block(finalbody, self_name, &acc.assigned, acc.super_called, req_read, base_req, exh, etypes, ctx);
-                st.early_ret = merge_opt_set(st.early_ret, acc.early_ret).map(|er| er.union(&fb.assigned).cloned().collect());
+                for h in handlers { acc = merge_two(acc, analyze_block(&h.body, self_name, cls_name, &pre_a, pre_s, req_read, base_req, exh, etypes, nested, ctx)); }
+                let fb_own = if finalbody.is_empty() { HashSet::new() }
+                else { analyze_block(finalbody, self_name, cls_name, &HashSet::new(), false, &[], base_req, exh, etypes, &mut nested.clone(), ctx).assigned };
+                let fb = analyze_block(finalbody, self_name, cls_name, &acc.assigned, acc.super_called, req_read, base_req, exh, etypes, nested, ctx);
+                st.early_ret = merge_opt_set(st.early_ret, acc.early_ret).map(|er| er.union(&fb_own).cloned().collect());
                 st.break_assigned = merge_opt_set(st.break_assigned, acc.break_assigned);
                 st.assigned = fb.assigned; st.super_called = fb.super_called; st.reaches_end = acc.reaches_end && fb.reaches_end;
             }
             StmtKind::With { body, .. } =>
             {
-                let wb = analyze_block(body, self_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, ctx);
+                let wb = analyze_block(body, self_name, cls_name, &st.assigned, st.super_called, req_read, base_req, exh, etypes, nested, ctx);
                 st.assigned = wb.assigned; st.early_ret = merge_opt_set(st.early_ret, wb.early_ret);
                 st.break_assigned = merge_opt_set(st.break_assigned, wb.break_assigned);
                 st.super_called = wb.super_called; st.reaches_end = wb.reaches_end;

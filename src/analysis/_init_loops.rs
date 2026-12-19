@@ -51,6 +51,37 @@ fn collect_dc_rec(ty: &crate::types::typesys::TType, env: &crate::types::subtypi
     }
 }
 
+/// Check `field(init=False)` fields without default are initialized in `__post_init__` (`#185`).
+pub(super) fn check_dc_post_init(
+    stmt: &crate::syntax::ast::Stmt,
+    cls: &crate::types::typesys::ClassType,
+    ctx: &mut crate::analysis::check_ctx::CheckContext,
+)
+{
+    let crate::syntax::ast::StmtKind::ClassDef { methods, .. } = &stmt.kind else { return; };
+    let req: Vec<&str> = cls.attrs.iter().filter(|f| !f.dc_init && !f.dc_init_only && f.required && !f.has_default).map(|f| f.name.as_str()).collect();
+    if req.is_empty() { return; }
+    let Some(pi) = methods.iter().find(|m| matches!(&m.kind, crate::syntax::ast::StmtKind::FuncDef { name, .. } if name == "__post_init__")) else
+    {
+        ctx.span_error(stmt.span, "TY204", format!("Dataclass '{}' has init=False field(s) ({}) without '__post_init__'", cls.name, req.join(", ")));
+        return;
+    };
+    let crate::syntax::ast::StmtKind::FuncDef { params, body, .. } = &pi.kind else { return; };
+    let self_name = params.first().map_or("self", |p| p.name.as_str());
+    let (exh, etypes) = (ctx.exhausted_matches.clone(), ctx.expr_types.clone());
+    let mut nested = std::collections::HashMap::new();
+    let state = crate::analysis::_init_check::analyze_block(body, self_name, &cls.name, &HashSet::new(), false, &req, &[], &exh, &etypes, &mut nested, ctx);
+    let final_set = match (state.reaches_end, state.early_ret)
+    {
+        (true, Some(er)) => state.assigned.intersection(&er).cloned().collect(),
+        (true, None) => state.assigned, (false, Some(er)) => er, (false, None) => return,
+    };
+    for f in &req
+    {
+        if !final_set.contains(*f) { ctx.span_error(pi.span, "TY204", format!("Dataclass '{}' '__post_init__' does not initialize field '{f}' on all paths", cls.name)); }
+    }
+}
+
 /// Collect inherited `@dataclass` constructor params (honoring `init=False`, `kw_only=True`) and `is_frozen`.
 pub(crate) fn collect_dataclass_info(cls: &crate::types::typesys::ClassType, env: &crate::types::subtyping::TypeEnv) -> (Vec<crate::types::typesys::ParamType>, bool)
 {
@@ -58,7 +89,7 @@ pub(crate) fn collect_dataclass_info(cls: &crate::types::typesys::ClassType, env
     collect_dc_rec(&crate::types::typesys::TType::Class(cls.clone()), env, &mut seen, &mut fields, &mut frozen);
     let params = fields.into_iter().filter(|a| a.dc_init).map(|a|
     {
-        let kind = if a.dc_kw_only { crate::types::typesys::ParamKind::KwOnly } else { crate::types::typesys::ParamKind::PosOrKw };
+        let kind = if a.dc_kw_only == Some(true) { crate::types::typesys::ParamKind::KwOnly } else { crate::types::typesys::ParamKind::PosOrKw };
         crate::types::typesys::ParamType::with_kind(a.name, a.ty, !a.required || a.has_default, kind)
     }).collect();
     (params, frozen)

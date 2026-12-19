@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use crate::analysis::_dc_extra::{check_dc_frozen_inheritance, check_dc_mutable_defaults};
 use crate::analysis::_init_check::collect_dataclass_info;
 use crate::analysis::check_ctx::CheckContext;
 use crate::syntax::ast::{Expr, ExprKind, ModuleNode, Stmt, StmtKind};
@@ -16,6 +17,7 @@ pub struct DcAliases
     pub direct: HashSet<String>,
     pub modules: HashSet<String>,
     pub field_names: HashSet<String>,
+    pub replace_names: HashSet<String>,
 }
 
 impl DcAliases
@@ -44,7 +46,8 @@ impl DcAliases
                         let bound = a.clone().unwrap_or_else(|| n.clone());
                         if n == "dataclass" { out.direct.insert(bound); }
                         else if n == "field" { out.field_names.insert(bound); }
-                        else if n == "*" { out.direct.insert("dataclass".to_string()); out.field_names.insert("field".to_string()); }
+                        else if n == "replace" { out.replace_names.insert(bound); }
+                        else if n == "*" { out.direct.insert("dataclass".to_string()); out.field_names.insert("field".to_string()); out.replace_names.insert("replace".to_string()); }
                     }
                 }
                 _ => {}
@@ -62,6 +65,7 @@ impl DcAliases
     pub fn is_dc_mod(&self, name: &str) -> bool { self.modules.contains(name) }
 
     pub fn is_dc_field(&self, name: &str) -> bool { self.field_names.contains(name) }
+    pub fn is_dc_replace(&self, name: &str) -> bool { self.replace_names.contains(name) }
 }
 
 fn dec_target(dec: &Expr) -> &Expr
@@ -117,23 +121,7 @@ pub(crate) fn check_dataclass_fields(stmt: &Stmt, params: &[ParamType], ctx: &mu
             ctx.span_error(stmt.span, "TY204", format!("Non-default dataclass field '{}' follows default field", p.name));
         }
     }
-    if let StmtKind::ClassDef { body, .. } = &stmt.kind
-    {
-        for s in body
-        {
-            if let StmtKind::VarDecl { name, value: Some(val), .. } = &s.kind
-            {
-                let is_mut = matches!(&val.kind,
-                    ExprKind::List(_) | ExprKind::Dict(_) | ExprKind::Set(_)
-                    | ExprKind::ListComp { .. } | ExprKind::DictComp { .. } | ExprKind::SetComp { .. })
-                    || matches!(&val.kind, ExprKind::Call { func, .. } if matches!(&func.kind, ExprKind::Name(n) if matches!(n.as_str(), "list" | "dict" | "set")));
-                if is_mut
-                {
-                    ctx.span_error(s.span, "TY204", format!("Mutable default for dataclass field '{name}' is not allowed; use field(default_factory=...)"));
-                }
-            }
-        }
-    }
+    check_dc_mutable_defaults(stmt, ctx);
 }
 
 /// Synthesize `__init__`, `match_args`, `is_dataclass`, `is_ordered`, and inherited `is_frozen` (`#82`, `#128`, `#131`, `#160`).
@@ -156,14 +144,21 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         return;
     }
     cls_t.is_dataclass = true;
-    if is_frozen_dc(decorators, &ctx.dc_aliases) { cls_t.is_frozen = true; }
+    let own_frozen = is_frozen_dc(decorators, &ctx.dc_aliases);
+    check_dc_frozen_inheritance(stmt, cls_t, own_frozen, ctx);
+    if own_frozen { cls_t.is_frozen = true; }
+    if has_dc_flag(decorators, &ctx.dc_aliases, "unsafe_hash") { cls_t.unsafe_hash = true; }
+    let eq_false = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases) && matches!(&d.kind, ExprKind::Call { keywords, .. }
+        if keywords.iter().any(|(k, v)| k.as_deref() == Some("eq") && matches!(&v.kind, ExprKind::Bool(false)))));
+    if eq_false { cls_t.dc_eq = false; }
     if has_dc_flag(decorators, &ctx.dc_aliases, "order") { cls_t.is_ordered = true; }
-    if has_dc_flag(decorators, &ctx.dc_aliases, "kw_only") { for a in &mut cls_t.attrs { a.dc_kw_only = true; } }
+    if has_dc_flag(decorators, &ctx.dc_aliases, "kw_only") { for a in &mut cls_t.attrs { if a.dc_kw_only.is_none() { a.dc_kw_only = Some(true); } } }
     let (params, inh_frozen) = collect_dataclass_info(cls_t, &ctx.type_env);
     if inh_frozen { cls_t.is_frozen = true; }
     if cls_t.match_args.is_none()
     {
-        cls_t.match_args = Some(params.iter().map(|p| p.name.clone()).collect());
+        let init_only: HashSet<&str> = cls_t.attrs.iter().filter(|a| a.dc_init_only).map(|a| a.name.as_str()).collect();
+        cls_t.match_args = Some(params.iter().filter(|p| !init_only.contains(p.name.as_str())).map(|p| p.name.clone()).collect());
     }
     if !has_init
     {
@@ -174,7 +169,7 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         let init_fn = FuncType
         {
             params: init_params, ret: Box::new(TType::none()),
-            type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false,
+            type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(),
         };
         cls_t.methods.retain(|(mn, _)| mn != "__init__");
         cls_t.methods.push(("__init__".to_string(), init_fn));

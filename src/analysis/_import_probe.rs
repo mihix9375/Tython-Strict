@@ -17,20 +17,74 @@ fn has_py_module(root: &Path, parts: &[&str]) -> bool
     for part in parts { base.push(part); }
     let mut py = OsString::from(base.as_os_str());
     py.push(".py");
-    PathBuf::from(py).is_file() || base.join("__init__.py").is_file() || base.is_dir()
+    let mut pyi = OsString::from(base.as_os_str());
+    pyi.push(".pyi");
+    PathBuf::from(py).is_file() || PathBuf::from(pyi).is_file()
+        || base.join("__init__.py").is_file() || base.join("__init__.pyi").is_file() || base.is_dir()
 }
 
-/// Return `true` if `module` is a known stdlib module or exists as a `.py` file / package dir.
+fn probe_stdlib_submodule(module: &str) -> bool
+{
+    static SUB_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let cache = SUB_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = cache.lock() { if let Some(&v) = g.get(module) { return v; } }
+    let ok = crate::cli::_fs_run::find_python_command().and_then(|py|
+    {
+        let script = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) is not None else 1)";
+        std::process::Command::new(&py.program).args(&py.prefix_args).arg("-c").arg(script).arg(module).output().ok()
+    }).map_or(true, |o| o.status.success());
+    if let Ok(mut g) = cache.lock() { g.insert(module.to_string(), ok); }
+    ok
+}
+
+/// Return `true` if `module` is a known stdlib module or exists as a `.py`/`.pyi` file / package dir.
 pub(super) fn is_known_untyped_module(module: &str, from_file: Option<&str>, search_paths: &[PathBuf]) -> bool
 {
     let parts: Vec<&str> = module.split('.').filter(|s| !s.is_empty()).collect();
     let Some(root_name) = parts.first().copied() else { return false; };
-    if is_stdlib_module(root_name) { return true; }
+    if is_stdlib_module(root_name)
+    {
+        if parts.len() == 1 || crate::analysis::_stdlib_stubs::lookup_stdlib_module(module).is_some() { return true; }
+        return probe_stdlib_submodule(module);
+    }
     let from_dir = real_file_path(from_file).and_then(|p| p.parent().map(Path::to_path_buf));
     if let Some(ref d) = from_dir { if has_py_module(d, &parts) { return true; } }
     for sp in search_paths { if has_py_module(sp, &parts) { return true; } }
     for extra in collect_extra_search_roots(from_dir.as_deref()) { if has_py_module(&extra, &parts) { return true; } }
     false
+}
+
+/// Compute package nesting depth of an imported `.typy` module (`#206`).
+pub(super) fn child_pkg_depth(parent_depth: Option<usize>, module: &str, level: usize, resolved: &Path) -> usize
+{
+    let is_init = resolved.file_name().is_some_and(|n| n == "__init__.typy");
+    let mod_parts = module.split('.').filter(|s| !s.is_empty()).count();
+    let add = if is_init { mod_parts } else { mod_parts.saturating_sub(1) };
+    if level == 0 { add } else { parent_depth.unwrap_or(level).saturating_sub(level.saturating_sub(1)) + add }
+}
+
+/// Wrap a leaf `ModuleType` recursively across `parts[1..]` for multi-level `import a.b.c` (`#214`).
+pub(super) fn wrap_dotted_module(bound: &str, full_name: &str, leaf: crate::types::typesys::ModuleType) -> crate::types::typesys::ModuleType
+{
+    let parts: Vec<&str> = full_name.split('.').collect();
+    let mut cur = leaf;
+    for part in parts.iter().skip(1).rev()
+    {
+        let next_name = if *parts.first().unwrap_or(&bound) == bound && parts.len() == 2 { bound.to_string() } else { (*part).to_string() };
+        cur = crate::types::typesys::ModuleType { name: next_name, members: vec![((*part).to_string(), TType::Module(cur))], types: Vec::new(), private_names: std::collections::BTreeSet::new() };
+    }
+    cur.name = bound.to_string();
+    cur
+}
+
+/// Return `true` when `from . import a` inside `pkg/__init__.typy` would resolve to itself (`#205`).
+pub(super) fn is_self_init_target(loader: &crate::analysis::module_loader::ModuleLoader, module: &str, level: usize, filename: &str) -> bool
+{
+    if !module.is_empty() || level == 0 { return false; }
+    let Some(target) = loader.resolve_path(module, level, Some(filename)) else { return false; };
+    let Some(cur) = real_file_path(Some(filename)) else { return false; };
+    let t_canon = std::fs::canonicalize(&target).unwrap_or(target);
+    t_canon == cur
 }
 
 /// Cached `site-packages` / `purelib` / `platlib` directories of the active Python interpreter (`#139`).

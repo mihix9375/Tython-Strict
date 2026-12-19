@@ -85,11 +85,7 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::FString { parts } => { for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { check_expr(sub, ctx, None); } } TType::str() }
         ExprKind::Unary { op: UnaryOp::Neg, operand } if lit =>
         {
-            if let ExprKind::Int(s) = &operand.kind
-            {
-                ctx.expr_types.insert(operand.id, s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()));
-                return format!("-{s}").parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int());
-            }
+            if let ExprKind::Int(s) = &operand.kind { ctx.expr_types.insert(operand.id, s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int())); return format!("-{s}").parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()); }
             eval_bin_unary(expr, ctx)
         }
         ExprKind::Unary { .. } | ExprKind::Binary { .. } => eval_bin_unary(expr, ctx),
@@ -169,13 +165,7 @@ fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TTyp
 
 fn check_attr(value: &Expr, attr: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    if let ExprKind::Name(n) = &value.kind
-    {
-        if ctx.scopes.lookup(ctx.scope, n).is_none()
-        {
-            if let Some(m) = crate::analysis::_container_methods::unbound_builtin_method(n, attr) { return m; }
-        }
-    }
+    if let ExprKind::Name(n) = &value.kind { if ctx.scopes.lookup(ctx.scope, n).is_none() { if let Some(m) = crate::analysis::_container_methods::unbound_builtin_method(n, attr) { return m; } } }
     let obj_t = resolve_type(&check_expr(value, ctx, None), &ctx.type_env);
     if matches!(obj_t, TType::Never) { return TType::Never; }
     if matches!(obj_t, TType::Unknown) { ctx.expr_error(value, "TY205", "Cannot access attribute on 'unknown' without narrowing"); return TType::Never; }
@@ -190,8 +180,11 @@ fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, 
     let prev = ctx.facts.clone();
     ctx.facts = combine_facts(&prev, &tf);
     let t_a = check_expr(body, ctx, expected);
+    let dk_a = ctx.facts.dict_keys.clone();
     ctx.facts = combine_facts(&prev, &ef);
     let t_b = check_expr(orelse, ctx, expected);
+    let dk_b = ctx.facts.dict_keys.clone();
     ctx.facts = prev;
+    ctx.facts.dict_keys.retain(|d, keys| if let (Some(ka), Some(kb)) = (dk_a.get(d), dk_b.get(d)) { keys.retain(|k| ka.contains(k) && kb.contains(k)); !keys.is_empty() } else { false });
     make_union(vec![t_a, t_b])
 }

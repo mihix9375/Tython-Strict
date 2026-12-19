@@ -155,7 +155,7 @@ pub(crate) fn resolve_func_refs(fn_t: &FuncType, type_env: &TypeEnv) -> FuncType
         ParamType::with_kind(p.name.clone(), resolve_deep_ref(&p.ty, type_env, &mut BTreeSet::new()), p.has_default, p.kind)
     }).collect();
     let ret = resolve_deep_ref(&fn_t.ret, type_env, &mut BTreeSet::new());
-    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params, is_lru_wrapped: fn_t.is_lru_wrapped }
+    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params, is_lru_wrapped: fn_t.is_lru_wrapped, orderable_tps: fn_t.orderable_tps.clone() }
 }
 
 pub(super) fn bind_typy_fallback(

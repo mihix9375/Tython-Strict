@@ -45,7 +45,8 @@ fn resolve_fn_sig(stmt: &Stmt, ctx: &CheckContext, in_class: Option<&str>, class
     if let Some(ref st) = self_t { cls_env.insert("Self".to_string(), st.clone()); }
     let extra_tp: BTreeSet<String> = class_tp.iter().cloned().collect();
     let mut ignored = Vec::new();
-    let fn_type = resolve_func_type_full(name, type_params, params, ret.as_ref(), *is_async, is_st, is_cl, &cls_env, &mut ignored, &ctx.filename, self_t.as_ref(), &extra_tp);
+    let mut fn_type = resolve_func_type_full(name, type_params, params, ret.as_ref(), *is_async, is_st, is_cl, &cls_env, &mut ignored, &ctx.filename, self_t.as_ref(), &extra_tp);
+    if let StmtKind::FuncDef { body, .. } = &stmt.kind { fn_type.orderable_tps = crate::analysis::_order_tps::infer_orderable_tps(params, body, type_params); }
     (fn_type, is_st, is_cl, setter_t, deleter_t)
 }
 
@@ -125,6 +126,7 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     let saved = ctx.enter_func(fn_scope, ret_t.clone(), in_class.map(str::to_string), cls_env);
     ctx.in_func = true; ctx.in_async = *is_async; ctx.in_staticmethod = is_st; ctx.fn_scope = fn_scope;
     ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.unassigned.clear();
+    crate::analysis::_order_extra::collect_all_nested_nonlocal_writes(body, &mut ctx.all_nonlocal_mutated);
     check_block(body, ctx, loader);
     if ret.is_some()
     {
@@ -157,10 +159,10 @@ pub(crate) fn check_class_header(stmt: &Stmt, ctx: &mut CheckContext)
     if used_user { ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private)); }
 }
 
-/// Pass 2: check class body statements (`#114`), method bodies, and `__init__` (`#65`, `#76`, `#99`).
-pub(crate) fn check_class_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
+/// Pass 1: check class-body field defaults and non-method statements in top-level order (`#114`, `#189`).
+pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
 {
-    let StmtKind::ClassDef { name, type_params, body, decorators, .. } = &stmt.kind else { return; };
+    let StmtKind::ClassDef { name, type_params, body, .. } = &stmt.kind else { return; };
     let tp: BTreeSet<String> = type_params.iter().cloned().collect();
     let mut cls_env = ctx.type_env.clone();
     if let Some(st) = self_type_for(Some(name), ctx) { cls_env.insert("Self".to_string(), st); }
@@ -168,7 +170,6 @@ pub(crate) fn check_class_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     {
         match &s.kind
         {
-            StmtKind::FuncDef { .. } => check_func_body(s, ctx, loader, Some(name), type_params),
             StmtKind::VarDecl { name: fname, type_ann: Some(ann), value: Some(val), .. } =>
             {
                 let mut ignored = Vec::new();
@@ -176,7 +177,7 @@ pub(crate) fn check_class_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
                 let vt = check_expr(val, ctx, Some(&ann_t));
                 if !is_assignable(&vt, &ann_t, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{}', got '{}'", format_type(&ann_t), format_type(&vt))); }
             }
-            StmtKind::VarDecl { .. } | StmtKind::Pass | StmtKind::ClassDef { .. } | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
+            StmtKind::FuncDef { .. } | StmtKind::VarDecl { .. } | StmtKind::Pass | StmtKind::ClassDef { .. } | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
             _ =>
             {
                 let (pl, pf, pr) = (std::mem::replace(&mut ctx.loop_depth, 0), std::mem::replace(&mut ctx.in_func, false), ctx.ret_type.take());
@@ -185,6 +186,13 @@ pub(crate) fn check_class_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
             }
         }
     }
+}
+
+/// Pass 2: check method bodies and `__init__` (`#65`, `#76`, `#99`, `#185`).
+pub(crate) fn check_class_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
+{
+    let StmtKind::ClassDef { name, type_params, body, decorators, .. } = &stmt.kind else { return; };
+    for s in body { if matches!(&s.kind, StmtKind::FuncDef { .. }) { check_func_body(s, ctx, loader, Some(name), type_params); } }
     let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
     if let Some(TType::Class(cls_t)) = ctx.type_env.get(name).cloned() { check_class_init(stmt, &cls_t, has_dc, ctx); }
 }
