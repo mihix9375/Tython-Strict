@@ -4,7 +4,7 @@ use crate::codegen::_expr_ops::{
     binop_prec, binop_str, cmpop_str, emit_call, emit_float, emit_gens, emit_subscript, prec,
 };
 use crate::codegen::_py_repr::{emit_fstring, py_repr_bytes, py_repr_str};
-use crate::syntax::ast::{BinOp, BoolOpKind, Expr, ExprKind, UnaryOp};
+use crate::syntax::ast::{BinOp, BoolOpKind, Expr, ExprKind, ParamKind, ParamNode, UnaryOp};
 
 pub use crate::codegen::_pat_emit::emit_pattern;
 pub use crate::codegen::_py_repr::{prim_name, py_repr_literal};
@@ -146,7 +146,7 @@ fn emit_raw(expr: &Expr) -> String
             let parts: Vec<String> = entries.iter().map(|(k, v)| match k
             {
                 Some(key) => format!("{}: {}", emit_expr(key), emit_expr(v)),
-                None => format!("**{}", emit_prec(v, 3)),
+                None => format!("**{}", emit_prec(v, 7)),
             }).collect();
             format!("{{{}}}", parts.join(", "))
         }
@@ -160,9 +160,9 @@ fn emit_raw(expr: &Expr) -> String
         ExprKind::Lambda { params, body } =>
         {
             if params.is_empty() { format!("lambda: {}", emit_expr(body)) }
-            else { format!("lambda {}: {}", params.join(", "), emit_expr(body)) }
+            else { format!("lambda {}: {}", emit_lambda_params(params), emit_expr(body)) }
         }
-        ExprKind::Await(inner) => format!("await {}", emit_prec(inner, 15)),
+        ExprKind::Await(inner) => format!("await {}", emit_prec(inner, 16)),
         ExprKind::Starred(inner) => format!("*{}", emit_prec(inner, 7)),
         ExprKind::NamedExpr { target, value } => format!("({target} := {})", emit_expr(value)),
     }
@@ -171,4 +171,27 @@ fn emit_raw(expr: &Expr) -> String
 fn join_exprs(xs: &[Expr]) -> String
 {
     xs.iter().map(emit_expr).collect::<Vec<_>>().join(", ")
+}
+
+fn emit_lambda_params(params: &[ParamNode]) -> String
+{
+    let mut parts = Vec::new();
+    let (mut saw_posonly, mut saw_sep) = (false, false);
+    for p in params
+    {
+        if p.kind == ParamKind::PosOnly { saw_posonly = true; }
+        else if saw_posonly { parts.push("/".to_string()); saw_posonly = false; }
+        if p.kind == ParamKind::KwOnly && !saw_sep { parts.push("*".to_string()); saw_sep = true; }
+        else if p.kind == ParamKind::VarArgs { saw_sep = true; }
+        let mut s = match p.kind
+        {
+            ParamKind::VarArgs => format!("*{}", p.name),
+            ParamKind::KwArgs => format!("**{}", p.name),
+            _ => p.name.clone(),
+        };
+        if let Some(def) = &p.default { s.push_str(&format!("={}", emit_expr(def))); }
+        parts.push(s);
+    }
+    if saw_posonly { parts.push("/".to_string()); }
+    parts.join(", ")
 }

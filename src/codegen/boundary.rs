@@ -86,12 +86,12 @@ pub(super) fn ttype_to_spec_rec(
             {
                 let e = elems.first().map(|x| ttype_to_spec_rec(x, type_env, seen, thunks, hints))
                     .unwrap_or_else(|| "object".into());
-                return format!("tuple[{e}, ...]");
+                return format!("('tuple_var', {e})");
             }
-            if elems.is_empty() { return "tuple[()]".to_string(); }
+            if elems.is_empty() { return "('tuple',)".to_string(); }
             let inner: Vec<String> = elems.iter()
                 .map(|e| ttype_to_spec_rec(e, type_env, seen, thunks, hints)).collect();
-            format!("tuple[{}]", inner.join(", "))
+            format!("('tuple', {})", inner.join(", "))
         }
         TType::Union(members) =>
         {
@@ -174,7 +174,7 @@ pub(super) fn emit_boundary_checks_with_thunks(
         match p.kind
         {
             ParamKind::KwArgs => spec = format!("('dict', str, {spec})"),
-            ParamKind::VarArgs => spec = format!("tuple[{spec}, ...]"),
+            ParamKind::VarArgs => spec = format!("('tuple_var', {spec})"),
             _ => {}
         }
         let param_var = p.name.as_str();

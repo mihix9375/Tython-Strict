@@ -104,14 +104,15 @@ impl StmtEmitter<'_, '_>
             }
             StmtKind::Global(names) => vec![format!("{indent}global {}", names.join(", "))],
             StmtKind::Nonlocal(names) => vec![format!("{indent}nonlocal {}", names.join(", "))],
-            StmtKind::With { items, body } =>
+            StmtKind::With { items, body, is_async } =>
             {
+                let kw = if *is_async { "async with" } else { "with" };
                 let parts: Vec<String> = items.iter().map(|it| match &it.target
                 {
                     Some(t) => format!("{} as {}", emit_expr(&it.context), emit_expr(t)),
                     None => emit_expr(&it.context),
                 }).collect();
-                let mut lines = vec![format!("{indent}with {}:", parts.join(", "))];
+                let mut lines = vec![format!("{indent}{kw} {}:", parts.join(", "))];
                 lines.extend(self.emit_block(body, &format!("{indent}    "), class_tp));
                 lines
             }
@@ -120,16 +121,23 @@ impl StmtEmitter<'_, '_>
             StmtKind::Break => vec![format!("{indent}break")],
             StmtKind::Continue => vec![format!("{indent}continue")],
             StmtKind::If { test, body, orelse } => emit_if(self, test, body, orelse, indent, class_tp),
-            StmtKind::While { test, body } =>
-            {
-                let mut lines = vec![format!("{indent}while {}:", emit_expr(test))];
-                lines.extend(self.emit_block(body, &format!("{indent}    "), class_tp));
-                lines
-            }
-            StmtKind::For { target, iter_expr, body, orelse } =>
+            StmtKind::While { test, body, orelse } =>
             {
                 let sub = format!("{indent}    ");
-                let mut lines = vec![format!("{indent}for {} in {}:", emit_expr(target), emit_expr(iter_expr))];
+                let mut lines = vec![format!("{indent}while {}:", emit_expr(test))];
+                lines.extend(self.emit_block(body, &sub, class_tp));
+                if !orelse.is_empty()
+                {
+                    lines.push(format!("{indent}else:"));
+                    lines.extend(self.emit_block(orelse, &sub, class_tp));
+                }
+                lines
+            }
+            StmtKind::For { target, iter_expr, body, orelse, is_async } =>
+            {
+                let kw = if *is_async { "async for" } else { "for" };
+                let sub = format!("{indent}    ");
+                let mut lines = vec![format!("{indent}{kw} {} in {}:", emit_expr(target), emit_expr(iter_expr))];
                 lines.extend(self.emit_block(body, &sub, class_tp));
                 if !orelse.is_empty()
                 {

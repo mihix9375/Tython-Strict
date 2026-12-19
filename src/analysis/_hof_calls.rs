@@ -1,0 +1,175 @@
+//! Higher-order builtin calls (`map`, `filter`, `sorted`, `list.sort`, `min`, `max`), `type()`, and `dataclasses.field()`.
+
+use std::collections::HashMap;
+
+use crate::analysis::_call_extra::unify_tv;
+use crate::analysis::_cmp_check::{can_order_pair, is_self_orderable};
+use crate::analysis::_dict_get::iter_elem_type;
+use crate::analysis::_ops_check::{flatten_members, widen_literal};
+use crate::analysis::builtins::{is_possibly_none, strip_self};
+use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::expr_check::check_expr;
+use crate::analysis::type_subst::{collect_class_members, substitute_type_vars};
+use crate::syntax::ast::{Expr, ExprKind};
+use crate::types::format::format_type;
+use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, TType};
+
+fn key_expected(elem: &TType) -> TType
+{
+    TType::Func(FuncType { params: vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false })
+}
+
+fn check_key_arg(kw_val: &Expr, elem: &TType, call_desc: &str, ctx: &mut CheckContext) -> TType
+{
+    let exp = key_expected(elem);
+    let kt = resolve_type(&check_expr(kw_val, ctx, Some(&exp)), &ctx.type_env);
+    match kt
+    {
+        TType::Primitive(crate::types::typesys::Primitive::None) => elem.clone(),
+        TType::Func(f) => (*f.ret).clone(),
+        TType::Type(inner) => *inner,
+        TType::Unknown => { ctx.expr_error(kw_val, "TY205", format!("Cannot pass 'unknown' key to {call_desc}()")); TType::Unknown }
+        TType::Never => TType::Never,
+        other => { ctx.expr_error(kw_val, "TY204", format!("{call_desc}() key must be callable, got '{}'", format_type(&other))); TType::Unknown }
+    }
+}
+
+/// Check `sorted(it, *, key=None, reverse=False)` with contextual key inference and orderability.
+pub(crate) fn check_sorted(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    if args.len() != 1 { ctx.expr_error(call, "TY204", "sorted() takes exactly 1 positional argument"); return TType::List(Box::new(TType::Unknown)); }
+    let first_t = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
+    let elem = if matches!(first_t, TType::Never) { TType::Never } else { iter_elem_type(&first_t, &args[0], ctx) };
+    let key_t = check_sort_kws(&elem, "sorted", keywords, ctx);
+    if !matches!(key_t, TType::Never | TType::Unknown) && !is_self_orderable(&key_t, &ctx.type_env)
+    {
+        ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in sorted()", format_type(&key_t)));
+    }
+    TType::List(Box::new(elem))
+}
+
+/// Check `xs.sort(*, key=None, reverse=False)` on a `list[T]`.
+pub(crate) fn check_list_sort(call: &Expr, recv: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> Option<TType>
+{
+    let rt = resolve_type(&check_expr(recv, ctx, None), &ctx.type_env);
+    let TType::List(elem) = rt else { return None; };
+    if !args.is_empty() { ctx.expr_error(call, "TY204", "list.sort() takes no positional arguments"); }
+    let key_t = check_sort_kws(&elem, "list.sort", keywords, ctx);
+    if !matches!(key_t, TType::Never | TType::Unknown) && !is_self_orderable(&key_t, &ctx.type_env)
+    {
+        ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in list.sort()", format_type(&key_t)));
+    }
+    Some(TType::none())
+}
+
+fn check_sort_kws(elem: &TType, label: &str, keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    let mut key_t = elem.clone();
+    for (k, v) in keywords
+    {
+        match k.as_deref()
+        {
+            Some("key") => key_t = check_key_arg(v, elem, label, ctx),
+            Some("reverse") =>
+            {
+                let rt = check_expr(v, ctx, Some(&TType::bool()));
+                if !is_assignable(&rt, &TType::bool(), &ctx.type_env) { ctx.expr_error(v, "TY204", format!("{label}() reverse must be bool")); }
+            }
+            _ => { check_expr(v, ctx, None); ctx.expr_error(v, "TY204", format!("Unexpected keyword in {label}()")); }
+        }
+    }
+    key_t
+}
+
+/// Check `min(...)` / `max(...)` with comparability checks and contextual `key=` inference.
+pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    if args.is_empty() { ctx.expr_error(call, "TY204", format!("{name}() expects at least 1 argument")); return TType::Never; }
+    let is_iter = args.len() == 1;
+    let (item_t, res_t) = if is_iter
+    {
+        let t0 = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
+        let el = if matches!(t0, TType::Never) { TType::Never } else { iter_elem_type(&t0, &args[0], ctx) };
+        (el.clone(), el)
+    }
+    else
+    {
+        let ts: Vec<TType> = args.iter().map(|a| widen_literal(&resolve_type(&check_expr(a, ctx, None), &ctx.type_env))).collect();
+        let u = make_union(ts);
+        (u.clone(), u)
+    };
+    let (mut def_t, mut key_t) = (None, item_t.clone());
+    for (k, v) in keywords
+    {
+        if k.as_deref() == Some("default") && is_iter { def_t = Some(check_expr(v, ctx, None)); }
+        else if k.as_deref() == Some("key") { key_t = check_key_arg(v, &item_t, name, ctx); }
+        else { check_expr(v, ctx, None); ctx.expr_error(v, "TY204", format!("Unexpected keyword in {name}()")); }
+    }
+    if !matches!(key_t, TType::Never | TType::Unknown)
+    {
+        let kr = resolve_type(&key_t, &ctx.type_env);
+        if is_possibly_none(&kr) { ctx.expr_error(call, "TY206", format!("Cannot compare possibly None '{}' in {name}()", format_type(&kr))); }
+        else
+        {
+            let ms = flatten_members(&kr);
+            let ok = ms.iter().enumerate().all(|(i, a)| ms[i..].iter().all(|b| can_order_pair(a, b)));
+            if !ok { ctx.expr_error(call, "TY204", format!("Arguments to {name}() are not mutually comparable: '{}'", format_type(&kr))); }
+        }
+    }
+    match def_t { Some(d) => make_union(vec![res_t, d]), None => res_t }
+}
+
+/// Check `map(fn, iter, ...)` with contextual lambda param inference from iterable element types.
+pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    if args.len() < 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "map() requires a callable and iterable(s)"); return TType::Iterator(Box::new(TType::Unknown)); }
+    let elems: Vec<TType> = args[1..].iter().map(|a| { let t = resolve_type(&check_expr(a, ctx, None), &ctx.type_env); if matches!(t, TType::Never) { TType::Never } else { iter_elem_type(&t, a, ctx) } }).collect();
+    let exp_fn = TType::Func(FuncType { params: elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false });
+    let fn_t = resolve_type(&check_expr(&args[0], ctx, Some(&exp_fn)), &ctx.type_env);
+    let callable = match fn_t
+    {
+        TType::Never => return TType::Iterator(Box::new(TType::Never)),
+        TType::Unknown => { ctx.expr_error(&args[0], "TY205", "Cannot pass 'unknown' callable to map()"); return TType::Iterator(Box::new(TType::Unknown)); }
+        TType::Func(f) => f,
+        TType::Type(inner) => match resolve_type(&inner, &ctx.type_env)
+        {
+            TType::Class(c) =>
+            {
+                let ps = collect_class_members(&TType::Class(c.clone()), &ctx.type_env).1.get("__init__").map(|m| strip_self(m).params).unwrap_or_default();
+                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false }
+            }
+            _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
+        },
+        _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
+    };
+    let mut map = HashMap::new();
+    let mut locked = std::collections::HashSet::new();
+    for (i, et) in elems.iter().enumerate()
+    {
+        if let Some(pt) = callable.params.get(i)
+        {
+            if !callable.type_params.is_empty() { unify_tv(&pt.ty, et, &mut map, &mut locked, false, &ctx.type_env); }
+            let exp = substitute_type_vars(&pt.ty, &map);
+            if !is_assignable(et, &exp, &ctx.type_env) { ctx.expr_error(&args[i + 1], "TY204", format!("map() arg '{}' incompatible with '{}'", format_type(et), format_type(&exp))); }
+        }
+    }
+    TType::Iterator(Box::new(substitute_type_vars(&callable.ret, &map)))
+}
+
+/// Check `filter(pred, iter)` with contextual lambda param inference.
+pub(crate) fn check_filter_call(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    if args.len() != 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "filter() takes 2 positional arguments"); return TType::Iterator(Box::new(TType::Unknown)); }
+    let t1 = resolve_type(&check_expr(&args[1], ctx, None), &ctx.type_env);
+    let elem = if matches!(t1, TType::Never) { TType::Never } else { iter_elem_type(&t1, &args[1], ctx) };
+    if !matches!(&args[0].kind, ExprKind::NoneLit)
+    {
+        let exp_fn = key_expected(&elem);
+        let ft = resolve_type(&check_expr(&args[0], ctx, Some(&exp_fn)), &ctx.type_env);
+        if matches!(ft, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot pass 'unknown' callable to filter()"); }
+        else if let TType::Func(f) = &ft { if !f.any_params { if let Some(p0) = f.params.first() { if !is_assignable(&elem, &p0.ty, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", "filter() predicate incompatible with element"); } } } }
+        else if !matches!(ft, TType::Never | TType::Type(_)) { ctx.expr_error(&args[0], "TY204", "filter() first arg must be callable or None"); }
+    }
+    TType::Iterator(Box::new(elem))
+}

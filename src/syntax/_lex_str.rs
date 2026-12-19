@@ -62,6 +62,7 @@ pub(super) fn lex_string(
         let ch = cur.advance().unwrap_or('\0');
         if ch == '\\'
         {
+            if is_fstring && matches!(cur.peek(), Some('{' | '}')) { continue; }
             consume_escape(cur, is_raw, is_bytes, &mut out, &mut has_named_unicode, s_line, s_col)?;
         }
         else if !is_fstring { out.push(ch); }
@@ -77,6 +78,7 @@ fn skip_fstring_interp(
 {
     cur.advance();
     let mut depth: usize = 1;
+    let mut in_fmt_spec = false;
     let mut in_quote: Option<&str> = None;
     while depth > 0
     {
@@ -100,15 +102,17 @@ fn skip_fstring_interp(
             cur.advance();
             continue;
         }
-        if cur.starts_with("\"\"\"") { in_quote = Some("\"\"\""); for _ in 0..3 { cur.advance(); } }
-        else if cur.starts_with("'''") { in_quote = Some("'''"); for _ in 0..3 { cur.advance(); } }
-        else if ch == '"' { in_quote = Some("\""); cur.advance(); }
-        else if ch == '\'' { in_quote = Some("'"); cur.advance(); }
+        let allow_q = !in_fmt_spec || depth > 1;
+        if allow_q && cur.starts_with("\"\"\"") { in_quote = Some("\"\"\""); for _ in 0..3 { cur.advance(); } }
+        else if allow_q && cur.starts_with("'''") { in_quote = Some("'''"); for _ in 0..3 { cur.advance(); } }
+        else if allow_q && ch == '"' { in_quote = Some("\""); cur.advance(); }
+        else if allow_q && ch == '\'' { in_quote = Some("'"); cur.advance(); }
         else
         {
+            if depth == 1 && ch == ':' && !cur.starts_with(":=") { in_fmt_spec = true; }
             cur.advance();
-            if ch == '{' { depth += 1; }
-            else if ch == '}' { depth -= 1; }
+            if matches!(ch, '{' | '(' | '[') { depth += 1; }
+            else if matches!(ch, '}' | ')' | ']') { depth -= 1; }
         }
     }
     Ok(())

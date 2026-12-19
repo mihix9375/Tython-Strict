@@ -104,6 +104,7 @@ pub struct FuncType
     pub ret: Box<TType>,
     pub type_params: Vec<String>,
     pub is_async: bool,
+    pub any_params: bool,
 }
 
 /// Structural object interface corresponding to `typing.Protocol`.
@@ -126,11 +127,14 @@ pub struct ClassType
     pub bases: Vec<String>,
     pub base_types: Vec<TType>,
     pub type_params: Vec<String>,
+    pub type_args: Vec<TType>,
     pub private_methods: BTreeSet<String>,
     pub properties: Vec<PropertySpec>,
     pub static_methods: BTreeSet<String>,
     pub class_methods: BTreeSet<String>,
     pub is_frozen: bool,
+    pub is_dataclass: bool,
+    pub match_args: Option<Vec<String>>,
 }
 
 /// Imported module namespace exposing public symbols and types.

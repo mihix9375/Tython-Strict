@@ -1,8 +1,8 @@
 //! Numeric, functional, and I/O built-in call checking (`#20`, `#59`).
 
 use crate::analysis::_attr_resolve::check_super_call;
-use crate::analysis::_call_args::{check_filter_call, check_map_call};
 use crate::analysis::_dict_get::iter_elem_type;
+use crate::analysis::_hof_calls::{check_filter_call, check_map_call, check_minmax};
 use crate::analysis::_ops_check::widen_literal;
 use crate::analysis::_stdlib_stubs_io::file_io_class;
 use crate::analysis::builtins::is_possibly_none;
@@ -92,24 +92,6 @@ fn check_round(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], 
     num_t
 }
 
-fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
-{
-    let mut def_t = None;
-    for (k, v) in keywords
-    {
-        let vt = check_expr(v, ctx, None);
-        if k.as_deref() == Some("default") && args.len() == 1 { def_t = Some(vt); }
-        else if k.as_deref() != Some("key") { ctx.expr_error(v, "TY204", format!("Unexpected keyword in {name}()")); }
-    }
-    if args.is_empty() { ctx.expr_error(call, "TY204", format!("{name}() expects at least 1 argument")); return TType::Never; }
-    if args.len() == 1
-    {
-        let el = safe_iter_elem(&args[0], ctx);
-        return match def_t { Some(d) => make_union(vec![el, d]), None => el };
-    }
-    make_union(args.iter().map(|a| widen_literal(&check_expr(a, ctx, None))).collect())
-}
-
 fn check_sum(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
 {
     if !(1..=2).contains(&args.len()) { ctx.expr_error(call, "TY204", "sum() expects 1 or 2 arguments"); return TType::int(); }
@@ -174,4 +156,27 @@ fn check_open(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
     for a in args.iter().skip(1) { check_expr(a, ctx, None); }
     for (_, kv) in keywords { check_expr(kv, ctx, None); }
     TType::Class(file_io_class())
+}
+
+fn has_len(ty: &TType) -> bool
+{
+    match ty
+    {
+        TType::List(_) | TType::Set(_) | TType::Dict(_, _) | TType::Tuple { .. } | TType::TypedDict(_)
+        | TType::Range | TType::DictView(_) | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
+        TType::Union(ms) => !ms.is_empty() && ms.iter().all(has_len),
+        _ => false,
+    }
+}
+
+pub(crate) fn check_len(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "len() takes exactly 1 positional argument"); return TType::int(); }
+    let raw = check_expr(&args[0], ctx, None);
+    let arg_t = widen_literal(&resolve_type(&raw, &ctx.type_env));
+    if matches!(arg_t, TType::Never) { return TType::int(); }
+    if matches!(arg_t, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot call len() on 'unknown' without narrowing"); }
+    else if is_possibly_none(&arg_t) { ctx.expr_error(&args[0], "TY206", "Cannot call len() on possibly None value"); }
+    else if !has_len(&arg_t) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
+    TType::int()
 }

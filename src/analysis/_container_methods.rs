@@ -5,9 +5,11 @@ use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, Primitiv
 
 fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamType::new(name, ty, has_default) }
 fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::VarArgs) }
+fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwArgs) }
+fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
 fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
 {
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false })
+    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false })
 }
 
 /// Extra fallback `FuncType` values for built-in functions referenced as first-class values.
@@ -32,6 +34,7 @@ pub(crate) fn lookup_extra_builtin(name: &str) -> Option<TType>
         "pow" => fn_t(vec![p("b", TType::float(), false), p("e", TType::float(), false), p("m", TType::int(), true)], TType::float()),
         "divmod" => fn_t(vec![p("a", TType::float(), false), p("b", TType::float(), false)], TType::Tuple { elems: vec![TType::float(), TType::float()], variadic: false }),
         "list" | "sorted" => fn_t(vec![p("it", it_u, true)], TType::List(Box::new(u))),
+        "type" => fn_t(vec![p("obj", u, false)], TType::Type(Box::new(TType::Unknown))),
         "tuple" => fn_t(vec![p("it", it_u, true)], TType::Tuple { elems: vec![u], variadic: true }),
         "set" => fn_t(vec![p("it", it_u, true)], TType::Set(Box::new(u))),
         "dict" => fn_t(vec![p("it", u.clone(), true)], TType::Dict(Box::new(u.clone()), Box::new(u))),
@@ -89,7 +92,8 @@ fn list_method(elem: &TType, attr: &str) -> Option<TType>
         "extend" => Some(fn_t(vec![p("it", TType::Iterable(Box::new(e)), false)], TType::none())),
         "insert" => Some(fn_t(vec![p("i", TType::int(), false), p("x", e, false)], TType::none())),
         "pop" => Some(fn_t(vec![p("i", TType::int(), true)], e)),
-        "clear" | "sort" | "reverse" => Some(fn_t(vec![], TType::none())),
+        "clear" | "reverse" => Some(fn_t(vec![], TType::none())),
+        "sort" => Some(fn_t(vec![ko("key", TType::Unknown), ko("reverse", TType::bool())], TType::none())),
         "copy" => Some(fn_t(vec![], list_t)),
         "index" | "count" => Some(fn_t(vec![p("x", e, false)], TType::int())),
         _ => None,
@@ -144,6 +148,8 @@ fn str_method(attr: &str) -> Option<TType>
         "startswith" | "endswith" => Some(fn_t(vec![req_s], TType::bool())),
         "find" | "rfind" | "index" | "count" => Some(fn_t(vec![req_s], TType::int())),
         "encode" => Some(fn_t(vec![], TType::bytes())),
+        "zfill" => Some(fn_t(vec![p("width", TType::int(), false)], TType::str())),
+        "format" => Some(fn_t(vec![va("args", TType::Unknown), kw("kwargs", TType::Unknown)], TType::str())),
         "isdigit" | "isalpha" | "isalnum" | "isspace" => Some(fn_t(vec![], TType::bool())),
         _ => None,
     }

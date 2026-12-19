@@ -1,0 +1,170 @@
+//! `@dataclass` alias resolution, field-order validation, constructor synthesis, and base refresh.
+
+use std::collections::HashSet;
+
+use crate::analysis::_init_check::collect_dataclass_info;
+use crate::analysis::check_ctx::CheckContext;
+use crate::syntax::ast::{Expr, ExprKind, ModuleNode, Stmt, StmtKind};
+use crate::types::subtyping::{resolve_type, TypeEnv};
+use crate::types::typesys::{ClassType, FuncType, ParamType, TType};
+
+/// Tracks how `dataclasses` symbols were imported in a module (`#87`).
+#[derive(Debug, Default, Clone)]
+pub struct DcAliases
+{
+    pub saw_dc_import: bool,
+    pub direct: HashSet<String>,
+    pub modules: HashSet<String>,
+    pub field_names: HashSet<String>,
+}
+
+impl DcAliases
+{
+    /// Scan top-level imports in `module` to discover `dataclass` / `field` / `dataclasses` bindings.
+    pub fn from_module(module: &ModuleNode) -> Self
+    {
+        let mut out = Self::default();
+        for stmt in &module.body
+        {
+            match &stmt.kind
+            {
+                StmtKind::Import { names } => for (n, a) in names
+                {
+                    if n == "dataclasses"
+                    {
+                        out.saw_dc_import = true;
+                        out.modules.insert(a.clone().unwrap_or_else(|| "dataclasses".to_string()));
+                    }
+                },
+                StmtKind::ImportFrom { module: m, names, level: 0 } if m == "dataclasses" =>
+                {
+                    out.saw_dc_import = true;
+                    for (n, a) in names
+                    {
+                        let bound = a.clone().unwrap_or_else(|| n.clone());
+                        if n == "dataclass" { out.direct.insert(bound); }
+                        else if n == "field" { out.field_names.insert(bound); }
+                        else if n == "*" { out.direct.insert("dataclass".to_string()); out.field_names.insert("field".to_string()); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn is_dc_name(&self, name: &str) -> bool
+    {
+        if self.direct.contains(name) { return true; }
+        !self.saw_dc_import && name == "dataclass"
+    }
+
+    pub fn is_dc_mod(&self, name: &str) -> bool { self.modules.contains(name) }
+
+    pub fn is_dc_field(&self, name: &str) -> bool { self.field_names.contains(name) }
+}
+
+fn dec_target(dec: &Expr) -> &Expr
+{
+    match &dec.kind { ExprKind::Call { func, .. } => func.as_ref(), _ => dec }
+}
+
+/// Return `true` if `dec` applies `@dataclass` (respecting aliases and bare-import rejection `#87`).
+pub(crate) fn is_dc_dec(dec: &Expr, aliases: &DcAliases) -> bool
+{
+    match &dec_target(dec).kind
+    {
+        ExprKind::Name(id) => aliases.is_dc_name(id),
+        ExprKind::Attribute { value, attr } if attr == "dataclass" =>
+            matches!(&value.kind, ExprKind::Name(m) if aliases.is_dc_mod(m)),
+        _ => false,
+    }
+}
+
+/// Return `true` if any decorator in `decs` is `@dataclass(..., frozen=True)`.
+pub(crate) fn is_frozen_dc(decs: &[Expr], aliases: &DcAliases) -> bool
+{
+    decs.iter().any(|d|
+    {
+        is_dc_dec(d, aliases) && matches!(&d.kind, ExprKind::Call { keywords, .. }
+            if keywords.iter().any(|(k, v)| k.as_deref() == Some("frozen") && matches!(&v.kind, ExprKind::Bool(true))))
+    })
+}
+
+/// Refresh `cls.base_types` from the latest `env` while keeping instantiated generic `type_args` (`#90`, `#112`).
+pub(crate) fn refresh_class_bases(cls: &mut ClassType, env: &TypeEnv)
+{
+    for bt in &mut cls.base_types
+    {
+        let (name, args, is_gen_inst) = match bt
+        {
+            TType::Class(bc) => (bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()),
+            _ => continue,
+        };
+        if is_gen_inst || !args.is_empty() { continue; }
+        if let Some(TType::Class(latest)) = env.get(&name)
+        {
+            if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); }
+        }
+    }
+}
+
+/// Validate `#86`: a dataclass field without a default cannot follow one with a default.
+pub(crate) fn check_dataclass_fields(stmt: &Stmt, params: &[ParamType], ctx: &mut CheckContext)
+{
+    let mut seen_default = false;
+    for p in params
+    {
+        if p.has_default { seen_default = true; }
+        else if seen_default
+        {
+            ctx.span_error(stmt.span, "TY204", format!("Non-default dataclass field '{}' follows default field", p.name));
+        }
+    }
+}
+
+/// Synthesize `__init__`, `match_args`, `is_dataclass`, and inherited `is_frozen` on `cls_t` (`#82`, `#87`, `#90`).
+pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: bool, has_init: bool, ctx: &mut CheckContext)
+{
+    let StmtKind::ClassDef { decorators, .. } = &stmt.kind else { return; };
+    refresh_class_bases(cls_t, &ctx.type_env);
+    let mut inh_dc = false;
+    for bt in &cls_t.base_types
+    {
+        if let TType::Class(bc) = resolve_type(bt, &ctx.type_env)
+        {
+            if bc.is_dataclass { inh_dc = true; }
+        }
+    }
+    if !has_dc
+    {
+        if inh_dc && !cls_t.is_frozen
+        {
+            let (_, inh_frozen) = collect_dataclass_info(cls_t, &ctx.type_env);
+            cls_t.is_frozen = inh_frozen;
+        }
+        return;
+    }
+    cls_t.is_dataclass = true;
+    if is_frozen_dc(decorators, &ctx.dc_aliases) { cls_t.is_frozen = true; }
+    let (params, inh_frozen) = collect_dataclass_info(cls_t, &ctx.type_env);
+    if inh_frozen { cls_t.is_frozen = true; }
+    if cls_t.match_args.is_none()
+    {
+        cls_t.match_args = Some(params.iter().map(|p| p.name.clone()).collect());
+    }
+    if !has_init
+    {
+        check_dataclass_fields(stmt, &params, ctx);
+        let mut init_params = Vec::with_capacity(params.len() + 1);
+        init_params.push(ParamType::new("self", TType::TypeRef(cls_t.name.clone()), false));
+        init_params.extend(params);
+        let init_fn = FuncType
+        {
+            params: init_params, ret: Box::new(TType::none()),
+            type_params: Vec::new(), is_async: false, any_params: false,
+        };
+        cls_t.methods.retain(|(mn, _)| mn != "__init__");
+        cls_t.methods.push(("__init__".to_string(), init_fn));
+    }
+}

@@ -157,6 +157,13 @@ fn parse_comp_target(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 fn parse_target_atom(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
 {
     let tok = c.peek()?;
+    if tok.is_op("*")
+    {
+        let s = c.advance()?.span;
+        let inner = parse_target_atom(c)?;
+        let id = c.alloc();
+        return Ok(Expr { id, span: s.to(inner.span), kind: ExprKind::Starred(Box::new(inner)) });
+    }
     if tok.is_op("(")
     {
         let s = c.advance()?.span;

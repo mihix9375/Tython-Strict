@@ -72,7 +72,7 @@ pub(super) fn resolve_pyi_func(
     let ret_t = if let Some(r) = ret { resolve_pyi_type_node(r, type_env, &tp, self_type) }
     else if self_type.is_some() && name == "__init__" { TType::none() }
     else { TType::Unknown };
-    FuncType { params: resolved_params, ret: Box::new(ret_t), type_params: type_params.to_vec(), is_async }
+    FuncType { params: resolved_params, ret: Box::new(ret_t), type_params: type_params.to_vec(), is_async, any_params: false }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -124,11 +124,13 @@ pub(super) fn resolve_pyi_class(
     {
         return (TType::Interface(InterfaceType { name: name.to_string(), attrs, methods: resolved_methods, type_params: eff_tp }), SymbolKind::Interface);
     }
-    if has_dec(decorators, "dataclass") && !resolved_methods.iter().any(|(mn, _)| mn == "__init__")
+    let is_dc = has_dec(decorators, "dataclass");
+    let match_args = if is_dc { Some(attrs.iter().map(|a| a.name.clone()).collect()) } else { None };
+    if is_dc && !resolved_methods.iter().any(|(mn, _)| mn == "__init__")
     {
         let mut init_ps = vec![ParamType::new("self", self_ref, false)];
         init_ps.extend(attrs.iter().map(|a| ParamType::new(a.name.clone(), a.ty.clone(), !a.required || a.has_default)));
-        resolved_methods.push(("__init__".into(), FuncType { params: init_ps, ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false }));
+        resolved_methods.push(("__init__".into(), FuncType { params: init_ps, ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false }));
     }
     let kept: Vec<String> = base_names.into_iter().filter(|b| !b.is_empty() && b != "object" && b != "Generic").collect();
     let base_types = kept.iter().filter_map(|b| type_env.get(b).cloned()).collect();
@@ -136,8 +138,8 @@ pub(super) fn resolve_pyi_class(
         TType::Class(ClassType
         {
             name: name.to_string(), attrs, methods: resolved_methods, bases: kept, base_types,
-            type_params: eff_tp, private_methods: BTreeSet::new(), properties, static_methods,
-            class_methods, is_frozen: false,
+            type_params: eff_tp, type_args: Vec::new(), private_methods: BTreeSet::new(), properties, static_methods,
+            class_methods, is_frozen: false, is_dataclass: is_dc, match_args,
         }),
         SymbolKind::Class,
     )

@@ -2,13 +2,23 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::analysis::_dataclass::DcAliases;
+use crate::analysis::_order_check::ModuleDeps;
 use crate::analysis::narrowing::{empty_facts, NarrowFacts};
 use crate::analysis::scope::{ScopeId, ScopeTable};
 use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{Expr, NodeId};
 use crate::syntax::token::Span;
 use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::{ParamType, TType};
+use crate::types::typesys::TType;
+
+/// Tracks variables mutated inside an active loop for fixed-point widening (`#78`, `#100`).
+#[derive(Debug, Default)]
+pub struct LoopFrame
+{
+    pub written: HashSet<String>,
+    pub had_break: bool,
+}
 
 /// Saved context state when entering a function or method body.
 pub struct FuncState
@@ -20,10 +30,14 @@ pub struct FuncState
     pub type_env: TypeEnv,
     pub in_func: bool,
     pub in_async: bool,
+    pub in_staticmethod: bool,
     pub fn_scope: ScopeId,
     pub fn_local_decls: HashSet<String>,
+    pub fn_explicit_outer: HashSet<String>,
     pub loop_depth: usize,
+    pub loop_frames: Vec<LoopFrame>,
     pub unassigned: HashSet<String>,
+    pub maybe_unbound: HashSet<String>,
     pub checking_top_level: bool,
 }
 
@@ -40,16 +54,21 @@ pub struct CheckContext
     pub facts: NarrowFacts,
     pub ret_type: Option<TType>,
     pub in_class: Option<String>,
-    pub dataclass_params: HashMap<String, Vec<ParamType>>,
     pub exhausted_matches: HashSet<NodeId>,
     pub in_func: bool,
     pub in_async: bool,
+    pub in_staticmethod: bool,
     pub fn_scope: ScopeId,
     pub fn_local_decls: HashSet<String>,
+    pub fn_explicit_outer: HashSet<String>,
     pub loop_depth: usize,
+    pub loop_frames: Vec<LoopFrame>,
     pub unassigned: HashSet<String>,
+    pub maybe_unbound: HashSet<String>,
     pub runtime_defined: HashSet<String>,
     pub checking_top_level: bool,
+    pub dc_aliases: DcAliases,
+    pub module_deps: ModuleDeps,
 }
 
 impl CheckContext
@@ -64,16 +83,13 @@ impl CheckContext
         {
             filename: filename.into(), scopes, scope, type_env, diagnostics,
             expr_types: HashMap::new(), var_types: HashMap::new(), facts: empty_facts(),
-            ret_type: None, in_class: None, dataclass_params: HashMap::new(),
-            exhausted_matches: HashSet::new(),
-            in_func: false,
-            in_async: false,
-            fn_scope: scope,
-            fn_local_decls: HashSet::new(),
-            loop_depth: 0,
-            unassigned: HashSet::new(),
-            runtime_defined: HashSet::new(),
-            checking_top_level: false,
+            ret_type: None, in_class: None, exhausted_matches: HashSet::new(),
+            in_func: false, in_async: false, in_staticmethod: false,
+            fn_scope: scope, fn_local_decls: HashSet::new(), fn_explicit_outer: HashSet::new(),
+            loop_depth: 0, loop_frames: Vec::new(),
+            unassigned: HashSet::new(), maybe_unbound: HashSet::new(),
+            runtime_defined: HashSet::new(), checking_top_level: false,
+            dc_aliases: DcAliases::default(), module_deps: ModuleDeps::default(),
         }
     }
 
@@ -102,11 +118,20 @@ impl CheckContext
         self.scopes.lookup(self.scope, name).map(|sym| sym.ty.clone())
     }
 
-    /// Allocate a new child lexical scope under the current scope.
-    pub fn child_scope(&mut self) -> ScopeId
+    /// Record that `name` was written inside the active loop stack (`#78`, `#100`).
+    pub fn record_loop_write(&mut self, name: &str)
     {
-        self.scopes.child(self.scope)
+        for frame in &mut self.loop_frames { frame.written.insert(name.to_string()); }
     }
+
+    /// Clear tracked dict-key presence facts after a mutating/unknown call or `del` (`#106`).
+    pub fn clear_dict_keys(&mut self) { self.facts.dict_keys.clear(); }
+
+    pub fn is_dc_field(&self, name: &str) -> bool { self.dc_aliases.is_dc_field(name) }
+    pub fn is_dc_mod(&self, name: &str) -> bool { self.dc_aliases.is_dc_mod(name) }
+
+    /// Allocate a new child lexical scope under the current scope.
+    pub fn child_scope(&mut self) -> ScopeId { self.scopes.child(self.scope) }
 
     /// Run `f` with temporary `facts` and `scope`, restoring previous state afterwards.
     pub fn with_facts_scope<R>(&mut self, scope: ScopeId, facts: NarrowFacts, f: impl FnOnce(&mut Self) -> R) -> R
@@ -131,10 +156,14 @@ impl CheckContext
             type_env: std::mem::replace(&mut self.type_env, local_env),
             in_func: std::mem::replace(&mut self.in_func, true),
             in_async: std::mem::replace(&mut self.in_async, false),
+            in_staticmethod: std::mem::replace(&mut self.in_staticmethod, false),
             fn_scope: std::mem::replace(&mut self.fn_scope, fn_scope),
             fn_local_decls: std::mem::take(&mut self.fn_local_decls),
+            fn_explicit_outer: std::mem::take(&mut self.fn_explicit_outer),
             loop_depth: std::mem::replace(&mut self.loop_depth, 0),
+            loop_frames: std::mem::take(&mut self.loop_frames),
             unassigned: std::mem::take(&mut self.unassigned),
+            maybe_unbound: std::mem::take(&mut self.maybe_unbound),
             checking_top_level: std::mem::replace(&mut self.checking_top_level, false),
         }
     }
@@ -149,10 +178,14 @@ impl CheckContext
         self.type_env = prev.type_env;
         self.in_func = prev.in_func;
         self.in_async = prev.in_async;
+        self.in_staticmethod = prev.in_staticmethod;
         self.fn_scope = prev.fn_scope;
         self.fn_local_decls = prev.fn_local_decls;
+        self.fn_explicit_outer = prev.fn_explicit_outer;
         self.loop_depth = prev.loop_depth;
+        self.loop_frames = prev.loop_frames;
         self.unassigned = prev.unassigned;
+        self.maybe_unbound = prev.maybe_unbound;
         self.checking_top_level = prev.checking_top_level;
     }
 }

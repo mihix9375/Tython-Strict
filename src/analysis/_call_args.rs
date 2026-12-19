@@ -1,13 +1,13 @@
-//! Argument-to-parameter matching (`ParamKind`, `*args`/`**kwargs`, unpacking) and `map`/`filter`.
+//! Argument-to-parameter matching (`ParamKind`, `*args`/`**kwargs`, unpacking, 2-pass generics).
 
 use std::collections::{HashMap, HashSet};
 
 use crate::analysis::_builtin_calls::iter_elem_type;
-use crate::analysis::builtins::strip_self;
-use crate::analysis::call_check::{check_typed_val, unify_tv};
+use crate::analysis::_call_extra::unify_tv;
+use crate::analysis::call_check::check_typed_val;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::type_subst::{collect_class_members, substitute_type_vars};
+use crate::analysis::type_subst::substitute_type_vars;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
@@ -19,7 +19,7 @@ pub(crate) fn check_func_args(
 ) -> TType
 {
     let wrap = |r: TType| if fn_t.is_async { TType::Awaitable(Box::new(r)) } else { r };
-    if fn_t.params.len() == 1 && fn_t.params[0].name == "*args" && matches!(fn_t.params[0].ty, TType::Unknown)
+    if fn_t.any_params
     {
         for a in args { match &a.kind { ExprKind::Starred(i) => check_expr(i, ctx, None), _ => check_expr(a, ctx, None) }; }
         for (_, kv) in keywords { check_expr(kv, ctx, None); }
@@ -39,8 +39,10 @@ pub(crate) fn check_func_args(
         }
     }
 
-    let (mut map, has_tv) = (HashMap::new(), !fn_t.type_params.is_empty());
+    let named_kw: HashSet<usize> = keywords.iter().filter_map(|(k, _)| k.as_deref().and_then(|n| kw_map.get(n).copied())).collect();
+    let (mut map, mut locked, has_tv) = (HashMap::new(), HashSet::new(), !fn_t.type_params.is_empty());
     let (mut bound, mut pos_cur, mut unpacked_pos) = (HashSet::new(), 0usize, false);
+    let mut deferred: Vec<(&Expr, TType, TType)> = Vec::new();
     for arg in args
     {
         if let ExprKind::Starred(inner) = &arg.kind
@@ -50,8 +52,8 @@ pub(crate) fn check_func_args(
             {
                 for et in elems
                 {
-                    if let Some(&idx) = pos_slots.get(pos_cur) { pos_cur += 1; bound.insert(idx); check_typed_val(inner, et, &fn_t.params[idx].ty, ctx, &mut map, has_tv); }
-                    else if let Some(va) = va_idx { bound.insert(va); check_typed_val(inner, et, &fn_t.params[va].ty, ctx, &mut map, has_tv); }
+                    if let Some(&idx) = pos_slots.get(pos_cur) { pos_cur += 1; bound.insert(idx); record_arg(inner, et, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
+                    else if let Some(va) = va_idx { bound.insert(va); record_arg(inner, et, &fn_t.params[va].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
                     else { ctx.expr_error(arg, "TY204", "Too many positional arguments"); }
                 }
                 continue;
@@ -60,33 +62,55 @@ pub(crate) fn check_func_args(
             if matches!(it, TType::Never) { continue; }
             let elem_t = iter_elem_type(&it, inner, ctx);
             if pos_cur >= pos_slots.len() && va_idx.is_none() { ctx.expr_error(arg, "TY204", "Too many positional arguments"); }
-            else if let Some(va) = va_idx { bound.insert(va); check_typed_val(inner, &elem_t, &fn_t.params[va].ty, ctx, &mut map, has_tv); }
-            else if let Some(&idx) = pos_slots.get(pos_cur) { check_typed_val(inner, &elem_t, &fn_t.params[idx].ty, ctx, &mut map, has_tv); }
+            else
+            {
+                for &idx in &pos_slots[pos_cur..]
+                {
+                    if named_kw.contains(&idx) { continue; }
+                    record_arg(inner, &elem_t, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred);
+                }
+                if let Some(va) = va_idx { bound.insert(va); record_arg(inner, &elem_t, &fn_t.params[va].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
+            }
             continue;
         }
         if !unpacked_pos && pos_cur < pos_slots.len()
         {
             let idx = pos_slots[pos_cur]; pos_cur += 1; bound.insert(idx);
-            check_single_arg(arg, &fn_t.params[idx].ty, ctx, &mut map, has_tv);
+            check_single_arg(arg, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred);
         }
-        else if let Some(va) = va_idx { bound.insert(va); check_single_arg(arg, &fn_t.params[va].ty, ctx, &mut map, has_tv); }
+        else if let Some(va) = va_idx { bound.insert(va); check_single_arg(arg, &fn_t.params[va].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
         else { check_expr(arg, ctx, None); ctx.expr_error(arg, "TY204", format!("Expected at most {} positional args", pos_slots.len())); }
     }
 
     let mut unpacked_kw = false;
     for (kw_name, kw_val) in keywords
     {
-        let Some(k) = kw_name.as_deref() else { unpacked_kw = true; check_kw_unpack(kw_val, fn_t, &kw_map, kw_idx, &mut bound, &mut map, has_tv, ctx); continue; };
+        let Some(k) = kw_name.as_deref() else
+        {
+            if check_kw_unpack(kw_val, fn_t, &kw_map, kw_idx, &mut bound, &mut map, &mut locked, has_tv, &mut deferred, ctx) { unpacked_kw = true; }
+            continue;
+        };
         if pos_only.contains(k) { if let Some(pi) = fn_t.params.iter().position(|p| p.name == k) { bound.insert(pi); } check_expr(kw_val, ctx, None); ctx.expr_error(kw_val, "TY204", format!("Positional-only parameter '{k}' cannot be passed as keyword")); continue; }
         if let Some(&idx) = kw_map.get(k)
         {
             if !bound.insert(idx) { ctx.expr_error(kw_val, "TY204", format!("Multiple values for argument '{k}'")); }
-            check_single_arg(kw_val, &fn_t.params[idx].ty, ctx, &mut map, has_tv);
+            check_single_arg(kw_val, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred);
         }
-        else if let Some(kwi) = kw_idx { bound.insert(kwi); check_single_arg(kw_val, &fn_t.params[kwi].ty, ctx, &mut map, has_tv); }
+        else if let Some(kwi) = kw_idx { bound.insert(kwi); check_single_arg(kw_val, &fn_t.params[kwi].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
         else { check_expr(kw_val, ctx, None); ctx.expr_error(kw_val, "TY204", format!("Unexpected keyword argument '{k}'")); }
     }
 
+    if has_tv
+    {
+        for (node, arg_t, param_t) in deferred
+        {
+            let exp = if map.is_empty() { param_t } else { substitute_type_vars(&param_t, &map) };
+            if !is_assignable(&arg_t, &exp, &ctx.type_env)
+            {
+                ctx.expr_error(node, "TY204", format!("Argument type '{}' incompatible with '{}'", format_type(&arg_t), format_type(&exp)));
+            }
+        }
+    }
     for (idx, p) in fn_t.params.iter().enumerate()
     {
         if bound.contains(&idx) || p.has_default || matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs) { continue; }
@@ -98,87 +122,71 @@ pub(crate) fn check_func_args(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn check_kw_unpack(
-    kw_val: &Expr, fn_t: &FuncType, kw_map: &HashMap<&str, usize>, kw_idx: Option<usize>,
-    bound: &mut HashSet<usize>, map: &mut HashMap<String, TType>, has_tv: bool, ctx: &mut CheckContext,
-)
+fn check_kw_unpack<'a>(
+    kw_val: &'a Expr, fn_t: &FuncType, kw_map: &HashMap<&str, usize>, kw_idx: Option<usize>,
+    bound: &mut HashSet<usize>, map: &mut HashMap<String, TType>, locked: &mut HashSet<String>,
+    has_tv: bool, deferred: &mut Vec<(&'a Expr, TType, TType)>, ctx: &mut CheckContext,
+) -> bool
 {
     let dt = resolve_type(&check_expr(kw_val, ctx, None), &ctx.type_env);
     match &dt
     {
-        TType::Never => {}
-        TType::Unknown => { ctx.expr_error(kw_val, "TY205", "Cannot unpack 'unknown' into keyword arguments"); }
+        TType::Never => true,
+        TType::Unknown => { ctx.expr_error(kw_val, "TY205", "Cannot unpack 'unknown' into keyword arguments"); true }
         TType::Dict(dk, dv) =>
         {
             if !is_assignable(dk, &TType::str(), &ctx.type_env) { ctx.expr_error(kw_val, "TY204", "**kwargs keys must be str"); }
-            if let Some(kwi) = kw_idx { check_typed_val(kw_val, dv, &fn_t.params[kwi].ty, ctx, map, has_tv); }
-        }
-        TType::TypedDict(shape) => for f in &shape.fields
-        {
-            if let Some(&idx) = kw_map.get(f.name.as_str())
+            if let Some(kwi) = kw_idx { record_arg(kw_val, dv, &fn_t.params[kwi].ty, ctx, map, locked, has_tv, deferred); }
+            for (i, p) in fn_t.params.iter().enumerate()
             {
-                if !bound.insert(idx) { ctx.expr_error(kw_val, "TY204", format!("Multiple values for '{}'", f.name)); }
-                check_typed_val(kw_val, &f.ty, &fn_t.params[idx].ty, ctx, map, has_tv);
+                if !bound.contains(&i) && !p.has_default && matches!(p.kind, ParamKind::PosOrKw | ParamKind::KwOnly)
+                {
+                    record_arg(kw_val, dv, &p.ty, ctx, map, locked, has_tv, deferred);
+                }
             }
-            else if let Some(kwi) = kw_idx { check_typed_val(kw_val, &f.ty, &fn_t.params[kwi].ty, ctx, map, has_tv); }
-            else { ctx.expr_error(kw_val, "TY204", format!("Unexpected keyword '{}' in **kwargs", f.name)); }
-        },
-        _ => { ctx.expr_error(kw_val, "TY204", format!("**kwargs requires dict, got '{}'", format_type(&dt))); }
+            true
+        }
+        TType::TypedDict(shape) =>
+        {
+            for f in &shape.fields
+            {
+                if let Some(&idx) = kw_map.get(f.name.as_str())
+                {
+                    if f.required && !bound.insert(idx) { ctx.expr_error(kw_val, "TY204", format!("Multiple values for '{}'", f.name)); }
+                    record_arg(kw_val, &f.ty, &fn_t.params[idx].ty, ctx, map, locked, has_tv, deferred);
+                }
+                else if let Some(kwi) = kw_idx { record_arg(kw_val, &f.ty, &fn_t.params[kwi].ty, ctx, map, locked, has_tv, deferred); }
+                else { ctx.expr_error(kw_val, "TY204", format!("Unexpected keyword '{}' in **kwargs", f.name)); }
+            }
+            false
+        }
+        _ => { ctx.expr_error(kw_val, "TY204", format!("**kwargs requires dict, got '{}'", format_type(&dt))); false }
     }
 }
 
-fn check_single_arg(arg: &Expr, param_t: &TType, ctx: &mut CheckContext, map: &mut HashMap<String, TType>, infer_tv: bool)
+#[allow(clippy::too_many_arguments)]
+fn record_arg<'a>(
+    node: &'a Expr, arg_t: &TType, param_t: &TType, ctx: &mut CheckContext,
+    map: &mut HashMap<String, TType>, locked: &mut HashSet<String>, has_tv: bool,
+    deferred: &mut Vec<(&'a Expr, TType, TType)>,
+)
+{
+    if has_tv
+    {
+        unify_tv(param_t, arg_t, map, locked, false, &ctx.type_env);
+        deferred.push((node, arg_t.clone(), param_t.clone()));
+    }
+    else { check_typed_val(node, arg_t, param_t, ctx, map, false); }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_single_arg<'a>(
+    arg: &'a Expr, param_t: &TType, ctx: &mut CheckContext,
+    map: &mut HashMap<String, TType>, locked: &mut HashSet<String>, infer_tv: bool,
+    deferred: &mut Vec<(&'a Expr, TType, TType)>,
+)
 {
     let exp = if map.is_empty() { param_t.clone() } else { substitute_type_vars(param_t, map) };
     let arg_t = check_expr(arg, ctx, Some(&exp));
-    check_typed_val(arg, &arg_t, param_t, ctx, map, infer_tv);
-}
-
-pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
-{
-    if args.len() < 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "map() requires a callable and iterable(s)"); return TType::Iterator(Box::new(TType::Unknown)); }
-    let fn_t = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
-    let elems: Vec<TType> = args[1..].iter().map(|a| { let t = resolve_type(&check_expr(a, ctx, None), &ctx.type_env); if matches!(t, TType::Never) { TType::Never } else { iter_elem_type(&t, a, ctx) } }).collect();
-    let callable = match fn_t
-    {
-        TType::Never => return TType::Iterator(Box::new(TType::Never)),
-        TType::Unknown => { ctx.expr_error(&args[0], "TY205", "Cannot pass 'unknown' callable to map()"); return TType::Iterator(Box::new(TType::Unknown)); }
-        TType::Func(f) => f,
-        TType::Type(inner) => match resolve_type(&inner, &ctx.type_env)
-        {
-            TType::Class(c) =>
-            {
-                let ps = collect_class_members(&TType::Class(c.clone()), &ctx.type_env).1.get("__init__").map(|m| strip_self(m).params).unwrap_or_default();
-                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false }
-            }
-            _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
-        },
-        _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
-    };
-    let mut map = HashMap::new();
-    for (i, et) in elems.iter().enumerate()
-    {
-        if let Some(pt) = callable.params.get(i)
-        {
-            if !callable.type_params.is_empty() { unify_tv(&pt.ty, et, &mut map, &ctx.type_env); }
-            let exp = substitute_type_vars(&pt.ty, &map);
-            if !is_assignable(et, &exp, &ctx.type_env) { ctx.expr_error(&args[i + 1], "TY204", format!("map() arg '{}' incompatible with '{}'", format_type(et), format_type(&exp))); }
-        }
-    }
-    TType::Iterator(Box::new(substitute_type_vars(&callable.ret, &map)))
-}
-
-pub(crate) fn check_filter_call(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
-{
-    if args.len() != 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "filter() takes 2 positional arguments"); return TType::Iterator(Box::new(TType::Unknown)); }
-    let t1 = resolve_type(&check_expr(&args[1], ctx, None), &ctx.type_env);
-    let elem = if matches!(t1, TType::Never) { TType::Never } else { iter_elem_type(&t1, &args[1], ctx) };
-    if !matches!(&args[0].kind, ExprKind::NoneLit)
-    {
-        let ft = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
-        if matches!(ft, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot pass 'unknown' callable to filter()"); }
-        else if let TType::Func(f) = &ft { if let Some(p0) = f.params.first() { if !is_assignable(&elem, &p0.ty, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", "filter() predicate incompatible with element"); } } }
-        else if !matches!(ft, TType::Never | TType::Type(_)) { ctx.expr_error(&args[0], "TY204", "filter() first arg must be callable or None"); }
-    }
-    TType::Iterator(Box::new(elem))
+    record_arg(arg, &arg_t, param_t, ctx, map, locked, infer_tv, deferred);
 }

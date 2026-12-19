@@ -48,6 +48,7 @@ pub fn strip_self_for(fn_t: &FuncType, is_static: bool) -> FuncType
                     ret: fn_t.ret.clone(),
                     type_params: fn_t.type_params.clone(),
                     is_async: fn_t.is_async,
+                    any_params: fn_t.any_params,
                 };
             }
         }
@@ -151,9 +152,13 @@ pub fn interface_assignable(
 }
 
 /// Check nominal subclass relationship via `base_types` (or fallback `bases`).
-pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
+pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>, visited: &mut VisitedSet) -> bool
 {
     if src == dst { return true; }
+    if src.name == dst.name && !src.type_args.is_empty() && src.type_args.len() == dst.type_args.len()
+    {
+        return src.type_args.iter().zip(&dst.type_args).all(|(s, d)| is_assignable_inner(s, d, env, visited) && is_assignable_inner(d, s, env, visited));
+    }
     if !seen.insert(src.name.clone()) { return false; }
     if !src.base_types.is_empty()
     {
@@ -161,17 +166,17 @@ pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut B
         {
             if let TType::Class(bc) = resolve_type(bt, env)
             {
-                if is_subclass(&bc, dst, env, seen) { return true; }
+                if is_subclass(&bc, dst, env, seen, visited) { return true; }
             }
         }
         return false;
     }
     for base_name in &src.bases
     {
-        if base_name == &dst.name { return true; }
+        if base_name == &dst.name { return dst.type_args.is_empty(); }
         if let TType::Class(bc) = resolve_type(&TType::TypeRef(base_name.clone()), env)
         {
-            if is_subclass(&bc, dst, env, seen) { return true; }
+            if is_subclass(&bc, dst, env, seen, visited) { return true; }
         }
     }
     false

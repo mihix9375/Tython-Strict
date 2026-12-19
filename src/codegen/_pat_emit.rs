@@ -1,7 +1,7 @@
 //! Pattern emission for Python 3.12+ `match` / `case` clauses.
 
 use crate::codegen::expr_emit::emit_expr;
-use crate::syntax::ast::{Pattern, PatternKind, SingletonVal};
+use crate::syntax::ast::{ExprKind, Pattern, PatternKind, SingletonVal};
 
 /// Render a `Pattern` AST node into a Python 3.12 `case` pattern string.
 pub fn emit_pattern(pat: &Pattern) -> String
@@ -12,7 +12,15 @@ pub fn emit_pattern(pat: &Pattern) -> String
         {
             (None, None) => "_".to_string(),
             (None, Some(n)) => n.clone(),
-            (Some(p), Some(n)) => format!("{} as {n}", emit_pattern(p)),
+            (Some(p), Some(n)) =>
+            {
+                let inner = emit_pattern(p);
+                if matches!(&p.kind, PatternKind::MatchOr(_) | PatternKind::MatchAs { pattern: Some(_), .. })
+                {
+                    format!("({inner}) as {n}")
+                }
+                else { format!("{inner} as {n}") }
+            }
             (Some(p), None) => emit_pattern(p),
         },
         PatternKind::MatchSingleton(val) => match val
@@ -24,7 +32,15 @@ pub fn emit_pattern(pat: &Pattern) -> String
         PatternKind::MatchValue(expr) => emit_expr(expr),
         PatternKind::MatchOr(pats) =>
         {
-            let parts: Vec<String> = pats.iter().map(emit_pattern).collect();
+            let parts: Vec<String> = pats.iter().map(|p|
+            {
+                let s = emit_pattern(p);
+                if matches!(&p.kind, PatternKind::MatchAs { pattern: Some(_), name: Some(_) })
+                {
+                    format!("({s})")
+                }
+                else { s }
+            }).collect();
             parts.join(" | ")
         }
         PatternKind::MatchSequence(pats) =>
@@ -57,4 +73,37 @@ pub fn emit_pattern(pat: &Pattern) -> String
             None => "*_".to_string(),
         },
     }
+}
+
+fn is_bare_class(p: &Pattern, name: &str) -> bool
+{
+    matches!(&p.kind, PatternKind::MatchClass { cls, patterns, kwd_attrs, .. }
+        if patterns.is_empty() && kwd_attrs.is_empty() && matches!(&cls.kind, ExprKind::Name(n) if n == name))
+}
+
+fn needs_int_bool_guard(p: &Pattern) -> bool
+{
+    match &p.kind
+    {
+        PatternKind::MatchClass { .. } => is_bare_class(p, "int"),
+        PatternKind::MatchAs { pattern: Some(sub), .. } => needs_int_bool_guard(sub),
+        PatternKind::MatchOr(ps) =>
+            ps.iter().any(needs_int_bool_guard) && !ps.iter().any(|x| is_bare_class(x, "bool")),
+        _ => false,
+    }
+}
+
+/// Format a `case` pattern, injecting a `not isinstance(..., bool)` guard for bare `int()` (`#109`).
+pub(super) fn emit_case_pattern(pat: &Pattern, tmp_idx: &mut usize) -> (String, Option<String>)
+{
+    if !needs_int_bool_guard(pat) { return (emit_pattern(pat), None); }
+    if let PatternKind::MatchAs { pattern: Some(_), name: Some(n) } = &pat.kind
+    {
+        return (emit_pattern(pat), Some(format!("not isinstance({n}, bool)")));
+    }
+    let tmp = format!("_tython_m{}", *tmp_idx);
+    *tmp_idx += 1;
+    let inner = emit_pattern(pat);
+    let wrapped = if matches!(&pat.kind, PatternKind::MatchOr(_)) { format!("({inner}) as {tmp}") } else { format!("{inner} as {tmp}") };
+    (wrapped, Some(format!("not isinstance({tmp}, bool)")))
 }

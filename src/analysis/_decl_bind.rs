@@ -14,8 +14,6 @@ use crate::types::typesys::{
     ClassType, FieldSpec, FuncType, InterfaceType, ParamKind, ParamType, PropertySpec, TType,
 };
 
-pub(crate) use crate::analysis::_base_bind::expr_to_type_node;
-
 pub(crate) fn map_param_kind(k: AstPK) -> ParamKind
 {
     match k
@@ -95,7 +93,7 @@ pub(crate) fn resolve_func_type_full(
     let ps = resolve_params_flags(params, env, diags, filename, &tp, self_t, is_st, is_cl);
     let ret_t = if let Some(r) = ret { resolve_type_node(r, env, diags, filename, &tp, None) }
     else if self_t.is_some() && name == "__init__" { TType::none() } else { TType::Unknown };
-    FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async }
+    FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async, any_params: false }
 }
 
 /// Resolve a `StmtKind::InterfaceDef` into an `InterfaceType`.
@@ -112,7 +110,7 @@ pub fn resolve_interface(
     {
         let ps = resolve_params(&m.params, &env, diagnostics, filename, &tp, Some(&self_ref));
         let rt = m.ret.as_ref().map_or(TType::Unknown, |r| resolve_type_node(r, &env, diagnostics, filename, &tp, None));
-        (m.name.clone(), FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false })
+        (m.name.clone(), FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params: false })
     }).collect();
     InterfaceType { name: name.to_string(), attrs, methods: ms, type_params: type_params.to_vec() }
 }
@@ -137,7 +135,21 @@ pub(crate) fn resolve_class_full(
     let self_ref = TType::TypeRef(name.to_string());
     let mut cls_env = type_env.clone(); cls_env.insert("Self".to_string(), self_ref.clone());
     let mut var_defs: HashMap<&str, bool> = HashMap::new();
-    for s in body { if let StmtKind::VarDecl { name: vn, value, .. } = &s.kind { var_defs.insert(vn.as_str(), value.is_some()); } }
+    let mut match_args: Option<Vec<String>> = None;
+    for s in body
+    {
+        match &s.kind
+        {
+            StmtKind::VarDecl { name: vn, value, .. } =>
+            {
+                if vn == "__match_args__" { match_args = value.as_ref().and_then(extract_match_args); }
+                var_defs.insert(vn.as_str(), value.as_ref().is_some_and(has_field_default));
+            }
+            StmtKind::Assign { target, value, op: None } if matches!(&target.kind, ExprKind::Name(n) if n == "__match_args__") =>
+                match_args = extract_match_args(value),
+            _ => {}
+        }
+    }
     let attrs = fields.iter().map(|f|
     {
         let has_def = f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
@@ -161,6 +173,23 @@ pub(crate) fn resolve_class_full(
     ClassType
     {
         name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
-        private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms, is_frozen,
+        type_args: Vec::new(), private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms,
+        is_frozen, is_dataclass: false, match_args,
     }
+}
+
+fn has_field_default(val: &Expr) -> bool
+{
+    if let ExprKind::Call { func, keywords, .. } = &val.kind
+    {
+        let is_f = matches!(&func.kind, ExprKind::Name(id) if id == "field") || matches!(&func.kind, ExprKind::Attribute { attr, .. } if attr == "field");
+        if is_f { return keywords.iter().any(|(k, _)| matches!(k.as_deref(), Some("default" | "default_factory"))); }
+    }
+    true
+}
+
+fn extract_match_args(val: &Expr) -> Option<Vec<String>>
+{
+    let items = match &val.kind { ExprKind::Tuple(vs) | ExprKind::List(vs) => vs, _ => return None };
+    items.iter().map(|it| match &it.kind { ExprKind::Str(s) => Some(s.clone()), _ => None }).collect()
 }

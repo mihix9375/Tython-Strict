@@ -70,7 +70,7 @@ fn venv_site_packages(venv: &Path, out: &mut Vec<PathBuf>)
 }
 
 /// Probe `PYTHONPATH`, `VIRTUAL_ENV`, and local `.venv` `site-packages` directories.
-pub(super) fn collect_extra_search_roots(from_dir: Option<&Path>) -> Vec<PathBuf>
+pub(crate) fn collect_extra_search_roots(from_dir: Option<&Path>) -> Vec<PathBuf>
 {
     let mut roots = Vec::new();
     if let Some(pp) = std::env::var_os("PYTHONPATH")
@@ -115,25 +115,31 @@ pub(super) fn find_site_pkg_file(root: &Path, parts: &[&str]) -> Option<PathBuf>
     None
 }
 
-fn resolve_deep_ref(ty: &TType, type_env: &TypeEnv) -> TType
+fn resolve_deep_ref(ty: &TType, type_env: &TypeEnv, seen: &mut BTreeSet<String>) -> TType
 {
     match ty
     {
-        TType::TypeRef(name) => type_env.get(name).cloned().unwrap_or_else(|| ty.clone()),
-        TType::List(e) => TType::List(Box::new(resolve_deep_ref(e, type_env))),
-        TType::Set(e) => TType::Set(Box::new(resolve_deep_ref(e, type_env))),
-        TType::Dict(k, v) => TType::Dict(Box::new(resolve_deep_ref(k, type_env)), Box::new(resolve_deep_ref(v, type_env))),
-        TType::Iterable(e) => TType::Iterable(Box::new(resolve_deep_ref(e, type_env))),
-        TType::Iterator(e) => TType::Iterator(Box::new(resolve_deep_ref(e, type_env))),
-        TType::DictView(e) => TType::DictView(Box::new(resolve_deep_ref(e, type_env))),
-        TType::Awaitable(e) => TType::Awaitable(Box::new(resolve_deep_ref(e, type_env))),
-        TType::Type(e) => TType::Type(Box::new(resolve_deep_ref(e, type_env))),
+        TType::TypeRef(name) =>
+        {
+            if !seen.insert(name.clone()) { return ty.clone(); }
+            let out = type_env.get(name).map_or_else(|| ty.clone(), |t| resolve_deep_ref(t, type_env, seen));
+            seen.remove(name);
+            out
+        }
+        TType::List(e) => TType::List(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Set(e) => TType::Set(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Dict(k, v) => TType::Dict(Box::new(resolve_deep_ref(k, type_env, seen)), Box::new(resolve_deep_ref(v, type_env, seen))),
+        TType::Iterable(e) => TType::Iterable(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Iterator(e) => TType::Iterator(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::DictView(e) => TType::DictView(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Awaitable(e) => TType::Awaitable(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Type(e) => TType::Type(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Tuple { elems, variadic } => TType::Tuple
         {
-            elems: elems.iter().map(|e| resolve_deep_ref(e, type_env)).collect(),
+            elems: elems.iter().map(|e| resolve_deep_ref(e, type_env, seen)).collect(),
             variadic: *variadic,
         },
-        TType::Union(ms) => make_union(ms.iter().map(|m| resolve_deep_ref(m, type_env)).collect()),
+        TType::Union(ms) => make_union(ms.iter().map(|m| resolve_deep_ref(m, type_env, seen)).collect()),
         _ => ty.clone(),
     }
 }
@@ -142,10 +148,10 @@ pub(crate) fn resolve_func_refs(fn_t: &FuncType, type_env: &TypeEnv) -> FuncType
 {
     let params = fn_t.params.iter().map(|p|
     {
-        ParamType::with_kind(p.name.clone(), resolve_deep_ref(&p.ty, type_env), p.has_default, p.kind)
+        ParamType::with_kind(p.name.clone(), resolve_deep_ref(&p.ty, type_env, &mut BTreeSet::new()), p.has_default, p.kind)
     }).collect();
-    let ret = resolve_deep_ref(&fn_t.ret, type_env);
-    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async }
+    let ret = resolve_deep_ref(&fn_t.ret, type_env, &mut BTreeSet::new());
+    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params }
 }
 
 pub(super) fn bind_typy_fallback(

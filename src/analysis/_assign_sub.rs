@@ -12,8 +12,8 @@ use crate::analysis::subscript_check::{check_sub_usable, check_subscript};
 use crate::syntax::ast::{BinOp, Expr, ExprKind, SubscriptSlice};
 use crate::syntax::token::Span;
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
-use crate::types::typesys::{make_union, FieldSpec, PropertySpec, TType, TypedDictShape};
+use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
 /// Map an augmented assignment operator string (`"+="`, etc.) to its `BinOp`.
 pub(crate) fn aug_binop(op: &str) -> Option<BinOp>
@@ -162,31 +162,16 @@ pub(crate) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
     }
 }
 
-/// Inspect a `ClassType` (or union/hierarchy) for `is_frozen` and `@property` descriptor.
-pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, seen: &mut BTreeSet<String>) -> (bool, Option<(String, PropertySpec)>)
+/// Reject deleting required keys (or non-literal keys) from a `TypedDict` (`#105`).
+pub(crate) fn check_del_typed_dict(cont_t: &TType, slice: &SubscriptSlice, target: &Expr, ctx: &mut CheckContext)
 {
-    let res = resolve_type(ty, env);
-    if let TType::Union(ms) = res
+    let TType::TypedDict(shape) = cont_t else { return; };
+    let SubscriptSlice::Index(idx_expr) = slice else { ctx.expr_error(target, "TY207", "Cannot slice-delete TypedDict"); return; };
+    let ExprKind::Str(key) = &idx_expr.kind else { ctx.expr_error(idx_expr, "TY207", "TypedDict key must be a string literal"); return; };
+    match shape.fields.iter().find(|f| f.name == *key)
     {
-        let (mut frozen, mut prop) = (false, None);
-        for m in &ms { let (f, p) = inspect_class_attr(m, attr, env, seen); frozen |= f; if prop.is_none() { prop = p; } }
-        return (frozen, prop);
+        None => ctx.expr_error(idx_expr, "TY207", format!("Unknown key '{key}'")),
+        Some(spec) if spec.required => ctx.expr_error(target, "TY207", format!("Cannot delete required key '{key}' from TypedDict")),
+        Some(_) => {}
     }
-    let TType::Class(c) = res else { return (false, None); };
-    if !seen.insert(c.name.clone()) { return (false, None); }
-    let mut frozen = c.is_frozen;
-    if let Some(p) = c.properties.iter().find(|p| p.name == attr) { return (frozen, Some((c.name.clone(), p.clone()))); }
-    for bt in &c.base_types
-    {
-        let (bf, bp) = inspect_class_attr(bt, attr, env, seen);
-        frozen |= bf;
-        if bp.is_some() { return (frozen, bp); }
-    }
-    for bn in &c.bases
-    {
-        let (bf, bp) = inspect_class_attr(&TType::TypeRef(bn.clone()), attr, env, seen);
-        frozen |= bf;
-        if bp.is_some() { return (frozen, bp); }
-    }
-    (frozen, None)
 }

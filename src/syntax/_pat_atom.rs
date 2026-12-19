@@ -112,8 +112,28 @@ pub(super) fn parse_value_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagno
     {
         TokenKind::Int(v) => ExprKind::Int(v.clone()),
         TokenKind::Float(v) => ExprKind::Float(*v),
-        TokenKind::Str { value, is_fstring: false, .. } if !neg => ExprKind::Str(value.clone()),
-        TokenKind::Bytes(b) if !neg => ExprKind::Bytes(b.clone()),
+        TokenKind::Str { value, is_fstring: false, .. } if !neg =>
+        {
+            let mut s = value.clone();
+            while let Some(nxt) = c.peek_opt()
+            {
+                let TokenKind::Str { value: v2, is_fstring: false, .. } = &nxt.kind else { break; };
+                s.push_str(v2);
+                c.advance()?;
+            }
+            ExprKind::Str(s)
+        }
+        TokenKind::Bytes(b) if !neg =>
+        {
+            let mut s = b.clone();
+            while let Some(nxt) = c.peek_opt()
+            {
+                let TokenKind::Bytes(b2) = &nxt.kind else { break; };
+                s.push_str(b2);
+                c.advance()?;
+            }
+            ExprKind::Bytes(s)
+        }
         TokenKind::Ident(s) if !neg && s == "True" => ExprKind::Bool(true),
         TokenKind::Ident(s) if !neg && s == "False" => ExprKind::Bool(false),
         TokenKind::Ident(s) if !neg && s == "None" => ExprKind::NoneLit,

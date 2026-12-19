@@ -1,12 +1,14 @@
-//! Statement checking dispatch for Tython.
+//! Statement checking dispatch for Tython (`#71`, `#72`, `#73`, `#98`, `#122`).
 
 use std::collections::BTreeSet;
 
 use crate::analysis::_assign_check::{check_assign, check_assign_chain, check_del_target, check_var_decl};
-use crate::analysis::_ctrl_check::{bind_target, check_for_stmt, check_if_stmt, check_try_stmt, check_while_stmt};
-use crate::analysis::_decl_check::{check_class_def, check_func_def, check_interface_def};
-use crate::analysis::_flow_merge::{invalidate_mutations, save_flow};
+use crate::analysis::_ctrl_check::{check_for_stmt, check_if_stmt, check_try_stmt, check_while_stmt};
+use crate::analysis::_decl_check::{check_class_body, check_class_header, check_func_body, check_func_header};
+use crate::analysis::_import_probe::has_unguarded_alias_cycle;
+use crate::analysis::_inherit_check::check_interface_def;
 use crate::analysis::_scope_checks::{check_global, check_nonlocal};
+use crate::analysis::_try_check::check_with_stmt;
 use crate::analysis::binder::{bind_import, bind_resolve_func_type};
 use crate::analysis::builtins::{resolve_type_expr, EXCEPTION_NAMES};
 use crate::analysis::check_ctx::CheckContext;
@@ -16,7 +18,6 @@ use crate::analysis::module_loader::ModuleLoader;
 use crate::analysis::narrowing::{combine_facts, extract_narrowing};
 use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::type_resolve::resolve_type_node;
-use crate::analysis::type_subst::collect_class_members;
 use crate::syntax::ast::{Expr, Stmt, StmtKind};
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
@@ -40,8 +41,8 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
         StmtKind::Raise { exc, cause } => check_raise(exc.as_ref(), cause.as_ref(), ctx),
         StmtKind::Assert { test, msg } => check_assert(test, msg.as_ref(), ctx),
         StmtKind::Del { targets } => for t in targets { check_del_target(t, ctx); },
-        StmtKind::Global(names) => check_global(names, stmt.span, ctx),
-        StmtKind::Nonlocal(names) => check_nonlocal(names, stmt.span, ctx),
+        StmtKind::Global(names) => { check_global(names, stmt.span, ctx); ctx.fn_explicit_outer.extend(names.iter().cloned()); }
+        StmtKind::Nonlocal(names) => { check_nonlocal(names, stmt.span, ctx); ctx.fn_explicit_outer.extend(names.iter().cloned()); }
         StmtKind::ExprStmt(expr) => { check_expr(expr, ctx, None); }
         StmtKind::If { .. } => check_if_stmt(stmt, ctx, loader),
         StmtKind::While { .. } => check_while_stmt(stmt, ctx, loader),
@@ -55,24 +56,32 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             {
                 let empty_tp = BTreeSet::new();
                 let mut ignored = Vec::new();
-                let mut fn_t = bind_resolve_func_type(
-                    name, type_params, params, ret.as_ref(), &ctx.type_env, &mut ignored,
-                    &ctx.filename, None, &empty_tp,
-                );
+                let mut fn_t = bind_resolve_func_type(name, type_params, params, ret.as_ref(), &ctx.type_env, &mut ignored, &ctx.filename, None, &empty_tp);
                 fn_t.is_async = *is_async;
                 ctx.scopes.define(ctx.scope, Symbol::new(name, TType::Func(fn_t), SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
             }
             if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
-            check_func_def(stmt, ctx, loader, None, &[]);
+            check_func_header(stmt, ctx, None, &[]);
+            check_func_body(stmt, ctx, loader, None, &[]);
         }
-        StmtKind::ClassDef { name, .. } => { if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); } check_class_def(stmt, ctx, loader); }
+        StmtKind::ClassDef { name, .. } =>
+        {
+            if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
+            check_class_header(stmt, ctx);
+            check_class_body(stmt, ctx, loader);
+        }
         StmtKind::InterfaceDef { name, .. } => { if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); } check_interface_def(stmt, ctx); }
         StmtKind::TypeAlias { name, type_params, value, is_private } =>
         {
             if !ctx.type_env.contains_key(name)
             {
                 let tp: BTreeSet<String> = type_params.iter().cloned().collect();
-                let resolved = resolve_type_node(value, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &tp, Some(name));
+                let mut resolved = resolve_type_node(value, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &tp, Some(name));
+                if has_unguarded_alias_cycle(name, &resolved, &ctx.type_env)
+                {
+                    ctx.span_error(stmt.span, "TY102", format!("Type alias '{name}' refers to itself directly or through a union"));
+                    resolved = TType::Unknown;
+                }
                 ctx.type_env.insert(name.clone(), resolved.clone());
                 ctx.scopes.define(ctx.scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
             }
@@ -81,44 +90,17 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
         StmtKind::Import { names } =>
         {
             bind_import(stmt, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename, loader);
-            if !ctx.in_func
-            {
-                for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.split('.').next().unwrap_or(n).to_string())); } }
-            }
+            if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.split('.').next().unwrap_or(n).to_string())); } } }
         }
         StmtKind::ImportFrom { names, .. } =>
         {
             bind_import(stmt, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename, loader);
-            if !ctx.in_func
-            {
-                for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.clone())); } }
-            }
+            if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.clone())); } } }
         }
         StmtKind::Pass => {}
         StmtKind::Break => if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'break' outside loop"); },
         StmtKind::Continue => if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'continue' outside loop"); },
     }
-}
-
-fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
-{
-    let StmtKind::With { items, body } = &stmt.kind else { return; };
-    let base = save_flow(ctx);
-    let with_scope = ctx.child_scope();
-    let mut with_facts = base.facts.clone();
-    for item in items
-    {
-        let ctx_t = resolve_type(&check_expr(&item.context, ctx, None), &ctx.type_env);
-        let bind_t = if matches!(ctx_t, TType::Class(_) | TType::Interface(_))
-        {
-            collect_class_members(&ctx_t, &ctx.type_env).1.get("__enter__").map(|m| (*m.ret).clone()).unwrap_or(ctx_t)
-        }
-        else { ctx_t };
-        if let Some(ref tgt) = item.target { bind_target(tgt, &bind_t, stmt.span.line, stmt.span.col, with_scope, &mut with_facts, ctx); }
-    }
-    ctx.with_facts_scope(with_scope, with_facts, |c| check_block(body, c, loader));
-    ctx.unassigned = base.unassigned;
-    ctx.facts = invalidate_mutations(body, &[], &base.facts);
 }
 
 fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckContext)

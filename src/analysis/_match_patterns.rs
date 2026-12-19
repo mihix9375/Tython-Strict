@@ -155,7 +155,9 @@ fn match_value(expr: &Expr, target: &TType, ctx: &mut CheckContext) -> MatchResu
             LiteralVal::Str(_) => matches!(m, TType::Primitive(Primitive::Str) | TType::Unknown),
             LiteralVal::Bool(_) => false,
         };
+        let is_float_int = matches!((&lit_val, &m), (LiteralVal::Int(_), TType::Primitive(Primitive::Float)));
         if is_same { matched.push(lit_t.clone()); }
+        else if is_float_int { matched.push(TType::float()); rem.push(m); }
         else if is_super { matched.push(lit_t.clone()); rem.push(m); }
         else { rem.push(m); }
     }

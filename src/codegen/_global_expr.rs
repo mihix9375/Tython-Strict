@@ -16,7 +16,7 @@ pub(super) fn scan_pattern(scan: &mut ScopeScan, pat: &Pattern)
                 if let Some(n) = name
                 {
                     scan.assigned.insert(n.clone());
-                    scan.soft_bindings.insert(n.clone());
+                    scan.hard_locals.insert(n.clone());
                 }
                 if let Some(p) = pattern { stack.push(p); }
             }
@@ -27,7 +27,7 @@ pub(super) fn scan_pattern(scan: &mut ScopeScan, pat: &Pattern)
                 if let Some(r) = rest
                 {
                     scan.assigned.insert(r.clone());
-                    scan.soft_bindings.insert(r.clone());
+                    scan.hard_locals.insert(r.clone());
                 }
                 stack.extend(patterns.iter());
             }
@@ -39,7 +39,7 @@ pub(super) fn scan_pattern(scan: &mut ScopeScan, pat: &Pattern)
             PatternKind::MatchStar(Some(n)) =>
             {
                 scan.assigned.insert(n.clone());
-                scan.soft_bindings.insert(n.clone());
+                scan.hard_locals.insert(n.clone());
             }
             PatternKind::MatchValue(e) => scan_expr(scan, e),
             PatternKind::MatchSingleton(_) | PatternKind::MatchStar(None) => {}
@@ -58,7 +58,7 @@ pub(super) fn scan_target(scan: &mut ScopeScan, target: &Expr, bind: bool)
             ExprKind::Name(n) =>
             {
                 scan.assigned.insert(n.clone());
-                if bind { scan.soft_bindings.insert(n.clone()); }
+                if bind { scan.hard_locals.insert(n.clone()); }
             }
             ExprKind::Tuple(xs) | ExprKind::List(xs) => stack.extend(xs.iter()),
             ExprKind::Starred(inner) => stack.push(inner),
@@ -146,8 +146,11 @@ pub(super) fn scan_expr(scan: &mut ScopeScan, root: &Expr)
                 stack.push(value);
                 for g in generators { stack.push(&g.iter); stack.extend(g.ifs.iter()); }
             }
-            ExprKind::Lambda { .. }
-            | ExprKind::Bool(_)
+            ExprKind::Lambda { params, .. } =>
+            {
+                for p in params { if let Some(d) = &p.default { stack.push(d); } }
+            }
+            ExprKind::Bool(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Str(_)

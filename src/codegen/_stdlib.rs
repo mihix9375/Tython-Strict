@@ -33,7 +33,7 @@ const STDLIB_MODULES: &[&str] = &[
 ];
 
 /// Return `true` if `root` is a standard-library Python 3.12 top-level module name.
-pub(super) fn is_stdlib_module(root: &str) -> bool
+pub(crate) fn is_stdlib_module(root: &str) -> bool
 {
     STDLIB_MODULES.binary_search(&root).is_ok()
 }

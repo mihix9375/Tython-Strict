@@ -18,7 +18,15 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
         }
         TType::TypeVar { name, .. } | TType::TypeRef(name) => Some(name.clone()),
         TType::Interface(i) => Some(i.name.clone()),
-        TType::Class(c) => Some(c.name.clone()),
+        TType::Class(c) =>
+        {
+            if c.type_args.is_empty() { Some(c.name.clone()) }
+            else
+            {
+                let args: Vec<String> = c.type_args.iter().map(|a| elem_or_obj(ctx, a)).collect();
+                Some(format!("{}[{}]", c.name, args.join(", ")))
+            }
+        }
         TType::List(e) => Some(format!("list[{}]", elem_or_obj(ctx, e))),
         TType::Set(e) => Some(format!("set[{}]", elem_or_obj(ctx, e))),
         TType::Dict(k, v) => Some(format!("dict[{}, {}]", elem_or_obj(ctx, k), elem_or_obj(ctx, v))),
@@ -44,7 +52,6 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
         TType::Func(fn_t) =>
         {
             ctx.needed_abc.insert("Callable".into());
-            let args: Vec<String> = fn_t.params.iter().map(|p| elem_or_obj(ctx, &p.ty)).collect();
             let raw_ret = elem_or_obj(ctx, &fn_t.ret);
             let ret = if fn_t.is_async
             {
@@ -52,7 +59,12 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
                 format!("{}[{raw_ret}]", ctx.abc_sym("Awaitable"))
             }
             else { raw_ret };
-            Some(format!("{}[[{}], {ret}]", ctx.abc_sym("Callable"), args.join(", ")))
+            if fn_t.any_params { Some(format!("{}[..., {ret}]", ctx.abc_sym("Callable"))) }
+            else
+            {
+                let args: Vec<String> = fn_t.params.iter().map(|p| elem_or_obj(ctx, &p.ty)).collect();
+                Some(format!("{}[[{}], {ret}]", ctx.abc_sym("Callable"), args.join(", ")))
+            }
         }
     }
 }

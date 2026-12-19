@@ -1,6 +1,6 @@
 //! Union-targeted dictionary literal and dict-unpacking helpers for Tython.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
@@ -9,12 +9,13 @@ use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
-fn iter_union_members(ty: &TType, env: &crate::types::subtyping::TypeEnv, out: &mut Vec<TType>)
+fn iter_union_members(ty: &TType, env: &crate::types::subtyping::TypeEnv, seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
 {
+    if let TType::TypeRef(r) = ty { if !seen.insert(r.clone()) { return; } }
     let res = resolve_type(ty, env);
     if let TType::Union(ms) = res
     {
-        for m in ms { iter_union_members(&m, env, out); }
+        for m in ms { iter_union_members(&m, env, seen, out); }
     }
     else { out.push(res); }
 }
@@ -50,7 +51,8 @@ where
     FD: FnMut(&TType, &TType, &mut CheckContext) -> TType,
 {
     let mut members = Vec::new();
-    for m in union_members { iter_union_members(m, &ctx.type_env, &mut members); }
+    let mut seen = BTreeSet::new();
+    for m in union_members { iter_union_members(m, &ctx.type_env, &mut seen, &mut members); }
 
     let shapes: Vec<TypedDictShape> = members.iter().filter_map(|m| match m
     {

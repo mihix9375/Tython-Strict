@@ -56,6 +56,11 @@ pub enum TypeNode
         id: NodeId,
         span: Span,
     },
+    EmptyTuple
+    {
+        id: NodeId,
+        span: Span,
+    },
 }
 
 impl TypeNode
@@ -70,7 +75,8 @@ impl TypeNode
             | Self::Union { id, .. }
             | Self::DictShape { id, .. }
             | Self::Callable { id, .. }
-            | Self::Ellipsis { id, .. } => *id,
+            | Self::Ellipsis { id, .. }
+            | Self::EmptyTuple { id, .. } => *id,
         }
     }
 
@@ -84,7 +90,8 @@ impl TypeNode
             | Self::Union { span, .. }
             | Self::DictShape { span, .. }
             | Self::Callable { span, .. }
-            | Self::Ellipsis { span, .. } => *span,
+            | Self::Ellipsis { span, .. }
+            | Self::EmptyTuple { span, .. } => *span,
         }
     }
 }

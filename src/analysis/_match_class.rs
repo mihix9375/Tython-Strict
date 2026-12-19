@@ -2,16 +2,17 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::analysis::_assign_sub::inspect_class_attr;
+use crate::analysis::_attr_resolve::inspect_class_attr;
+use crate::analysis::_builtin_calls::is_untyped_import;
 use crate::analysis::_match_seq::{merge_bindings, MatchResult, PatternFn};
 use crate::analysis::builtins::{resolve_type_expr, strip_self};
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::filter_type;
-use crate::analysis::type_subst::{collect_class_members, find_private_owner};
+use crate::analysis::type_subst::{collect_class_members, find_private_owner, mro_order};
 use crate::syntax::ast::{Expr, Pattern};
 use crate::syntax::token::Span;
-use crate::types::typesys::{make_union, TType};
+use crate::types::format::format_type;
+use crate::types::typesys::{make_union, Primitive, TType};
 
 fn check_pattern_attr_privacy(cls_t: &TType, attr: &str, span: Span, ctx: &mut CheckContext)
 {
@@ -45,9 +46,26 @@ pub(crate) fn match_class(
 {
     let Some(cls_t) = resolve_type_expr(cls_expr, ctx) else
     {
-        check_expr(cls_expr, ctx, None);
+        if !is_untyped_import(cls_expr, ctx)
+        {
+            ctx.expr_error(cls_expr, "TY204", "Invalid class pattern; expected a runtime class");
+        }
         return MatchResult::no_match(target.clone());
     };
+    let checkable = match &cls_t
+    {
+        TType::Class(_) => true,
+        TType::Primitive(p) => *p != Primitive::None,
+        TType::List(e) | TType::Set(e) => matches!(**e, TType::Unknown),
+        TType::Dict(k, v) => matches!(**k, TType::Unknown) && matches!(**v, TType::Unknown),
+        TType::Tuple { elems, variadic: true } => elems.len() == 1 && matches!(elems[0], TType::Unknown),
+        _ => false,
+    };
+    if !checkable
+    {
+        ctx.expr_error(cls_expr, "TY204", format!("Type '{}' cannot be used as a runtime class pattern", format_type(&cls_t)));
+        return MatchResult::no_match(target.clone());
+    }
     let matched = filter_type(target, &cls_t, &ctx.type_env, true);
     if patterns.is_empty() && kwd_patterns.is_empty()
     {
@@ -63,16 +81,30 @@ pub(crate) fn match_class(
     let mut bind_list = Vec::new();
     if let TType::Class(ref cls) = cls_t
     {
-        let pos_fields: Vec<(String, TType)> = ctx.dataclass_params.get(&cls.name)
-            .map(|ps| ps.iter().map(|p| (p.name.clone(), p.ty.clone())).collect())
-            .unwrap_or_else(|| cls.attrs.iter().map(|a| (a.name.clone(), a.ty.clone())).collect());
+        let match_args: Option<Vec<String>> = mro_order(&cls_t, &ctx.type_env, true).into_iter().rev().find_map(|n| match n
+        {
+            TType::Class(c) => c.match_args,
+            _ => None,
+        });
         let (attrs, methods) = collect_class_members(&cls_t, &ctx.type_env);
+        if !patterns.is_empty() && match_args.is_none()
+        {
+            ctx.expr_error(cls_expr, "TY204", format!("Class '{}' defines no '__match_args__' for positional patterns", cls.name));
+            all_exh = false;
+        }
+        let pos_names = match_args.unwrap_or_default();
+        if !patterns.is_empty() && patterns.len() > pos_names.len()
+        {
+            ctx.expr_error(cls_expr, "TY204", format!("Class '{}' accepts at most {} positional pattern(s), got {}", cls.name, pos_names.len(), patterns.len()));
+            all_exh = false;
+        }
         for (idx, sub_p) in patterns.iter().enumerate()
         {
-            let ft = if let Some((attr_name, ty)) = pos_fields.get(idx)
+            let ft = if let Some(attr_name) = pos_names.get(idx)
             {
                 check_pattern_attr_privacy(&cls_t, attr_name, sub_p.span, ctx);
-                ty.clone()
+                attrs.get(attr_name).map(|a| if a.required { a.ty.clone() } else { make_union(vec![a.ty.clone(), TType::none()]) })
+                    .unwrap_or(TType::Unknown)
             }
             else
             {

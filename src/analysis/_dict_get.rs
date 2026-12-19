@@ -1,6 +1,8 @@
 //! Iterable element extraction and `dict.get()` checking for Tython.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use crate::analysis::_cmp_check::is_key_preserving_call;
 
 use crate::analysis::_ops_check::widen_literal;
 use crate::analysis::builtins::{is_possibly_none, resolve_type_expr};
@@ -14,8 +16,9 @@ use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, FieldSpec, Primitive, TType};
 
-fn single_iter_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
+fn single_iter_elem(ty: &TType, env: &TypeEnv, seen: &mut HashSet<String>) -> Option<TType>
 {
+    if let TType::TypeRef(r) = ty { if !seen.insert(r.clone()) { return None; } }
     match widen_literal(&resolve_type(ty, env))
     {
         TType::Never => Some(TType::Never),
@@ -28,7 +31,7 @@ fn single_iter_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
         TType::Union(ms) =>
         {
             let mut out = Vec::with_capacity(ms.len());
-            for m in ms { out.push(single_iter_elem(&m, env)?); }
+            for m in ms { out.push(single_iter_elem(&m, env, seen)?); }
             Some(make_union(out))
         }
         other @ (TType::Class(_) | TType::Interface(_)) =>
@@ -64,7 +67,7 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
         ctx.expr_error(expr, "TY206", format!("Cannot iterate over possibly None '{}'", format_type(&res)));
         return TType::Unknown;
     }
-    if let Some(elem) = single_iter_elem(&res, &ctx.type_env) { return elem; }
+    if let Some(elem) = single_iter_elem(&res, &ctx.type_env, &mut HashSet::new()) { return elem; }
     ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
     TType::Unknown
 }
@@ -151,6 +154,7 @@ pub(crate) fn check_call_and_post(
 ) -> TType
 {
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
+    if !is_key_preserving_call(func, keywords, ctx) { ctx.clear_dict_keys(); }
     if let ExprKind::Attribute { value, attr } = &func.kind
     {
         if matches!(attr.as_str(), "pop" | "clear" | "popitem")

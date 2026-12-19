@@ -14,17 +14,18 @@ pub(super) fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name
 pub(super) fn fld(name: &str, ty: TType) -> FieldSpec { FieldSpec::new(name, ty, true, false) }
 pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> FuncType
 {
-    FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false }
+    FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false }
 }
 
 pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, FuncType)>) -> ClassType
 {
     ClassType
     {
-        name: name.to_string(), attrs, type_params: Vec::new(),
+        name: name.to_string(), attrs, type_params: Vec::new(), type_args: Vec::new(),
         methods: methods.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         bases: Vec::new(), base_types: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
+        is_dataclass: false, match_args: None,
     }
 }
 
@@ -36,7 +37,7 @@ impl StubMod
     pub(super) fn c(&mut self, n: &str, t: TType) { self.symbols.insert(n.into(), Symbol::new(n, t, SymbolKind::Const, 1, 1, false)); }
     pub(super) fn cs(&mut self, ns: &[&str], t: &TType) { for n in ns { self.c(n, t.clone()); } }
     pub(super) fn f(&mut self, n: &str, ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(fn_t(ps, r)), SymbolKind::Func, 1, 1, false)); }
-    pub(super) fn gf(&mut self, n: &str, tps: &[&str], ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(FuncType { params: ps, ret: Box::new(r), type_params: tps.iter().map(|s| s.to_string()).collect(), is_async: false }), SymbolKind::Func, 1, 1, false)); }
+    pub(super) fn gf(&mut self, n: &str, tps: &[&str], ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(FuncType { params: ps, ret: Box::new(r), type_params: tps.iter().map(|s| s.to_string()).collect(), is_async: false, any_params: false }), SymbolKind::Func, 1, 1, false)); }
     pub(super) fn fs(&mut self, ns: &[&str], ps: &[ParamType], r: &TType) { for n in ns { self.f(n, ps.to_vec(), r.clone()); } }
     pub(super) fn v(&mut self, n: &str, r: TType) { self.f(n, vec![va("args", TType::Unknown), kw("kwargs", TType::Unknown)], r); }
     pub(super) fn vs(&mut self, ns: &[&str], r: &TType) { for n in ns { self.v(n, r.clone()); } }
@@ -72,7 +73,9 @@ pub(crate) fn file_io_class() -> ClassType
         ("close", fn_t(vec![sp.clone()], TType::none())), ("flush", fn_t(vec![sp.clone()], TType::none())),
         ("seek", fn_t(vec![sp.clone(), p("off", TType::int(), false), p("w", TType::int(), true)], TType::int())),
         ("tell", fn_t(vec![sp.clone()], TType::int())),
-        ("__enter__", fn_t(vec![sp.clone()], sr)), ("__exit__", fn_t(vec![sp, va("a", TType::Unknown)], TType::none())),
+        ("__enter__", fn_t(vec![sp.clone()], sr)), ("__exit__", fn_t(vec![sp.clone(), va("a", TType::Unknown)], TType::none())),
+        ("__iter__", fn_t(vec![sp.clone()], TType::Iterator(Box::new(TType::str())))),
+        ("__next__", fn_t(vec![sp], TType::str())),
     ])
 }
 
@@ -137,7 +140,6 @@ pub(crate) fn lookup_io_stdlib(module: &str) -> Option<ModuleExports>
             m.cls(mk_cls("JSONDecodeError", vec![fld("msg", TType::str())], vec![]));
         }
         "csv" => { m.vs(&["reader", "writer", "DictReader", "DictWriter"], &TType::Unknown); }
-        "re" => { build_re(&mut m); }
         "subprocess" =>
         {
             m.cs(&["PIPE", "STDOUT", "DEVNULL"], &TType::int());
@@ -171,29 +173,4 @@ fn build_pathlib(m: &mut StubMod)
         ("cwd", fn_t(vec![], pr.clone())), ("home", fn_t(vec![], pr)),
     ]);
     let mut pure = cls.clone(); pure.name = "PurePath".into(); m.cls(cls); m.cls(pure);
-}
-
-fn build_re(m: &mut StubMod)
-{
-    m.cs(&["IGNORECASE", "MULTILINE", "DOTALL"], &TType::int());
-    let sp = p("self", TType::Unknown, false);
-    let mc = mk_cls("Match", vec![], vec![
-        ("group", fn_t(vec![sp.clone(), p("g", TType::int(), true)], TType::str())),
-        ("groups", fn_t(vec![sp.clone()], TType::Tuple { elems: vec![TType::str()], variadic: true })),
-        ("start", fn_t(vec![sp.clone()], TType::int())), ("end", fn_t(vec![sp.clone()], TType::int())),
-    ]);
-    let om = TType::Union(vec![TType::Class(mc.clone()), TType::none()]);
-    let pc = mk_cls("Pattern", vec![fld("pattern", TType::str())], vec![
-        ("match", fn_t(vec![sp.clone(), p("s", TType::str(), false)], om.clone())),
-        ("search", fn_t(vec![sp.clone(), p("s", TType::str(), false)], om.clone())),
-        ("findall", fn_t(vec![sp.clone(), p("s", TType::str(), false)], TType::List(Box::new(TType::str())))),
-        ("sub", fn_t(vec![sp, p("r", TType::str(), false), p("s", TType::str(), false)], TType::str())),
-    ]);
-    m.cls(mc); m.cls(pc.clone()); m.f("compile", vec![p("p", TType::str(), false), p("f", TType::int(), true)], TType::Class(pc));
-    let ps = &[p("p", TType::str(), false), p("s", TType::str(), false), p("f", TType::int(), true)];
-    m.fs(&["match", "search", "fullmatch"], ps, &om); m.fs(&["findall", "split"], ps, &TType::List(Box::new(TType::str())));
-    m.f("finditer", ps.to_vec(), TType::Iterator(Box::new(TType::Unknown)));
-    m.f("sub", vec![p("p", TType::str(), false), p("r", TType::str(), false), p("s", TType::str(), false), p("c", TType::int(), true), p("f", TType::int(), true)], TType::str());
-    m.f("subn", vec![p("p", TType::str(), false), p("r", TType::str(), false), p("s", TType::str(), false)], TType::Tuple { elems: vec![TType::str(), TType::int()], variadic: false });
-    m.f("escape", vec![p("p", TType::str(), false)], TType::str());
 }

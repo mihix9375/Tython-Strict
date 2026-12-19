@@ -101,11 +101,28 @@ const STANDALONE_RUNTIME_SOURCE: &str = r#"def _tython_check(
             for idx, item in enumerate(value):
                 _tython_check(item, spec[1], f"{label}[{idx}]", _seen)
             return
+        if tag == "tuple_var" and len(spec) == 2:
+            if not isinstance(value, tuple):
+                raise TypeError(f"{label}: expected tuple, got {type(value).__name__}")
+            for idx, item in enumerate(value):
+                _tython_check(item, spec[1], f"{label}[{idx}]", _seen)
+            return
+        if tag == "tuple":
+            if not isinstance(value, tuple):
+                raise TypeError(f"{label}: expected tuple, got {type(value).__name__}")
+            elem_specs = spec[1:]
+            if len(value) != len(elem_specs):
+                raise TypeError(
+                    f"{label}: expected tuple of len {len(elem_specs)}, got {len(value)}"
+                )
+            for idx, (item, es) in enumerate(zip(value, elem_specs, strict=True)):
+                _tython_check(item, es, f"{label}[{idx}]", _seen)
+            return
         if tag == "set":
             if not isinstance(value, set):
                 raise TypeError(f"{label}: expected set, got {type(value).__name__}")
-            for idx, item in enumerate(value):
-                _tython_check(item, spec[1], f"{label}[{idx}]", _seen)
+            for item in value:
+                _tython_check(item, spec[1], f"{label} element {item!r}", _seen)
             return
         if tag == "dict":
             if not isinstance(value, dict):

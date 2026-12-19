@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_assign_sub::{assign_subscript_val, assign_unpack, aug_binop, check_assign_subscript, inspect_class_attr};
+use crate::analysis::_assign_sub::{assign_subscript_val, assign_unpack, aug_binop, check_assign_subscript, check_del_typed_dict};
+use crate::analysis::_attr_resolve::inspect_class_attr;
 use crate::analysis::_flow_merge::narrow_assigned_type;
 use crate::analysis::_ops_check::check_bin_op;
 use crate::analysis::_scope_checks::check_not_const_rebind;
@@ -26,18 +27,7 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
     let empty_tp = BTreeSet::new();
     let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None));
     let mut narrowed_t = None;
-    let var_t = if let Some(val) = value
-    {
-        let val_t = check_expr(val, ctx, ann_t.as_ref());
-        if let Some(ref ann) = ann_t
-        {
-            if !is_assignable(&val_t, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&val_t), format_type(ann))); }
-            else { narrowed_t = narrow_assigned_type(ann, &val_t, &ctx.type_env); }
-            ann.clone()
-        }
-        else { val_t }
-    }
-    else { ann_t.unwrap_or(TType::Unknown) };
+    let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&vt), format_type(ann))); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
 
     if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
     ctx.var_types.insert(stmt.id, var_t.clone());
@@ -99,7 +89,7 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
     {
         (Some(op_s), Ok(val)) =>
         {
-            if ctx.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound before assignment")); }
+            if ctx.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound")); }
             let (cur_t, vt) = (ctx.lookup_var(id).unwrap_or_else(|| sym.ty.clone()), check_expr(val, ctx, None));
             let rt = aug_binop(op_s).map(|b| check_bin_op(b, &cur_t, &vt, val, val, ctx)).unwrap_or(TType::Unknown);
             if !is_assignable(&rt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", "Augmented assignment type mismatch"); }
@@ -121,6 +111,7 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
     };
     ctx.facts = drop_var_facts(&ctx.facts, id);
     if let Some(nt) = narrow_assigned_type(&sym.ty, &assigned_t, &ctx.type_env) { ctx.facts.var_types.insert(id.to_string(), nt); }
+    ctx.record_loop_write(id);
 }
 
 fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_t: &TType, dst_t: &TType, target: &Expr, label: &str, ctx: &mut CheckContext)
@@ -134,7 +125,7 @@ fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_
     if !is_assignable(&vt, dst_t, &ctx.type_env) { ctx.expr_error(span_e, "TY204", format!("{label} expects '{}'", format_type(dst_t))); }
 }
 
-fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, ctx: &mut CheckContext)
+pub(crate) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, ctx: &mut CheckContext)
 {
     let obj_t = resolve_type(&check_expr(obj_expr, ctx, None), &ctx.type_env);
     let bad = matches!(obj_t, TType::Never)
@@ -183,7 +174,8 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
             {
                 ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct)));
             }
-            if let ExprKind::Name(d) = &cont.kind { ctx.facts.dict_keys.remove(d); }
+            check_del_typed_dict(&ct, slice, target, ctx);
+            ctx.clear_dict_keys();
         }
         ExprKind::Attribute { value: obj, attr } =>
         {

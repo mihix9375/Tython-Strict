@@ -30,7 +30,7 @@ pub fn parse_case_header(
     else { (rest, None) };
 
     let mut c = TokCursor::new(pat_toks, filename, next_id, "Unexpected end of pattern");
-    let first = parse_as_pattern(&mut c)?;
+    let first = parse_seq_item(&mut c)?;
     let pat = if c.match_op(",")
     {
         let start = first.span;
@@ -42,6 +42,10 @@ pub fn parse_case_header(
         }
         let id = c.alloc();
         Pattern { id, span: start.to(c.prev_span()), kind: PatternKind::MatchSequence(items) }
+    }
+    else if matches!(first.kind, PatternKind::MatchStar(_))
+    {
+        return Err(vec![Diagnostic::error(filename, first.span.line, first.span.col, "TY001", "Starred pattern requires a sequence")]);
     }
     else { first };
 

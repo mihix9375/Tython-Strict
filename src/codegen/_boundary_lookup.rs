@@ -84,7 +84,7 @@ pub(super) fn collect_qualified_hints(node: &TypeNode, type_env: &TypeEnv, out: 
             for p in params { collect_qualified_hints(p, type_env, out); }
             collect_qualified_hints(ret, type_env, out);
         }
-        TypeNode::Literal { .. } | TypeNode::Ellipsis { .. } => {}
+        TypeNode::Literal { .. } | TypeNode::Ellipsis { .. } | TypeNode::EmptyTuple { .. } => {}
     }
 }
 

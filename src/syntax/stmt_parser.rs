@@ -2,12 +2,13 @@
 
 use crate::diagnostics::Diagnostic;
 use crate::syntax::_class_parser::parse_class_def;
-use crate::syntax::_ctrl_parser::{parse_for, parse_if, parse_try, parse_while};
+use crate::syntax::_ctrl_parser::{parse_for, parse_if, parse_while};
 use crate::syntax::_decl_parser::parse_interface;
 use crate::syntax::_func_parser::parse_func_def;
 use crate::syntax::_match_parser::{is_match_header, parse_match};
-use crate::syntax::_simple_stmt::parse_simple_stmt;
+use crate::syntax::_simple_stmt::parse_simple_stmts;
 use crate::syntax::_tok_cursor::MAX_NESTING_DEPTH;
+use crate::syntax::_try_parser::parse_try;
 use crate::syntax::_vis_decl::{split_visibility, with_private};
 use crate::syntax::_with_parser::parse_with;
 use crate::syntax::ast::{Expr, ModuleNode, NodeId, Stmt};
@@ -104,7 +105,7 @@ impl<'a> Parser<'a>
     pub fn parse_module(&mut self) -> Result<ModuleNode, Vec<Diagnostic>>
     {
         let mut body = Vec::new();
-        while !self.at_end() { body.push(self.parse_stmt()?); }
+        while !self.at_end() { body.extend(self.parse_stmts()?); }
         Ok(ModuleNode { body })
     }
 
@@ -114,7 +115,7 @@ impl<'a> Parser<'a>
         self.enter_depth(span)?;
         if !inline.is_empty()
         {
-            let res = parse_simple_stmt(self, inline).map(|s| vec![s]);
+            let res = parse_simple_stmts(self, inline);
             self.exit_depth();
             return res;
         }
@@ -122,9 +123,9 @@ impl<'a> Parser<'a>
         let mut stmts = Vec::new();
         while !self.consume_dedent()
         {
-            match self.parse_stmt()
+            match self.parse_stmts()
             {
-                Ok(s) => stmts.push(s),
+                Ok(ss) => stmts.extend(ss),
                 Err(e) => { self.exit_depth(); return Err(e); }
             }
         }
@@ -132,24 +133,24 @@ impl<'a> Parser<'a>
         Ok(stmts)
     }
 
-    pub fn parse_stmt(&mut self) -> Result<Stmt, Vec<Diagnostic>>
+    pub fn parse_stmts(&mut self) -> Result<Vec<Stmt>, Vec<Diagnostic>>
     {
         if !self.at_end() && !self.at_dedent() && self.peek_lexeme() == "@"
         {
-            return self.parse_decorated_stmt();
+            return self.parse_decorated_stmt().map(|s| vec![s]);
         }
         let line_toks = self.read_logical_line()?.to_vec();
         let span = line_toks[0].span;
         match line_toks[0].lexeme.as_str()
         {
-            "if" => parse_if(self, &line_toks, span),
-            "while" => parse_while(self, &line_toks, span),
-            "for" => parse_for(self, &line_toks, span),
-            "try" => parse_try(self, &line_toks, span),
-            "with" => parse_with(self, &line_toks, span),
-            "def" => parse_func_def(self, &line_toks, Vec::new(), false, span),
-            "class" => parse_class_def(self, &line_toks, Vec::new(), span),
-            _ => self.parse_other_stmt(&line_toks, Vec::new()),
+            "if" => parse_if(self, &line_toks, span).map(|s| vec![s]),
+            "while" => parse_while(self, &line_toks, span).map(|s| vec![s]),
+            "for" => parse_for(self, &line_toks, false, span).map(|s| vec![s]),
+            "try" => parse_try(self, &line_toks, span).map(|s| vec![s]),
+            "with" => parse_with(self, &line_toks, false, span).map(|s| vec![s]),
+            "def" => parse_func_def(self, &line_toks, Vec::new(), false, span).map(|s| vec![s]),
+            "class" => parse_class_def(self, &line_toks, Vec::new(), span).map(|s| vec![s]),
+            _ => self.parse_other_stmts(&line_toks, Vec::new()),
         }
     }
 
@@ -163,10 +164,10 @@ impl<'a> Parser<'a>
             decorators.push(parse_expr(&dec_toks[1..], self.filename, &mut self.next_id)?);
         }
         let line_toks = self.read_logical_line()?.to_vec();
-        self.parse_other_stmt(&line_toks, decorators)
+        Ok(self.parse_other_stmts(&line_toks, decorators)?.into_iter().next().unwrap())
     }
 
-    fn parse_other_stmt(&mut self, line_toks: &[Token], decorators: Vec<Expr>) -> Result<Stmt, Vec<Diagnostic>>
+    fn parse_other_stmts(&mut self, line_toks: &[Token], decorators: Vec<Expr>) -> Result<Vec<Stmt>, Vec<Diagnostic>>
     {
         let (vis, mod_toks) = split_visibility(line_toks);
         let is_priv = vis == Some("private");
@@ -174,23 +175,25 @@ impl<'a> Parser<'a>
         let kw = mod_toks[0].lexeme.as_str();
         if kw == "async" && mod_toks.get(1).is_some_and(|t| t.lexeme == "def")
         {
-            return Ok(with_private(parse_func_def(self, &mod_toks[1..], decorators, true, span)?, is_priv));
+            return Ok(vec![with_private(parse_func_def(self, &mod_toks[1..], decorators, true, span)?, is_priv)]);
         }
-        if kw == "def" { return Ok(with_private(parse_func_def(self, mod_toks, decorators, false, span)?, is_priv)); }
-        if kw == "class" { return Ok(with_private(parse_class_def(self, mod_toks, decorators, span)?, is_priv)); }
+        if vis.is_none() && decorators.is_empty() && kw == "async"
+        {
+            if mod_toks.get(1).is_some_and(|t| t.lexeme == "with") { return parse_with(self, &mod_toks[1..], true, span).map(|s| vec![s]); }
+            if mod_toks.get(1).is_some_and(|t| t.lexeme == "for") { return parse_for(self, &mod_toks[1..], true, span).map(|s| vec![s]); }
+        }
+        if kw == "def" { return Ok(vec![with_private(parse_func_def(self, mod_toks, decorators, false, span)?, is_priv)]); }
+        if kw == "class" { return Ok(vec![with_private(parse_class_def(self, mod_toks, decorators, span)?, is_priv)]); }
         if !decorators.is_empty() { return Err(self.err(span, "Decorators only apply to def or class")); }
         if kw == "interface" && mod_toks.get(1).is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)))
         {
-            return Ok(with_private(parse_interface(self, mod_toks, span)?, is_priv));
+            return Ok(vec![with_private(parse_interface(self, mod_toks, span)?, is_priv)]);
         }
         if vis.is_none()
         {
-            if is_match_header(line_toks) { return parse_match(self, line_toks, span); }
-            if matches!(kw, "elif" | "else" | "except" | "finally")
-            {
-                return Err(self.err(span, format!("Unexpected '{kw}' without matching header")));
-            }
+            if is_match_header(line_toks) { return parse_match(self, line_toks, span).map(|s| vec![s]); }
+            if matches!(kw, "elif" | "else" | "except" | "finally") { return Err(self.err(span, format!("Unexpected '{kw}' without matching header"))); }
         }
-        parse_simple_stmt(self, line_toks)
+        parse_simple_stmts(self, line_toks)
     }
 }

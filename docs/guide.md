@@ -7,6 +7,7 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
 * **Immutable / Typed Bindings (`const` / `let`)**
   * `const MAX = 10` (cannot be reassigned; emits `Final[int]`)
   * `let count: int = 0` (mutable within its declared type)
+  * A bare assignment (`x = ...`) inside a function rebinds an existing enclosing or module-level `let` variable (emitting `nonlocal` / `global` automatically). Use `let x = ...` to declare a new local variable; `for`, `with`, `except ... as`, and `match` targets bind locally unless declared `global` / `nonlocal`.
 * **Strict Primitive Separation & `unknown`**
   * `bool` is NOT assignable to `int` or `float`.
   * No implicit `Any`; unknown values must be typed as `unknown` and narrowed via `isinstance(...)` before use.
@@ -22,8 +23,9 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
   * `if x is None: return` and `if isinstance(x, T):` automatically narrow subsequent code.
   * `match` checks all tagged-union variants, `Literal`s, `bool`, and `None`, reporting `TY210` if incomplete.
 * **Safe Indexing, Unsupported Syntax & Forbidden Dynamic Calls**
-  * Generic `dict[K, V]` indexing and optional `TypedDict` keys require `key in d` narrowing or `.get()`.
-  * `eval`, `exec`, `setattr`, `getattr`, `globals`, `locals`, and bare `except:` are statically rejected, and generator `yield` / `yield from` is rejected with `TY001`.
+  * Generic `dict[K, V]` indexing and optional `TypedDict` keys require `key in d` narrowing or `.get()`. Active `key in d` facts are cleared on `del` and on any mutating or unknown call (because an alias or callee may delete the key).
+  * `eval`, `exec`, `setattr`, `getattr`, `globals`, `locals`, 3-arg `type()`, and bare `except:` are statically rejected (`TY301`/`TY302`).
+  * Generator `yield` / `yield from` and complex literals (e.g. `1.5j`) are not supported yet and are rejected with `TY001`.
 * **Runtime Boundary Protection (`@boundary`)**
   * `@boundary` generates standalone `_tython_check(...)` guards at function entry to validate untrusted Python callers at runtime.
 

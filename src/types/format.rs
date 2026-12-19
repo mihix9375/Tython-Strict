@@ -58,13 +58,18 @@ pub fn format_type(ty: &TType) -> String
         }
         TType::Func(fn_t) =>
         {
-            let args: Vec<String> = fn_t.params.iter().map(|p| format_type(&p.ty)).collect();
             let ret_s = if fn_t.is_async { format!("Awaitable[{}]", format_type(&fn_t.ret)) }
             else { format_type(&fn_t.ret) };
+            if fn_t.any_params { return format!("Callable[..., {ret_s}]"); }
+            let args: Vec<String> = fn_t.params.iter().map(|p| format_type(&p.ty)).collect();
             format!("Callable[[{}], {ret_s}]", args.join(", "))
         }
         TType::Interface(i) => i.name.clone(),
-        TType::Class(c) => c.name.clone(),
+        TType::Class(c) =>
+        {
+            if c.type_args.is_empty() { c.name.clone() }
+            else { format!("{}[{}]", c.name, c.type_args.iter().map(format_type).collect::<Vec<_>>().join(", ")) }
+        }
         TType::Module(m) => format!("module {:?}", m.name),
         TType::Super(name) => format!("super[{name}]"),
     }
