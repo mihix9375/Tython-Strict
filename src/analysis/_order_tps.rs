@@ -177,7 +177,7 @@ pub(crate) fn check_orderable_tps(
         {
             let is_obj = matches!(arg_t, crate::types::typesys::TType::TypeRef(n) if n == "object");
             let res_a = crate::types::subtyping::resolve_type(arg_t, &ctx.type_env);
-            if (is_obj || !matches!(res_a, crate::types::typesys::TType::Never | crate::types::typesys::TType::Unknown | crate::types::typesys::TType::TypeVar { .. }))
+            if !matches!(res_a, crate::types::typesys::TType::Never | crate::types::typesys::TType::TypeVar { .. })
                 && !crate::analysis::_cmp_check::is_self_orderable(&res_a, &ctx.type_env)
             {
                 let disp = if is_obj { arg_t } else { &res_a };

@@ -57,7 +57,9 @@ pub(crate) fn join_facts(fa: &NarrowFacts, fb: &NarrowFacts, ctx: &CheckContext)
         let Some(sym) = ctx.scopes.lookup(ctx.scope, name) else { continue; };
         let ta = fa.var_types.get(name).cloned().unwrap_or_else(|| sym.ty.clone());
         let tb = fb.var_types.get(name).cloned().unwrap_or_else(|| sym.ty.clone());
-        let joined = make_union(vec![ta, tb]);
+        let joined = if ta == sym.ty && is_assignable(&tb, &sym.ty, &ctx.type_env) { sym.ty.clone() }
+            else if tb == sym.ty && is_assignable(&ta, &sym.ty, &ctx.type_env) { sym.ty.clone() }
+            else { make_union(vec![ta, tb]) };
         if joined != sym.ty { var_types.insert(name.clone(), joined); }
     }
     let mut dict_keys = HashMap::new();
@@ -71,6 +73,17 @@ pub(crate) fn join_facts(fa: &NarrowFacts, fb: &NarrowFacts, ctx: &CheckContext)
         }
     }
     NarrowFacts { var_types, dict_keys }
+}
+
+/// Intersect `surviving` facts with `after` so runtime invalidations in sub-expressions persist.
+pub(crate) fn intersect_surviving_facts(surviving: &mut NarrowFacts, after: &NarrowFacts)
+{
+    surviving.var_types.retain(|k, pv| after.var_types.get(k) == Some(pv));
+    surviving.dict_keys.retain(|d, pks| match after.dict_keys.get(d)
+    {
+        Some(aks) => { pks.retain(|k| aks.contains(k)); !pks.is_empty() }
+        None => false,
+    });
 }
 
 /// Join both `NarrowFacts` and `unassigned` across two branches.

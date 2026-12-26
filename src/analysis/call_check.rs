@@ -102,7 +102,7 @@ fn dispatch_callee(
         },
         TType::Class(_) | TType::Interface(_) => check_instance_call(callee_t, call, args, keywords, ctx),
         TType::Func(fn_t) => check_func_args(fn_t, call, args, keywords, ctx),
-        TType::Union(ms) => make_union(ms.iter().map(|m| dispatch_callee(m, call, args, keywords, ctx, expected)).collect()),
+        TType::Union(ms) => make_union(ms.iter().map(|m| dispatch_callee(&resolve_type(m, &ctx.type_env), call, args, keywords, ctx, expected)).collect()),
         _ =>
         {
             for a in args { check_expr(a, ctx, None); }

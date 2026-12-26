@@ -3,11 +3,10 @@
 use crate::analysis::_flow_merge::{filter_flow_to_scope, join_flow, save_flow, FlowState};
 use crate::analysis::_match_patterns::{analyze_pattern, covers_all_int, strip_covered_int};
 use crate::analysis::_scope_checks::check_not_const_rebind;
-use crate::analysis::builtins::resolve_type_expr;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::module_loader::ModuleLoader;
-use crate::analysis::narrowing::{block_terminates_with_never, combine_facts, extract_narrowing};
+use crate::analysis::narrowing::{block_terminates_with_never, combine_facts, extract_narrowing_ctx};
 use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::stmt_check::check_block;
 use crate::syntax::ast::{ExprKind, Stmt, StmtKind};
@@ -51,7 +50,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
             if let Some(guard) = &case.guard
             {
                 check_expr(guard, c, None);
-                let (tf, _) = extract_narrowing(guard, &|n| c.lookup_var(n), &|e| resolve_type_expr(e, c), &c.type_env);
+                let (tf, _) = extract_narrowing_ctx(guard, c);
                 c.facts = combine_facts(&c.facts, &tf);
             }
             check_block(&case.body, c, loader);

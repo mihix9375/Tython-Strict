@@ -8,6 +8,7 @@ mod _builtin_calls;
 mod _call_args;
 mod _call_extra;
 mod _call_fresh;
+mod _call_inval_ext;
 mod _c3_mro;
 mod _closure_flow;
 mod _closure_inval;
