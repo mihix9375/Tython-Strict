@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::_closure_flow::WriteValKind;
 use crate::analysis::_init_methods::collect_class_method_reads;
-use crate::analysis::_dict_mutators::collect_fn_dict_mutators;
+use crate::analysis::_dunder_deps::collect_fn_dict_mutators;
 use crate::analysis::_order_extra::collect_global_writes;
 use crate::analysis::_order_refs::{build_param_classes, collect_block_refs, RefEnv};
 use crate::analysis::_scope_checks::collect_fn_local_decls;
@@ -59,19 +59,12 @@ impl ModuleDeps
     {
         let mut out = Self::default();
         scan_top_names(&module.body, &mut out.top_names);
-        for stmt in &module.body
-        {
-            if let StmtKind::ClassDef { name: cls, bases, .. } = &stmt.kind
-            {
-                let bs: Vec<String> = bases.iter().filter_map(|b| match &b.kind { ExprKind::Name(n) if n != "object" && n != "Generic" => Some(n.clone()), _ => None }).collect();
-                out.class_bases.insert(cls.clone(), bs);
-            }
-        }
+        crate::analysis::_order_extra::scan_class_bases(&module.body, &mut out.class_bases);
         scan_deps_stmts(&module.body, &mut out);
         let (gm, fgw) = collect_global_writes(module);
         out.global_mutated = gm;
         out.fn_global_writes = fgw;
-        let (dm, oc) = collect_fn_dict_mutators(module, &out.fn_deps);
+        let (dm, oc) = collect_fn_dict_mutators(module, &out);
         out.fn_dict_mutators = dm;
         out.fn_opaque_callers = oc;
         let (mr, mc) = collect_class_method_reads(module);

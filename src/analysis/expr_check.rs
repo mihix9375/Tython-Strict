@@ -82,7 +82,7 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::RawPyStr(_) => TType::str(),
         ExprKind::Bytes(b) => if lit { TType::Literal(LiteralVal::Bytes(b.clone())) } else { TType::bytes() },
         ExprKind::Name(id) => check_name(id, expr, ctx),
-        ExprKind::FString { parts } => { for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { check_expr(sub, ctx, None); } } TType::str() }
+        ExprKind::FString { parts } => { for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::_implicit_inval::invalidate_fstring_interp(&st, ctx); } } TType::str() }
         ExprKind::Unary { op: UnaryOp::Neg, operand } if lit =>
         {
             if let ExprKind::Int(s) = &operand.kind { ctx.expr_types.insert(operand.id, s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int())); return format!("-{s}").parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()); }
@@ -140,14 +140,16 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 
 fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TType
 {
-    let prev = ctx.facts.clone();
-    let mut surviving = prev.clone();
+    let mut surviving = ctx.facts.clone();
     let is_and = op == BoolOpKind::And;
     let mut vts = Vec::with_capacity(values.len());
     for (idx, val) in values.iter().enumerate()
     {
-        vts.push(check_expr(val, ctx, None));
-        crate::analysis::_flow_merge::intersect_surviving_facts(&mut surviving, &ctx.facts);
+        let step_start = ctx.facts.clone();
+        let vt = check_expr(val, ctx, None);
+        if idx + 1 < values.len() { crate::analysis::_order_check_ext::check_truthy(&vt, val, ctx); }
+        vts.push(vt);
+        crate::analysis::_flow_merge::retain_unmutated_facts(&mut surviving, &step_start, &ctx.facts);
         if idx + 1 < values.len()
         {
             let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(val, ctx);
@@ -180,15 +182,17 @@ fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, 
     let tt = check_expr(test, ctx, None);
     crate::analysis::_order_check_ext::check_truthy(&tt, test, ctx);
     let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
-    let prev = ctx.facts.clone();
-    ctx.facts = combine_facts(&prev, &tf);
+    let mut prev = ctx.facts.clone();
+    let start_a = combine_facts(&prev, &tf);
+    ctx.facts = start_a.clone();
     let t_a = check_expr(body, ctx, expected);
-    let (vt_a, dk_a) = (ctx.facts.var_types.clone(), ctx.facts.dict_keys.clone());
-    ctx.facts = combine_facts(&prev, &ef);
+    let end_a = ctx.facts.clone();
+    let start_b = combine_facts(&prev, &ef);
+    ctx.facts = start_b.clone();
     let t_b = check_expr(orelse, ctx, expected);
-    let (vt_b, dk_b) = (ctx.facts.var_types.clone(), ctx.facts.dict_keys.clone());
+    let end_b = ctx.facts.clone();
+    crate::analysis::_flow_merge::retain_unmutated_facts(&mut prev, &start_a, &end_a);
+    crate::analysis::_flow_merge::retain_unmutated_facts(&mut prev, &start_b, &end_b);
     ctx.facts = prev;
-    ctx.facts.var_types.retain(|k, pv| vt_a.get(k) == Some(pv) && vt_b.get(k) == Some(pv));
-    ctx.facts.dict_keys.retain(|d, keys| if let (Some(ka), Some(kb)) = (dk_a.get(d), dk_b.get(d)) { keys.retain(|k| ka.contains(k) && kb.contains(k)); !keys.is_empty() } else { false });
     make_union(vec![t_a, t_b])
 }

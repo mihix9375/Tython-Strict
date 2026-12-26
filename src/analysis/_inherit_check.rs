@@ -125,6 +125,15 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
                 ctx.span_error(sp, "TY204", format!("Property '{}' in '{}' incompatible with base property", cp.name, cls.name));
             }
         }
+        if let Some(pf) = base_b.attrs.get(&cp.name)
+        {
+            if !pf.is_private && cp.is_private { ctx.span_error(sp, "TY211", format!("Cannot override public field '{}' as private property", cp.name)); }
+            let set_ok = cp.has_setter && is_assignable(&pf.ty, cp.setter_ty.as_ref().unwrap_or(&cp.ty), &ctx.type_env);
+            if !is_assignable(&cp.ty, &pf.ty, &ctx.type_env) || (!pf.is_private && !cls.is_frozen && !set_ok)
+            {
+                ctx.span_error(sp, "TY204", format!("Property '{}' in '{}' incompatible with mutable base field", cp.name, cls.name));
+            }
+        }
     }
     check_interface_bases(stmt.span, cls, ctx);
 }

@@ -52,6 +52,7 @@ pub(super) fn check_abs_dunder(ty: &TType, arg_expr: &crate::syntax::ast::Expr, 
     let m = crate::analysis::_dunder_ops::lookup_dunder(ty, "__abs__", &ctx.type_env)?;
     crate::analysis::_order_check::check_member_order(ty, "__abs__", arg_expr.span, ctx);
     if !crate::analysis::_dunder_ops::dunder_arity_ok(&m, 0) { ctx.expr_error(arg_expr, "TY204", "Method '__abs__' must not require arguments"); return Some(TType::Never); }
+    crate::analysis::_call_inval_ext::invalidate_property_access(ty, "__abs__", ctx);
     let ret = *m.ret;
     Some(match (ty, &ret) { (TType::Class(c), TType::TypeRef(r)) if r == &c.name => ty.clone(), _ => ret })
 }
@@ -77,6 +78,7 @@ pub(super) fn check_sum_dunder(elem: &TType, start_t: Option<&TType>, arg_expr: 
         let radd_ok = lookup_dunder(elem, "__radd__", &ctx.type_env).is_some_and(|rm| rm.params.first().is_some_and(|p0| is_assignable(&TType::int(), &p0.ty, &ctx.type_env)));
         if !radd_ok { return None; }
     }
+    crate::analysis::_implicit_inval::invalidate_dunders_if_defined(elem, &["__add__", "__radd__"], ctx);
     let ret = *add_m.ret;
     Some(match (elem, &ret) { (TType::Class(c), TType::TypeRef(r)) if r == &c.name => elem.clone(), _ => ret })
 }

@@ -42,8 +42,8 @@ fn handle_sym_ref(n: &str, has_cls_gl: bool, gl: &mut Vec<String>, all: &mut boo
     {
         if let TType::Class(cls) = resolve_type(&inner, &ctx.type_env)
         {
-            if is_local { *all = true; }
-            else if let Some(k) = find_dep_key(&format!("{}.__init__", cls.name), &ctx.module_deps) { gl.push(k); }
+            if is_local || !crate::analysis::_order_extra::is_fully_local_class(&cls.name, &ctx.module_deps) { *all = true; }
+            else { for h in ["__init__", "__post_init__"] { if let Some(k) = find_dep_key(&format!("{}.{h}", cls.name), &ctx.module_deps) { gl.push(k); } } }
             return;
         }
     }
@@ -78,6 +78,17 @@ pub(crate) fn invalidate_call_vars_on_facts(
     let mut dropped = apply_nl_inval(&nl_entries, &mut gl_entries, &mut unknown_cb, has_cls_gl, var_types, ctx);
     dropped.extend(apply_gl_inval_on_facts(&gl_entries, unknown_cb, var_types, ctx));
     dropped
+}
+
+/// Conservatively drop all dict keys and incompatible `nonlocal`/global vars (e.g. lazy iterator consumption).
+pub(crate) fn invalidate_all_nl_gl(ctx: &mut CheckContext)
+{
+    ctx.facts.dict_keys.clear();
+    let mut vt = std::mem::take(&mut ctx.facts.var_types);
+    let mut dropped = apply_nl_inval(&[], &mut Vec::new(), &mut true, true, &mut vt, ctx);
+    dropped.extend(apply_gl_inval_on_facts(&[], true, &mut vt, ctx));
+    ctx.facts.var_types = vt;
+    for v in dropped { ctx.record_loop_write(&v); }
 }
 
 /// Apply precise `nonlocal`/global invalidation and closure unbound checks at a call site (`#224`, `#225`, `#227`, `#252`).

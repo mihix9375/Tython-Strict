@@ -89,10 +89,13 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
         {
             if let (Some(lr), Some(rr)) = (check_usable(&prev_t, expr, ctx, "compare"), check_usable(&comp_t, comp, ctx, "compare"))
             {
+                let (fwd, rev) = match op { CmpOp::Lt => ("__lt__", "__gt__"), CmpOp::LtE => ("__le__", "__ge__"), CmpOp::Gt => ("__gt__", "__lt__"), _ => ("__ge__", "__le__") };
                 let ok = flatten_members(&lr).iter().all(|lm| flatten_members(&rr).iter().all(|rm|
                     can_order_pair(lm, rm, &ctx.type_env) || check_order_dunder(*op, lm, rm, &ctx.type_env)
                 ));
                 if !ok { ctx.expr_error(expr, "TY204", format!("Cannot compare '{}' and '{}'", format_type(&lr), format_type(&rr))); }
+                crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&lr, &[fwd], ctx);
+                crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&rr, &[rev], ctx);
             }
         }
         else if matches!(op, CmpOp::In | CmpOp::NotIn) { check_membership(&prev_t, &comp_t, comp, expr, ctx); }
@@ -105,6 +108,9 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
                 crate::analysis::_order_check::check_member_order(&prev_t, "__ne__", expr.span, ctx);
                 crate::analysis::_order_check::check_member_order(&comp_t, "__ne__", expr.span, ctx);
             }
+            let eq_ds: &[&str] = if *op == CmpOp::Eq { &["__eq__"] } else { &["__ne__", "__eq__"] };
+            crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&prev_t, eq_ds, ctx);
+            crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&comp_t, eq_ds, ctx);
         }
         prev_t = comp_t;
     }
@@ -145,6 +151,7 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                 if let Some(m) = b.methods.get("__contains__")
                 {
                     crate::analysis::_order_check::check_member_order(&nom, "__contains__", expr.span, ctx);
+                    crate::analysis::_call_inval_ext::invalidate_property_access(&nom, "__contains__", ctx);
                     let s = strip_self_for(m, b.static_methods.contains("__contains__"));
                     if !dunder_arity_ok(&s, 1) { ctx.expr_error(expr, "TY204", format!("'{}' __contains__ must accept 1 argument", format_type(&nom))); }
                     else if !s.any_params && !matches!(lr, TType::Never | TType::Unknown)
@@ -156,6 +163,7 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                     }
                 }
                 else if !b.methods.contains_key("__iter__") { ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&nom))); }
+                else { crate::analysis::_implicit_inval::invalidate_iter_access(&nom, comp, false, ctx); }
             }
             other =>
             {

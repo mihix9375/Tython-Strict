@@ -12,9 +12,7 @@ use crate::analysis::_flow_merge::{
 use crate::analysis::check_ctx::{CheckContext, LoopFrame};
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::module_loader::ModuleLoader;
-use crate::analysis::narrowing::{
-    block_terminates_with_never, combine_facts, contains_break, NarrowFacts,
-};
+use crate::analysis::narrowing::{block_terminates_with_never, combine_facts, NarrowFacts};
 use crate::analysis::scope::ScopeId;
 use crate::analysis::stmt_check::check_block;
 use crate::syntax::ast::{ExprKind, Stmt, StmtKind};
@@ -42,6 +40,17 @@ fn join_flows_opt(flows: &[FlowState], ctx: &CheckContext) -> Option<FlowState>
 {
     let (first, rest) = flows.split_first()?;
     Some(rest.iter().fold(first.clone(), |acc, f| join_flow(&acc, f, ctx)))
+}
+
+fn merge_loop_exits(
+    norm: FlowState, breaks: &[FlowState], orelse: &[Stmt], base_un: &HashSet<String>,
+    inf_loop: bool, ctx: &mut CheckContext, loader: &mut ModuleLoader,
+) -> FlowState
+{
+    let brk_opt = join_flows_opt(breaks, ctx);
+    if inf_loop { return brk_opt.unwrap_or(norm); }
+    let base_exit = if orelse.is_empty() { norm } else { run_branch(orelse, norm.facts, &norm.unassigned, base_un, ctx, loader) };
+    match brk_opt { Some(bm) => join_flow(&base_exit, &bm, ctx), None => base_exit }
 }
 
 /// Check `if`/`elif`/`else` branches with block scoping, sound merging, and decl hoisting (`#159`).
@@ -110,26 +119,11 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     let test_inv = invalidate_mutations(std::slice::from_ref(stmt), &[], &base.facts);
     let mut post_facts = join_facts(&final_body_facts, &test_inv, ctx);
     for (k, v) in &final_body_facts.var_types { post_facts.var_types.entry(k.clone()).or_insert_with(|| v.clone()); }
-    let has_brk = contains_break(body);
-    let mut out_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
-    let mut out_facts = if !has_brk { combine_facts(&post_facts, &exit_ef) } else { post_facts };
-    for bf in &final_breaks { for k in &bf.unassigned { out_un.insert(k.clone()); out_facts.var_types.remove(k); } }
-    if matches!(test.kind, ExprKind::Bool(true))
-    {
-        if let Some(bm) = join_flows_opt(&final_breaks, ctx) { out_facts = bm.facts; out_un = bm.unassigned; }
-    }
-    else if !orelse.is_empty()
-    {
-        let else_exit = run_branch(orelse, out_facts.clone(), &out_un, &base.unassigned, ctx, loader);
-        if has_brk
-        {
-            let bm = join_flows_opt(&final_breaks, ctx).unwrap_or(FlowState { facts: out_facts, unassigned: out_un.clone() });
-            out_facts = join_facts(&bm.facts, &else_exit.facts, ctx); out_un = bm.unassigned.union(&else_exit.unassigned).cloned().collect();
-        }
-        else { out_facts = else_exit.facts; out_un = else_exit.unassigned; }
-    }
-    ctx.unassigned = out_un;
-    ctx.facts = out_facts;
+    let norm_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
+    let norm = FlowState { facts: combine_facts(&post_facts, &exit_ef), unassigned: norm_un };
+    let out = merge_loop_exits(norm, &final_breaks, orelse, &base.unassigned, matches!(test.kind, ExprKind::Bool(true)), ctx, loader);
+    ctx.unassigned = out.unassigned;
+    ctx.facts = out.facts;
 }
 
 /// Check `for` / `async for` loop iterable, target scoping, body, and `else` (`#151`, `#156`).
@@ -141,7 +135,7 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     let elem_t = if *is_async { crate::analysis::_order_check_ext::async_iter_elem_type(&iter_t, iter_expr, ctx) } else { iter_elem_type(&iter_t, iter_expr, ctx) };
     let base = save_flow(ctx);
     let (mut loop_facts, mut loop_un, diag_mark) = (base.facts.clone(), base.unassigned.clone(), ctx.diagnostics.len());
-    let (mut final_un, mut final_breaks, mut last_scope) = (loop_un.clone(), Vec::new(), None);
+    let (mut final_un, mut final_raw_breaks, mut last_scope) = (loop_un.clone(), Vec::new(), None);
     for _ in 0..3
     {
         ctx.diagnostics.truncate(diag_mark);
@@ -162,13 +156,13 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         if !body_term { next_un.extend(filtered.unassigned.iter().cloned()); }
         next_un.extend(frame.continue_unassigned.into_iter().filter(|k| ctx.scopes.lookup(ctx.scope, k).is_some()));
         final_un = next_un.clone(); last_scope = Some(loop_scope);
-        final_breaks = frame.break_flows.into_iter().map(|bf| filter_flow_to_scope(bf, loop_scope, &base.unassigned, ctx)).collect();
+        final_raw_breaks = frame.break_flows;
         let (widened, changed) = widen_loop_facts(&loop_facts, &filtered.facts, &frame.written, ctx);
         let un_changed = next_un != loop_un;
         if !changed && !un_changed { loop_facts = widened; break; }
         loop_facts = widened; loop_un = next_un;
     }
-    let mut out_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
+    let mut norm_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
     if let Some(ls) = last_scope
     {
         let mut tnames = HashSet::new();
@@ -176,22 +170,18 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         let non_empty = crate::analysis::_order_extra::is_statically_non_empty(iter_expr);
         for tn in tnames
         {
-            if let Some(sym) = ctx.scopes.lookup_local(ls, &tn).cloned() { if ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, &tn).is_none() { ctx.scopes.define(ctx.scope, sym); if !ctx.in_func { ctx.runtime_defined.insert(tn.clone()); } if !non_empty { out_un.insert(tn); } } }
+            if let Some(sym) = ctx.scopes.lookup_local(ls, &tn).cloned() { if ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, &tn).is_none() { ctx.scopes.define(ctx.scope, sym); if !ctx.in_func { ctx.runtime_defined.insert(tn.clone()); } if !non_empty { norm_un.insert(tn); } } }
         }
     }
     let mut post_facts = invalidate_mutations(body, &[target], &loop_facts);
     for (k, v) in &loop_facts.var_types { post_facts.var_types.entry(k.clone()).or_insert_with(|| v.clone()); }
-    for bf in &final_breaks { for k in &bf.unassigned { out_un.insert(k.clone()); post_facts.var_types.remove(k); } }
-    if !orelse.is_empty()
+    let final_breaks: Vec<FlowState> = match last_scope
     {
-        let else_exit = run_branch(orelse, post_facts.clone(), &out_un, &base.unassigned, ctx, loader);
-        if contains_break(body)
-        {
-            let bm = join_flows_opt(&final_breaks, ctx).unwrap_or(FlowState { facts: post_facts, unassigned: out_un.clone() });
-            post_facts = join_facts(&bm.facts, &else_exit.facts, ctx); out_un = bm.unassigned.union(&else_exit.unassigned).cloned().collect();
-        }
-        else { post_facts = else_exit.facts; out_un = else_exit.unassigned; }
-    }
-    ctx.unassigned = out_un;
-    ctx.facts = post_facts;
+        Some(ls) => final_raw_breaks.into_iter().map(|bf| filter_flow_to_scope(bf, ls, &base.unassigned, ctx)).collect(),
+        None => Vec::new(),
+    };
+    let norm = FlowState { facts: post_facts, unassigned: norm_un };
+    let out = merge_loop_exits(norm, &final_breaks, orelse, &base.unassigned, false, ctx, loader);
+    ctx.unassigned = out.unassigned;
+    ctx.facts = out.facts;
 }

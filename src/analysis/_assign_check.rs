@@ -144,6 +144,7 @@ pub(crate) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
         if !prop.has_setter { ctx.expr_error(target, "TY204", format!("Property '{attr}' has no setter")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
         let set_t = prop.setter_ty.as_ref().unwrap_or(&prop.ty);
         check_rhs_assign(rhs, op, &prop.ty, set_t, target, &format!("Property '{attr}'"), ctx);
+        crate::analysis::_call_inval_ext::invalidate_property_access(&obj_t, attr, ctx);
         return;
     }
     let attr_t = resolve_attribute(&obj_t, attr, target, ctx);
@@ -183,13 +184,14 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
                 ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct)));
             }
             check_del_typed_dict(&ct, slice, target, ctx);
-            ctx.clear_dict_keys();
+            let mut dk = std::mem::take(&mut ctx.facts.dict_keys); dk.retain(|d, _| !crate::analysis::_implicit_inval::dict_var_may_alias(&ct, cont, d, ctx)); ctx.facts.dict_keys = dk;
         }
         ExprKind::Attribute { value: obj, attr } =>
         {
             let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env);
-            if inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new()).0 { ctx.expr_error(target, "TY204", format!("Cannot delete field '{attr}' of frozen dataclass")); }
-            else { resolve_attribute(&ot, attr, target, ctx); }
+            let (frz, prop) = inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new());
+            if frz { ctx.expr_error(target, "TY204", format!("Cannot delete field '{attr}' of frozen dataclass")); }
+            else { resolve_attribute(&ot, attr, target, ctx); if prop.is_some() { crate::analysis::_call_inval_ext::invalidate_property_access(&ot, attr, ctx); } }
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => for e in es { check_del_target(e, ctx); },
         _ => ctx.expr_error(target, "TY204", "Invalid del target"),

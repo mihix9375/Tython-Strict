@@ -131,6 +131,17 @@ pub fn collect_public_members(
     (attrs_map.into_values().collect(), methods)
 }
 
+fn field_unwritable(ty: &TType, df: &FieldSpec, frozen_inh: bool, env: &TypeEnv, seen: &mut BTreeSet<String>, visited: &mut VisitedSet) -> Option<bool>
+{
+    let TType::Class(c) = resolve_type(ty, env) else { return None; };
+    if !seen.insert(c.name.clone()) { return None; }
+    let frz = frozen_inh || c.is_frozen;
+    if let Some(p) = c.properties.iter().find(|p| !p.is_private && p.name == df.name) { return Some(!p.has_setter || !is_assignable_inner(&df.ty, p.setter_ty.as_ref().unwrap_or(&p.ty), env, visited)); }
+    if c.attrs.iter().any(|f| !f.is_private && f.name == df.name) { return Some(frz); }
+    let bases = if !c.base_types.is_empty() { c.base_types } else { c.bases.into_iter().map(TType::TypeRef).collect() };
+    bases.iter().find_map(|bt| field_unwritable(bt, df, frz, env, seen, visited))
+}
+
 /// Check structural conformance of a `ClassType` or `InterfaceType` to an `InterfaceType`.
 pub fn interface_assignable(
     src: &TType,
@@ -143,6 +154,7 @@ pub fn interface_assignable(
     let (src_attrs_map, src_methods, src_statics) = collect_public_members_full(src, env, &mut seen);
     let src_attrs: Vec<FieldSpec> = src_attrs_map.into_values().collect();
     if !fields_assignable(&src_attrs, &dst.attrs, false, env, visited) { return false; }
+    if dst.attrs.iter().any(|df| field_unwritable(src, df, false, env, &mut BTreeSet::new(), visited) == Some(true)) { return false; }
     for (m_name, dm_fn) in &dst.methods
     {
         let Some(sm_fn) = src_methods.get(m_name) else { return false; };

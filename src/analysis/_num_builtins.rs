@@ -153,7 +153,7 @@ fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
         TType::Iterator(e) => *e,
         other @ (TType::Class(_) | TType::Interface(_)) => match crate::analysis::_dunder_ops::lookup_dunder(&other, "__next__", &ctx.type_env)
         {
-            Some(nf) => *nf.ret,
+            Some(nf) => { crate::analysis::_order_check::check_member_order(&other, "__next__", args[0].span, ctx); crate::analysis::_call_inval_ext::invalidate_property_access(&other, "__next__", ctx); *nf.ret }
             None => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
         },
         other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
