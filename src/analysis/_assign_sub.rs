@@ -145,15 +145,27 @@ pub(crate) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
         }
         else if elems.len() == elts.len() { elems.clone() }
         else { ctx.span_error(span, "TY204", format!("Expected {} values to unpack, got {}", elts.len(), elems.len())); vec![TType::Unknown; elts.len()] },
-        TType::List(e) | TType::Set(e) | TType::Iterable(e) | TType::Iterator(e) | TType::DictView(e) =>
+        TType::Never => vec![TType::Never; elts.len()],
+        TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::DictView(e) =>
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect(),
+        TType::Iterable(e) | TType::Iterator(e) =>
+        {
+            crate::analysis::_implicit_inval::invalidate_iter_access(&res, val_expr, false, ctx);
+            elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect()
+        }
         TType::Tuple { elems, variadic: true } =>
         {
             let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) };
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
         }
         TType::Range => elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(TType::int())) } else { TType::int() }).collect(),
-        _ => vec![TType::Unknown; elts.len()],
+        TType::Union(ms) if star_i.is_none() && !ms.is_empty() && ms.iter().all(|m| matches!(resolve_type(m, &ctx.type_env), TType::Tuple { elems, variadic: false } if elems.len() == elts.len())) =>
+            (0..elts.len()).map(|i| make_union(ms.iter().filter_map(|m| if let TType::Tuple { elems, .. } = resolve_type(m, &ctx.type_env) { elems.get(i).cloned() } else { None }).collect())).collect(),
+        _ =>
+        {
+            let u = crate::analysis::_builtin_calls::iter_elem_type(&res, val_expr, ctx);
+            elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
+        }
     };
     for (sub, et) in elts.iter().zip(elem_ts.iter())
     {

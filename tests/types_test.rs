@@ -159,9 +159,15 @@ fn test_mro_diamond_base_types_property_and_static_method()
     sub_gen.base_types.push(TType::Class(gen_base));
     assert!(is_assignable(&TType::Class(sub_gen), &TType::Interface(str_iface.clone()), &env));
 
-    let mut prop_cls = make_class("PropCls");
-    prop_cls.properties.push(PropertySpec { name: "val".into(), ty: TType::str(), has_setter: false, setter_ty: None, is_private: false });
-    assert!(is_assignable(&TType::Class(prop_cls), &TType::Interface(str_iface), &env));
+    let mut ro_prop_cls = make_class("ReadOnlyPropCls");
+    ro_prop_cls.properties.push(PropertySpec { name: "val".into(), ty: TType::str(), has_setter: false, setter_ty: None, is_private: false });
+    let (pub_fields, _) = tython::types::struct_sub::collect_public_members(&TType::Class(ro_prop_cls.clone()), &env, &mut std::collections::BTreeSet::new());
+    assert!(pub_fields.iter().any(|f| f.name == "val"));
+    assert!(!is_assignable(&TType::Class(ro_prop_cls), &TType::Interface(str_iface.clone()), &env));
+
+    let mut rw_prop_cls = make_class("ReadWritePropCls");
+    rw_prop_cls.properties.push(PropertySpec { name: "val".into(), ty: TType::str(), has_setter: true, setter_ty: Some(TType::str()), is_private: false });
+    assert!(is_assignable(&TType::Class(rw_prop_cls), &TType::Interface(str_iface), &env));
 
     let mut stat_cls = make_class("StatCls");
     stat_cls.methods.push(("run".into(), make_fn(vec![ParamType::new("self", TType::int(), false)], TType::int(), false)));

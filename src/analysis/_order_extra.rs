@@ -1,9 +1,48 @@
 //! Global-write tracking, call-site invalidation, nested nonlocal scan, and static non-empty check (`#192`, `#193`, `#213`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::_closure_flow::{merge_write_kind, write_kind_of_expr, WriteValKind};
+use crate::analysis::_order_check::ModuleDeps;
+use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::syntax::ast::{Expr, ExprKind, ModuleNode, Stmt, StmtKind};
+
+/// Collect local class definitions and their base names (including generic bases like `Base[T]`).
+pub(super) fn scan_class_bases(stmts: &[Stmt], out: &mut HashMap<String, Vec<String>>)
+{
+    for stmt in stmts
+    {
+        match &stmt.kind
+        {
+            StmtKind::ClassDef { name: cls, bases, .. } =>
+            {
+                let bs: Vec<String> = bases.iter().filter_map(|b| match &b.kind { ExprKind::Name(n) if n != "object" && n != "Generic" => Some(n.clone()), ExprKind::Subscript { value, .. } => match &value.kind { ExprKind::Name(n) if n != "object" && n != "Generic" => Some(n.clone()), _ => None }, _ => None }).collect();
+                out.insert(cls.clone(), bs);
+            }
+            StmtKind::If { body, orelse, .. } => { scan_class_bases(body, out); scan_class_bases(orelse, out); }
+            _ => {}
+        }
+    }
+}
+
+/// Return `true` only if `cls` and all of its transitive bases are defined locally or built-in exceptions.
+pub(crate) fn is_fully_local_class(cls: &str, deps: &ModuleDeps) -> bool
+{
+    if !deps.class_bases.contains_key(cls) { return false; }
+    let (mut vis, mut q) = (HashSet::new(), VecDeque::from([cls.to_string()]));
+    while let Some(cur) = q.pop_front()
+    {
+        if !vis.insert(cur.clone()) { continue; }
+        let Some(bases) = deps.class_bases.get(&cur) else { return false; };
+        for b in bases
+        {
+            if matches!(b.as_str(), "object" | "Exception" | "BaseException") || EXCEPTION_NAMES.contains(&b.as_str()) { continue; }
+            if !deps.class_bases.contains_key(b) { return false; }
+            q.push_back(b.clone());
+        }
+    }
+    true
+}
 
 fn collect_top_lets(stmts: &[Stmt], out: &mut HashSet<String>)
 {
@@ -24,19 +63,8 @@ fn collect_top_writers(stmts: &[Stmt], top_lets: &HashSet<String>, all: &mut Has
     {
         match &s.kind
         {
-            StmtKind::FuncDef { name, params, body, .. } =>
-            {
-                let ws = collect_fn_globals(params, body, top_lets);
-                if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(name.clone(), ws); }
-            }
-            StmtKind::ClassDef { name: cls, methods, .. } => for m in methods
-            {
-                if let StmtKind::FuncDef { name: mn, params, body, .. } = &m.kind
-                {
-                    let ws = collect_fn_globals(params, body, top_lets);
-                    if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(format!("{cls}.{mn}"), ws); }
-                }
-            },
+            StmtKind::FuncDef { name, params, body, .. } => { let ws = collect_fn_globals(params, body, top_lets); if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(name.clone(), ws); } }
+            StmtKind::ClassDef { name: cls, methods, .. } => for m in methods { if let StmtKind::FuncDef { name: mn, params, body, .. } = &m.kind { let ws = collect_fn_globals(params, body, top_lets); if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(format!("{cls}.{mn}"), ws); } } },
             StmtKind::If { body, orelse, .. } => { collect_top_writers(body, top_lets, all, by_fn); collect_top_writers(orelse, top_lets, all, by_fn); }
             _ => {}
         }

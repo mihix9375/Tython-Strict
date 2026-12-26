@@ -7,6 +7,7 @@ use crate::analysis::_dict_mutators::{call_may_mutate_dict, dep_reaches_dict_mut
 use crate::analysis::_flow_merge::walk_expr_mutations;
 use crate::analysis::_implicit_inval::is_eager_builtin_iter_arg;
 use crate::analysis::_order_check::find_dep_key;
+use crate::analysis::_order_extra::is_fully_local_class;
 use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::narrowing::{drop_var_facts, NarrowFacts};
@@ -27,7 +28,7 @@ fn type_has_mut_dunder(t: &TType, dunders: &[&str], ctx: &CheckContext) -> bool
         TType::Class(c) =>
         {
             let b = collect_class_bundle(&TType::Class(c.clone()), &ctx.type_env);
-            dunders.iter().any(|d| b.methods.contains_key(*d) && find_dep_key(&format!("{}.{d}", c.name), &ctx.module_deps).map_or(!ctx.module_deps.top_names.contains(&c.name), |k| dep_may_mutate_any(&k, ctx)))
+            dunders.iter().any(|d| b.methods.contains_key(*d) && find_dep_key(&format!("{}.{d}", c.name), &ctx.module_deps).map_or(!is_fully_local_class(&c.name, &ctx.module_deps), |k| dep_may_mutate_any(&k, ctx)))
         }
         TType::Interface(_) => true,
         TType::Union(ms) => ms.iter().any(|m| type_has_mut_dunder(m, dunders, ctx)),
@@ -63,8 +64,9 @@ pub(crate) fn is_key_preserving_call(func: &Expr, args: &[Expr], keywords: &[(Op
                 "len" => args.iter().all(|a| !arg_has_mutating_dunder(a, &["__len__"], ctx)),
                 "bool" => args.iter().all(|a| !arg_has_mutating_dunder(a, &["__bool__", "__len__"], ctx)),
                 "hash" => args.iter().all(|a| !arg_has_mutating_dunder(a, &["__hash__"], ctx)),
+                "abs" => args.iter().all(|a| !arg_has_mutating_dunder(a, &["__abs__"], ctx)),
                 "reversed" | "iter" => args.iter().all(|a| !arg_has_mutating_dunder(a, &["__reversed__", "__iter__"], ctx)),
-                "int" | "float" | "bytes" | "abs" | "round" | "ord" | "chr" | "id" | "isinstance"
+                "int" | "float" | "bytes" | "round" | "ord" | "chr" | "id" | "isinstance"
                 | "issubclass" | "callable" | "enumerate" | "zip" | "range"
                 | "pow" | "divmod" | "input" | "type" => true,
                 _ => false,
@@ -96,7 +98,7 @@ pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut
         TType::Class(c) => match find_dep_key(&format!("{}.{attr}", c.name), &ctx.module_deps)
         {
             Some(k) => { facts.dict_keys.retain(|d, _| !dep_reaches_dict_mut_or_name(&k, d, ctx)); apply_gl_inval_on_facts(&[k], false, &mut facts.var_types, ctx) }
-            None if ctx.module_deps.top_names.contains(&c.name) => Vec::new(),
+            None if is_fully_local_class(&c.name, &ctx.module_deps) => Vec::new(),
             None => { facts.dict_keys.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
         },
         TType::Interface(_) => { facts.dict_keys.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }

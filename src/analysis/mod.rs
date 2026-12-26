@@ -24,6 +24,7 @@ mod _decl_bind;
 mod _decl_check;
 mod _dict_get;
 mod _dict_mutators;
+mod _dunder_deps;
 mod _dunder_ops;
 mod _flow_merge;
 mod _hof_calls;

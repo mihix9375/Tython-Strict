@@ -52,9 +52,11 @@ pub(crate) fn match_class(
         }
         return MatchResult::no_match(target.clone());
     };
+    let is_obj_pat = matches!(cls_t, TType::Unknown) && matches!(&cls_expr.kind, crate::syntax::ast::ExprKind::Name(n) if n == "object");
     let checkable = match &cls_t
     {
         TType::Class(_) => true,
+        TType::Unknown if is_obj_pat => true,
         TType::Primitive(p) => *p != Primitive::None,
         TType::List(e) | TType::Set(e) => matches!(**e, TType::Unknown),
         TType::Dict(k, v) => matches!(**k, TType::Unknown) && matches!(**v, TType::Unknown),
@@ -135,6 +137,11 @@ pub(crate) fn match_class(
             bind_list.push(sr.bindings);
             all_exh = all_exh && matches!(sr.remaining, TType::Never);
         }
+    }
+    else if is_obj_pat
+    {
+        if !patterns.is_empty() { ctx.expr_error(cls_expr, "TY204", "Class 'object' accepts no positional patterns"); all_exh = false; }
+        for sub_p in kwd_patterns { bind_list.push(analyze(sub_p, &TType::Unknown, ctx).bindings); all_exh = false; }
     }
     else
     {

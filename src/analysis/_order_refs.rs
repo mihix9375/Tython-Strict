@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::analysis::_dunder_deps::{record_aug_dunder_refs, record_cm_hooks, record_expr_dunder_refs, record_iter_hooks, record_truthy_hooks};
 use crate::analysis::_scope_checks::collect_fn_local_decls;
 use crate::syntax::ast::{Expr, ExprKind, FStringPart, ParamNode, Stmt, StmtKind, SubscriptSlice, TypeNode};
 
@@ -47,12 +48,12 @@ fn collect_block_refs_mut(stmts: &[Stmt], locals: &HashSet<String>, env: &RefEnv
             StmtKind::ExprStmt(v) | StmtKind::Return { value: Some(v) } => collect_expr_refs(v, locals, &cur_env, out),
             StmtKind::Assign { target, value, op } =>
             {
-                if op.is_some() { collect_expr_refs(target, locals, &cur_env, out); }
+                if let Some(op_s) = op { collect_expr_refs(target, locals, &cur_env, out); record_aug_dunder_refs(target, op_s, env.top, env.cls_ctx, vc, out); }
                 collect_expr_refs(value, locals, &cur_env, out);
                 if let ExprKind::Name(n) = &target.kind { if let Some(cn) = ctor_class_name(value, env.top) { vc.insert(n.clone(), cn.to_string()); } }
             }
             StmtKind::AssignChain { targets, value } => { for t in targets { collect_expr_refs(t, locals, &cur_env, out); } collect_expr_refs(value, locals, &cur_env, out); }
-            StmtKind::Assert { test, msg } => { collect_expr_refs(test, locals, &cur_env, out); if let Some(m) = msg { collect_expr_refs(m, locals, &cur_env, out); } }
+            StmtKind::Assert { test, msg } => { record_truthy_hooks(test, env.top, env.cls_ctx, vc, out); collect_expr_refs(test, locals, &cur_env, out); if let Some(m) = msg { collect_expr_refs(m, locals, &cur_env, out); } }
             StmtKind::Raise { exc, cause } => { if let Some(e) = exc { collect_expr_refs(e, locals, &cur_env, out); } if let Some(c) = cause { collect_expr_refs(c, locals, &cur_env, out); } }
             StmtKind::Del { targets } => for t in targets { collect_expr_refs(t, locals, &cur_env, out); },
             StmtKind::FuncDef { name, params, body, .. } =>
@@ -74,9 +75,10 @@ fn collect_block_refs_mut(stmts: &[Stmt], locals: &HashSet<String>, env: &RefEnv
                 for m in methods { if let StmtKind::FuncDef { .. } = &m.kind { collect_block_refs_mut(std::slice::from_ref(m), locals, env, &mut vc.clone(), out); } }
             }
             StmtKind::If { test, body, orelse } | StmtKind::While { test, body, orelse } =>
-                { collect_expr_refs(test, locals, &cur_env, out); collect_block_refs_mut(body, locals, env, &mut vc.clone(), out); collect_block_refs_mut(orelse, locals, env, &mut vc.clone(), out); }
-            StmtKind::For { target, iter_expr, body, orelse, .. } =>
+                { record_truthy_hooks(test, env.top, env.cls_ctx, vc, out); collect_expr_refs(test, locals, &cur_env, out); collect_block_refs_mut(body, locals, env, &mut vc.clone(), out); collect_block_refs_mut(orelse, locals, env, &mut vc.clone(), out); }
+            StmtKind::For { target, iter_expr, body, orelse, is_async } =>
             {
+                record_iter_hooks(iter_expr, *is_async, env.top, env.cls_ctx, vc, out);
                 collect_expr_refs(iter_expr, locals, &cur_env, out);
                 let mut b_vc = vc.clone();
                 if let (ExprKind::Name(tn), ExprKind::List(vs) | ExprKind::Tuple(vs) | ExprKind::Set(vs)) = (&target.kind, &iter_expr.kind)
@@ -86,7 +88,7 @@ fn collect_block_refs_mut(stmts: &[Stmt], locals: &HashSet<String>, env: &RefEnv
                 collect_block_refs_mut(body, locals, env, &mut b_vc, out);
                 collect_block_refs_mut(orelse, locals, env, &mut vc.clone(), out);
             }
-            StmtKind::With { items, body, .. } => { for it in items { collect_expr_refs(&it.context, locals, &cur_env, out); } collect_block_refs_mut(body, locals, env, &mut vc.clone(), out); }
+            StmtKind::With { items, body, is_async } => { for it in items { record_cm_hooks(&it.context, *is_async, env.top, env.cls_ctx, vc, out); collect_expr_refs(&it.context, locals, &cur_env, out); } collect_block_refs_mut(body, locals, env, &mut vc.clone(), out); }
             StmtKind::Try { body, handlers, orelse, finalbody } => { collect_block_refs_mut(body, locals, env, &mut vc.clone(), out); for h in handlers { collect_block_refs_mut(&h.body, locals, env, &mut vc.clone(), out); } collect_block_refs_mut(orelse, locals, env, &mut vc.clone(), out); collect_block_refs_mut(finalbody, locals, env, &mut vc.clone(), out); }
             StmtKind::Match { subject, cases } => { collect_expr_refs(subject, locals, &cur_env, out); for c in cases { if let Some(g) = &c.guard { collect_expr_refs(g, locals, &cur_env, out); } collect_block_refs_mut(&c.body, locals, env, &mut vc.clone(), out); } }
             _ => {}
@@ -112,6 +114,7 @@ fn is_super_call(e: &Expr) -> bool
 
 fn collect_expr_refs(e: &Expr, locals: &HashSet<String>, env: &RefEnv<'_>, out: &mut HashSet<String>)
 {
+    record_expr_dunder_refs(e, locals, env.top, env.cls_ctx, &env.param_classes, out);
     match &e.kind
     {
         ExprKind::Name(n) => if !locals.contains(n) && env.top.contains(n) { out.insert(n.clone()); },

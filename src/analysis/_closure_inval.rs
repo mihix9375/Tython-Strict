@@ -42,7 +42,7 @@ fn handle_sym_ref(n: &str, has_cls_gl: bool, gl: &mut Vec<String>, all: &mut boo
     {
         if let TType::Class(cls) = resolve_type(&inner, &ctx.type_env)
         {
-            if is_local { *all = true; }
+            if is_local || !crate::analysis::_order_extra::is_fully_local_class(&cls.name, &ctx.module_deps) { *all = true; }
             else { for h in ["__init__", "__post_init__"] { if let Some(k) = find_dep_key(&format!("{}.{h}", cls.name), &ctx.module_deps) { gl.push(k); } } }
             return;
         }
