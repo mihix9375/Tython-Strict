@@ -24,6 +24,7 @@ fn resolve_type_rec(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> T
     {
         TType::TypeRef(name) =>
         {
+            if name == "object" { return TType::Unknown; }
             if let Some(target) = env.get(name)
             {
                 if seen.insert(name.clone()) { return resolve_type_rec(target, env, seen); }

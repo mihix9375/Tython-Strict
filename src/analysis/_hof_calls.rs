@@ -105,17 +105,17 @@ pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(
 {
     if args.is_empty() { ctx.expr_error(call, "TY204", format!("{name}() expects at least 1 argument")); return TType::Never; }
     let is_iter = args.len() == 1;
-    let (item_t, res_t) = if is_iter
+    let (item_t, res_t, first_unk) = if is_iter
     {
         let t0 = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
         let el = if matches!(t0, TType::Never) { TType::Never } else { iter_elem_type(&t0, &args[0], ctx) };
-        (el.clone(), el)
+        (el.clone(), el, matches!(t0, TType::Unknown))
     }
     else
     {
-        let ts: Vec<TType> = args.iter().map(|a| widen_literal(&resolve_type(&check_expr(a, ctx, None), &ctx.type_env))).collect();
+        let ts: Vec<TType> = args.iter().map(|a| { let raw = check_expr(a, ctx, None); widen_literal(&if matches!(&raw, TType::TypeRef(n) if n == "object") { raw } else { resolve_type(&raw, &ctx.type_env) }) }).collect();
         let u = make_union(ts);
-        (u.clone(), u)
+        (u.clone(), u, false)
     };
     let (mut def_t, mut key_t) = (None, item_t.clone());
     for (k, v) in keywords
@@ -124,11 +124,11 @@ pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(
         else if k.as_deref() == Some("key") { key_t = check_key_arg(v, &item_t, name, ctx); }
         else { check_expr(v, ctx, None); ctx.expr_error(v, "TY204", format!("Unexpected keyword in {name}()")); }
     }
-    if !matches!(key_t, TType::Never) && !(is_iter && matches!(item_t, TType::Unknown) && keywords.is_empty())
+    if !matches!(key_t, TType::Never) && !(is_iter && first_unk && keywords.is_empty())
     {
         let kr = resolve_type(&key_t, &ctx.type_env);
         if is_possibly_none(&kr) { ctx.expr_error(call, "TY206", format!("Cannot compare possibly None '{}' in {name}()", format_type(&kr))); }
-        else if matches!(kr, TType::Unknown) { ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in {name}()", format_type(&kr))); }
+        else if matches!(kr, TType::Unknown) { ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in {name}()", format_type(&key_t))); }
         else
         {
             let ms = flatten_members(&kr);

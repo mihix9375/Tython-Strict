@@ -125,9 +125,10 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
 fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckContext)
 {
     let Some(ret) = ctx.ret_type.clone() else { ctx.span_error(stmt.span, "TY204", "'return' outside function"); return; };
-    let Some(val_expr) = value else { if !matches!(ret, TType::Primitive(Primitive::None) | TType::Unknown) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
+    let ret_res = resolve_type(&ret, &ctx.type_env);
+    let Some(val_expr) = value else { if !matches!(ret_res, TType::Primitive(Primitive::None) | TType::Unknown) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
     let val_t = check_expr(val_expr, ctx, Some(&ret));
-    if matches!(ret, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
+    if matches!(ret_res, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
     if !is_assignable(&val_t, &ret, &ctx.type_env) { ctx.expr_error(val_expr, "TY204", format!("Return type '{}' incompatible with '{}'", format_type(&val_t), format_type(&ret))); }
 }
 

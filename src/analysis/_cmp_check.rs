@@ -6,11 +6,10 @@ use crate::analysis::_dc_extra::collect_compared_dc_fields;
 use crate::analysis::_dunder_ops::{check_order_dunder, dunder_arity_ok};
 use crate::analysis::_ops_check::{check_usable, flatten_members, is_num, widen_literal};
 use crate::analysis::_order_check_ext::refresh_cls_for_order;
-use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::type_subst::collect_class_bundle;
-use crate::syntax::ast::{CmpOp, Expr, ExprKind};
+use crate::syntax::ast::{CmpOp, Expr};
 use crate::types::format::format_type;
 use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
@@ -71,7 +70,7 @@ fn is_self_orderable_inner(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String
     let res = resolve_type(ty, env);
     if matches!(res, TType::Never) { return true; }
     let mems = flatten_members(&res);
-    if mems.iter().any(|m| matches!(m, TType::Unknown | TType::Primitive(Primitive::None))) { return false; }
+    if mems.iter().any(|m| matches!(resolve_type(m, env), TType::Unknown | TType::Primitive(Primitive::None))) { return false; }
     for (i, a) in mems.iter().enumerate()
     {
         for b in &mems[i..] { if !can_order_pair_inner(a, b, env, seen) { return false; } }
@@ -163,35 +162,5 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                 ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&other)));
             }
         }
-    }
-}
-
-/// Return `true` only if calling `func` cannot remove keys from an active `dict` (`#106`).
-pub(crate) fn is_key_preserving_call(func: &Expr, keywords: &[(Option<String>, Expr)], ctx: &CheckContext) -> bool
-{
-    match &func.kind
-    {
-        ExprKind::Name(n) if ctx.scopes.lookup(ctx.scope, n).is_none() =>
-        {
-            if EXCEPTION_NAMES.contains(&n.as_str()) { return true; }
-            if matches!(n.as_str(), "sorted" | "min" | "max") { return keywords.is_empty(); }
-            matches!(n.as_str(), "print" | "len" | "str" | "repr" | "int" | "float" | "bool" | "bytes"
-                | "abs" | "round" | "ord" | "chr" | "id" | "hash" | "isinstance" | "issubclass"
-                | "callable" | "any" | "all" | "list" | "tuple" | "set" | "dict" | "iter" | "reversed"
-                | "enumerate" | "zip" | "range" | "pow" | "divmod" | "input" | "type")
-        }
-        ExprKind::Attribute { value, attr } =>
-        {
-            let Some(rt) = ctx.expr_types.get(&value.id) else { return false; };
-            match resolve_type(rt, &ctx.type_env)
-            {
-                TType::Primitive(Primitive::Str | Primitive::Bytes) | TType::Range
-                | TType::Tuple { .. } | TType::List(_) | TType::Set(_) => true,
-                TType::Dict(_, _) | TType::TypedDict(_) => matches!(attr.as_str(), "get" | "keys" | "values" | "items" | "copy" | "update"),
-                TType::Module(m) => matches!(m.name.as_str(), "math" | "re" | "json" | "datetime"),
-                _ => false,
-            }
-        }
-        _ => false,
     }
 }

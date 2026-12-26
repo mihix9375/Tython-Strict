@@ -141,18 +141,20 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TType
 {
     let prev = ctx.facts.clone();
+    let mut surviving = prev.clone();
     let is_and = op == BoolOpKind::And;
     let mut vts = Vec::with_capacity(values.len());
     for (idx, val) in values.iter().enumerate()
     {
         vts.push(check_expr(val, ctx, None));
+        crate::analysis::_flow_merge::intersect_surviving_facts(&mut surviving, &ctx.facts);
         if idx + 1 < values.len()
         {
             let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(val, ctx);
             ctx.facts = combine_facts(&ctx.facts, if is_and { &tf } else { &ef });
         }
     }
-    ctx.facts = prev;
+    ctx.facts = surviving;
     if !is_and && vts.len() > 1
     {
         let last = vts.pop().unwrap();
@@ -181,11 +183,12 @@ fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, 
     let prev = ctx.facts.clone();
     ctx.facts = combine_facts(&prev, &tf);
     let t_a = check_expr(body, ctx, expected);
-    let dk_a = ctx.facts.dict_keys.clone();
+    let (vt_a, dk_a) = (ctx.facts.var_types.clone(), ctx.facts.dict_keys.clone());
     ctx.facts = combine_facts(&prev, &ef);
     let t_b = check_expr(orelse, ctx, expected);
-    let dk_b = ctx.facts.dict_keys.clone();
+    let (vt_b, dk_b) = (ctx.facts.var_types.clone(), ctx.facts.dict_keys.clone());
     ctx.facts = prev;
+    ctx.facts.var_types.retain(|k, pv| vt_a.get(k) == Some(pv) && vt_b.get(k) == Some(pv));
     ctx.facts.dict_keys.retain(|d, keys| if let (Some(ka), Some(kb)) = (dk_a.get(d), dk_b.get(d)) { keys.retain(|k| ka.contains(k) && kb.contains(k)); !keys.is_empty() } else { false });
     make_union(vec![t_a, t_b])
 }

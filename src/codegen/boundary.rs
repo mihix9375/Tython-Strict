@@ -168,7 +168,7 @@ pub(super) fn emit_boundary_checks_with_thunks(
         let Some(type_ann) = &p.type_ann else { continue; };
         let mut ignored = Vec::new();
         let resolved = resolve_type_node(type_ann, type_env, &mut ignored, "<emit>", &tp, None);
-        if matches!(resolved, TType::Unknown) { continue; }
+        if matches!(crate::types::subtyping::resolve_type(&resolved, type_env), TType::Unknown) { continue; }
         let mut hints = BTreeMap::new();
         collect_qualified_hints(type_ann, type_env, &mut hints);
         let mut spec = ttype_to_spec_rec(&resolved, type_env, &BTreeSet::new(), &mut requested, &hints);

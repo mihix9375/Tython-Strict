@@ -36,11 +36,10 @@ pub(super) fn narrow_compare_parts(cmp: &Expr, lookup_var: &dyn Fn(&str) -> Opti
     if val_opt.is_none() && matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::Eq | CmpOp::NotEq)
     {
         let is_eq = matches!(op, CmpOp::Is | CmpOp::Eq);
-        return (
-            HashMap::from([(var_name.to_string(), narrow_none(&cur_res, is_eq))]),
-            HashMap::from([(var_name.to_string(), narrow_none(&cur_res, !is_eq))]),
-            HashMap::new(), HashMap::new(),
-        );
+        let (t_t, e_t) = (narrow_none(&cur_res, is_eq), narrow_none(&cur_res, !is_eq));
+        let tm = if t_t != cur_res { HashMap::from([(var_name.to_string(), t_t)]) } else { HashMap::new() };
+        let em = if e_t != cur_res { HashMap::from([(var_name.to_string(), e_t)]) } else { HashMap::new() };
+        return (tm, em, HashMap::new(), HashMap::new());
     }
     if let Some(lit_val) = val_opt
     {
@@ -110,21 +109,23 @@ fn extract_name_const<'a>(left: &'a Expr, right: &'a Expr) -> Option<(&'a str, O
     None
 }
 
-/// Drop `dict_keys` invalidated by mutating/impure calls inside an `and`/`or` operand (`#197`, `#222`).
-pub(super) fn invalidate_expr_dict_keys(
+/// Drop `dict_keys` and `var_types` invalidated by mutations/calls inside an `and`/`or` operand (`#197`, `#222`, `#251`, `#252`).
+pub(super) fn invalidate_expr_facts_opt(
     root: &Expr, acc: &mut crate::analysis::narrowing::NarrowFacts,
-    ctx_mut: Option<&dyn Fn(&Expr, &str) -> bool>,
+    ctx_opt: Option<&crate::analysis::check_ctx::CheckContext>,
 )
 {
-    if acc.dict_keys.is_empty() { return; }
+    if acc.dict_keys.is_empty() && acc.var_types.is_empty() { return; }
+    if let Some(ctx) = ctx_opt
+    {
+        crate::analysis::_call_inval_ext::invalidate_expr_facts(root, acc, ctx);
+        return;
+    }
     let (mut vars, mut dicts) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     crate::analysis::_flow_merge::walk_expr_mutations(root, &mut vars, &mut dicts, true);
+    for v in &vars { *acc = crate::analysis::narrowing::drop_var_facts(acc, v); }
     for d in &dicts { acc.dict_keys.remove(d); }
-    if let Some(check_d) = ctx_mut
-    {
-        acc.dict_keys.retain(|d, _| !check_d(root, d));
-    }
-    else if expr_has_impure_call(root) { acc.dict_keys.clear(); }
+    if !acc.dict_keys.is_empty() && expr_has_impure_call(root) { acc.dict_keys.clear(); }
 }
 
 fn expr_has_impure_call(expr: &Expr) -> bool

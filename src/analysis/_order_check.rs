@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::_closure_flow::WriteValKind;
 use crate::analysis::_init_methods::collect_class_method_reads;
+use crate::analysis::_dict_mutators::collect_fn_dict_mutators;
 use crate::analysis::_order_extra::collect_global_writes;
 use crate::analysis::_order_refs::{build_param_classes, collect_block_refs, RefEnv};
 use crate::analysis::_scope_checks::collect_fn_local_decls;
@@ -22,6 +23,8 @@ pub struct ModuleDeps
     pub class_bases: HashMap<String, Vec<String>>,
     pub global_mutated: HashSet<String>,
     pub(crate) fn_global_writes: HashMap<String, HashMap<String, WriteValKind>>,
+    pub(crate) fn_dict_mutators: HashSet<String>,
+    pub(crate) fn_opaque_callers: HashSet<String>,
     pub method_self_reads: HashMap<String, HashSet<String>>,
     pub method_self_calls: HashMap<String, HashSet<String>>,
 }
@@ -64,43 +67,13 @@ impl ModuleDeps
                 out.class_bases.insert(cls.clone(), bs);
             }
         }
-        for stmt in &module.body
-        {
-            match &stmt.kind
-            {
-                StmtKind::FuncDef { name, params, body, .. } =>
-                {
-                    let mut locals = collect_fn_local_decls(body);
-                    locals.extend(params.iter().map(|p| p.name.clone()));
-                    let env = RefEnv { top: &out.top_names, cls_ctx: None, class_bases: &out.class_bases, param_classes: build_param_classes(params) };
-                    let mut refs = HashSet::new();
-                    collect_block_refs(body, &locals, &env, &mut refs);
-                    refs.remove(name);
-                    out.fn_deps.insert(name.clone(), refs.into_iter().collect());
-                }
-                StmtKind::ClassDef { name: cls, methods, .. } =>
-                {
-                    for m in methods
-                    {
-                        if let StmtKind::FuncDef { name: mn, params, body, .. } = &m.kind
-                        {
-                            let mut locals = collect_fn_local_decls(body);
-                            locals.extend(params.iter().map(|p| p.name.clone()));
-                            let env = RefEnv { top: &out.top_names, cls_ctx: Some(cls.as_str()), class_bases: &out.class_bases, param_classes: build_param_classes(params) };
-                            let mut refs = HashSet::new();
-                            collect_block_refs(body, &locals, &env, &mut refs);
-                            let key = format!("{cls}.{mn}");
-                            refs.remove(&key);
-                            out.fn_deps.insert(key, refs.into_iter().collect());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        scan_deps_stmts(&module.body, &mut out);
         let (gm, fgw) = collect_global_writes(module);
         out.global_mutated = gm;
         out.fn_global_writes = fgw;
+        let (dm, oc) = collect_fn_dict_mutators(module, &out.fn_deps);
+        out.fn_dict_mutators = dm;
+        out.fn_opaque_callers = oc;
         let (mr, mc) = collect_class_method_reads(module);
         out.method_self_reads = mr;
         out.method_self_calls = mc;
@@ -108,7 +81,36 @@ impl ModuleDeps
     }
 }
 
-fn find_dep_key(raw: &str, deps: &ModuleDeps) -> Option<String>
+fn scan_deps_stmts(stmts: &[Stmt], out: &mut ModuleDeps)
+{
+    for stmt in stmts
+    {
+        match &stmt.kind
+        {
+            StmtKind::FuncDef { name, params, body, .. } =>
+            {
+                let mut locals = collect_fn_local_decls(body); locals.extend(params.iter().map(|p| p.name.clone()));
+                let env = RefEnv { top: &out.top_names, cls_ctx: None, class_bases: &out.class_bases, param_classes: build_param_classes(params) };
+                let mut refs = HashSet::new(); collect_block_refs(body, &locals, &env, &mut refs); refs.remove(name);
+                out.fn_deps.insert(name.clone(), refs.into_iter().collect());
+            }
+            StmtKind::ClassDef { name: cls, methods, .. } => for m in methods
+            {
+                if let StmtKind::FuncDef { name: mn, params, body, .. } = &m.kind
+                {
+                    let mut locals = collect_fn_local_decls(body); locals.extend(params.iter().map(|p| p.name.clone()));
+                    let env = RefEnv { top: &out.top_names, cls_ctx: Some(cls.as_str()), class_bases: &out.class_bases, param_classes: build_param_classes(params) };
+                    let mut refs = HashSet::new(); collect_block_refs(body, &locals, &env, &mut refs);
+                    let key = format!("{cls}.{mn}"); refs.remove(&key); out.fn_deps.insert(key, refs.into_iter().collect());
+                }
+            },
+            StmtKind::If { body, orelse, .. } => { scan_deps_stmts(body, out); scan_deps_stmts(orelse, out); }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn find_dep_key(raw: &str, deps: &ModuleDeps) -> Option<String>
 {
     if deps.fn_deps.contains_key(raw) { return Some(raw.to_string()); }
     let (cls, member) = raw.split_once('.')?;

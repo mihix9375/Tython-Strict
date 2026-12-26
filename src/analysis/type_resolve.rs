@@ -20,7 +20,7 @@ fn lookup_primitive(name: &str) -> Option<TType>
     {
         "int" => Some(TType::int()), "float" => Some(TType::float()), "str" => Some(TType::str()),
         "bool" => Some(TType::bool()), "bytes" => Some(TType::bytes()), "None" => Some(TType::none()),
-        "range" => Some(TType::Range), "unknown" | "object" => Some(TType::Unknown),
+        "range" => Some(TType::Range), "unknown" => Some(TType::Unknown), "object" => Some(TType::TypeRef("object".to_string())),
         "never" | "Never" | "typing.Never" | "NoReturn" | "typing.NoReturn" => Some(TType::Never),
         _ => None,
     }

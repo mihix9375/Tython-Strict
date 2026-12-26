@@ -36,16 +36,15 @@ pub(crate) struct ClosureFlow
     pub nonlocal_writers: HashMap<String, HashMap<String, WriteValKind>>,
     pub nested_calls: HashMap<String, HashSet<String>>,
     pub closure_reads: HashMap<String, HashSet<String>>,
-    pub captured_vars: HashSet<String>,
     pub fn_aliases: HashMap<String, String>,
 }
 
 impl ClosureFlow
 {
-    pub fn from_body(body: &[Stmt], outer_names: &HashSet<String>) -> Self
+    pub fn from_body(body: &[Stmt], outer_names: &HashSet<String>, globals: &HashSet<String>) -> Self
     {
         let mut cf = Self::default();
-        scan_nested_defs(body, outer_names, &mut cf);
+        scan_nested_defs(body, outer_names, globals, &mut cf);
         cf
     }
 
@@ -66,7 +65,7 @@ impl ClosureFlow
     }
 }
 
-fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, cf: &mut ClosureFlow)
+fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<String>, cf: &mut ClosureFlow)
 {
     for s in stmts
     {
@@ -78,23 +77,22 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, cf: &mut ClosureFlo
                 locals.extend(collect_fn_local_decls(body));
                 let mut nl = HashSet::new();
                 collect_nl_decls(body, &mut nl);
+                for g in globals { if !locals.contains(g) && !outer.contains(g) { nl.insert(g.clone()); } }
                 let (mut writes, mut calls, mut reads) = (HashMap::new(), HashSet::new(), HashSet::new());
                 scan_fn_body(body, &nl, &locals, outer, &mut writes, &mut calls, &mut reads);
-                cf.captured_vars.extend(writes.keys().cloned());
-                cf.captured_vars.extend(reads.iter().cloned());
-                if !writes.is_empty() { cf.nonlocal_writers.insert(name.clone(), writes); }
-                cf.nested_calls.insert(name.clone(), calls);
-                if !reads.is_empty() { cf.closure_reads.insert(name.clone(), reads); }
+                if !writes.is_empty() { let ent = cf.nonlocal_writers.entry(name.clone()).or_default(); for (k, v) in writes { merge_write_kind(ent, k, v); } }
+                cf.nested_calls.entry(name.clone()).or_default().extend(calls);
+                if !reads.is_empty() { cf.closure_reads.entry(name.clone()).or_default().extend(reads); }
                 let mut inner_outer = outer.clone();
                 inner_outer.extend(locals);
-                scan_nested_defs(body, &inner_outer, cf);
+                scan_nested_defs(body, &inner_outer, globals, cf);
             }
             StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } =>
-                { scan_nested_defs(body, outer, cf); scan_nested_defs(orelse, outer, cf); }
-            StmtKind::With { body, .. } | StmtKind::ClassDef { body, .. } => scan_nested_defs(body, outer, cf),
+                { scan_nested_defs(body, outer, globals, cf); scan_nested_defs(orelse, outer, globals, cf); }
+            StmtKind::With { body, .. } | StmtKind::ClassDef { body, .. } => scan_nested_defs(body, outer, globals, cf),
             StmtKind::Try { body, handlers, orelse, finalbody } =>
-                { scan_nested_defs(body, outer, cf); for h in handlers { scan_nested_defs(&h.body, outer, cf); } scan_nested_defs(orelse, outer, cf); scan_nested_defs(finalbody, outer, cf); }
-            StmtKind::Match { cases, .. } => for c in cases { scan_nested_defs(&c.body, outer, cf); },
+                { scan_nested_defs(body, outer, globals, cf); for h in handlers { scan_nested_defs(&h.body, outer, globals, cf); } scan_nested_defs(orelse, outer, globals, cf); scan_nested_defs(finalbody, outer, globals, cf); }
+            StmtKind::Match { cases, .. } => for c in cases { scan_nested_defs(&c.body, outer, globals, cf); },
             _ => {}
         }
     }
@@ -106,7 +104,7 @@ fn collect_nl_decls(stmts: &[Stmt], out: &mut HashSet<String>)
     {
         match &s.kind
         {
-            StmtKind::Nonlocal(ns) => out.extend(ns.iter().cloned()),
+            StmtKind::Nonlocal(ns) | StmtKind::Global(ns) => out.extend(ns.iter().cloned()),
             StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => { collect_nl_decls(body, out); collect_nl_decls(orelse, out); }
             StmtKind::With { body, .. } => collect_nl_decls(body, out),
             StmtKind::Try { body, handlers, orelse, finalbody } => { collect_nl_decls(body, out); for h in handlers { collect_nl_decls(&h.body, out); } collect_nl_decls(orelse, out); collect_nl_decls(finalbody, out); }
@@ -127,36 +125,48 @@ fn scan_fn_body(stmts: &[Stmt], nl: &HashSet<String>, locals: &HashSet<String>, 
             {
                 if let ExprKind::Name(n) = &target.kind { if nl.contains(n) { merge_write_kind(writes, n.clone(), if op.is_none() { write_kind_of_expr(value) } else { WriteValKind::Any }); } }
                 else { let mut ts = HashSet::new(); collect_target_names(target, &mut ts); for t in ts { if nl.contains(&t) { merge_write_kind(writes, t, WriteValKind::Any); } } }
-                if op.is_some() { scan_expr_refs(target, locals, outer, calls, reads); }
-                scan_expr_refs(value, locals, outer, calls, reads);
+                if op.is_some() { scan_expr_refs(target, nl, locals, outer, writes, calls, reads); }
+                scan_expr_refs(value, nl, locals, outer, writes, calls, reads);
             }
             StmtKind::AssignChain { targets, value } =>
             {
                 for t in targets { let mut ts = HashSet::new(); collect_target_names(t, &mut ts); for x in ts { if nl.contains(&x) { merge_write_kind(writes, x, write_kind_of_expr(value)); } } }
-                scan_expr_refs(value, locals, outer, calls, reads);
+                scan_expr_refs(value, nl, locals, outer, writes, calls, reads);
             }
             StmtKind::Del { targets } => for t in targets { let mut ts = HashSet::new(); collect_target_names(t, &mut ts); for x in ts { if nl.contains(&x) { merge_write_kind(writes, x, WriteValKind::Any); } } },
-            StmtKind::VarDecl { value: Some(v), .. } | StmtKind::ExprStmt(v) | StmtKind::Return { value: Some(v) } => scan_expr_refs(v, locals, outer, calls, reads),
+            StmtKind::VarDecl { value: Some(v), .. } | StmtKind::ExprStmt(v) | StmtKind::Return { value: Some(v) } => scan_expr_refs(v, nl, locals, outer, writes, calls, reads),
             StmtKind::If { test, body, orelse } | StmtKind::While { test, body, orelse } =>
-                { scan_expr_refs(test, locals, outer, calls, reads); scan_fn_body(body, nl, locals, outer, writes, calls, reads); scan_fn_body(orelse, nl, locals, outer, writes, calls, reads); }
+                { scan_expr_refs(test, nl, locals, outer, writes, calls, reads); scan_fn_body(body, nl, locals, outer, writes, calls, reads); scan_fn_body(orelse, nl, locals, outer, writes, calls, reads); }
             StmtKind::For { target, iter_expr, body, orelse, .. } =>
             {
                 let mut ts = HashSet::new(); collect_target_names(target, &mut ts); for x in ts { if nl.contains(&x) { merge_write_kind(writes, x, WriteValKind::Any); } }
-                scan_expr_refs(iter_expr, locals, outer, calls, reads); scan_fn_body(body, nl, locals, outer, writes, calls, reads); scan_fn_body(orelse, nl, locals, outer, writes, calls, reads);
+                scan_expr_refs(iter_expr, nl, locals, outer, writes, calls, reads); scan_fn_body(body, nl, locals, outer, writes, calls, reads); scan_fn_body(orelse, nl, locals, outer, writes, calls, reads);
             }
             StmtKind::Try { body, handlers, orelse, finalbody } =>
                 { scan_fn_body(body, nl, locals, outer, writes, calls, reads); for h in handlers { scan_fn_body(&h.body, nl, locals, outer, writes, calls, reads); } scan_fn_body(orelse, nl, locals, outer, writes, calls, reads); scan_fn_body(finalbody, nl, locals, outer, writes, calls, reads); }
-            StmtKind::With { items, body, .. } => { for it in items { scan_expr_refs(&it.context, locals, outer, calls, reads); } scan_fn_body(body, nl, locals, outer, writes, calls, reads); }
-            StmtKind::Match { subject, cases } => { scan_expr_refs(subject, locals, outer, calls, reads); for c in cases { if let Some(g) = &c.guard { scan_expr_refs(g, locals, outer, calls, reads); } scan_fn_body(&c.body, nl, locals, outer, writes, calls, reads); } }
-            StmtKind::Assert { test, msg } => { scan_expr_refs(test, locals, outer, calls, reads); if let Some(m) = msg { scan_expr_refs(m, locals, outer, calls, reads); } }
-            StmtKind::Raise { exc, cause } => for e in [exc, cause].into_iter().flatten() { scan_expr_refs(e, locals, outer, calls, reads); },
-            StmtKind::FuncDef { body, .. } => scan_fn_body(body, nl, locals, outer, writes, calls, reads),
+            StmtKind::With { items, body, .. } => { for it in items { scan_expr_refs(&it.context, nl, locals, outer, writes, calls, reads); } scan_fn_body(body, nl, locals, outer, writes, calls, reads); }
+            StmtKind::Match { subject, cases } => { scan_expr_refs(subject, nl, locals, outer, writes, calls, reads); for c in cases { if let Some(g) = &c.guard { scan_expr_refs(g, nl, locals, outer, writes, calls, reads); } scan_fn_body(&c.body, nl, locals, outer, writes, calls, reads); } }
+            StmtKind::Assert { test, msg } => { scan_expr_refs(test, nl, locals, outer, writes, calls, reads); if let Some(m) = msg { scan_expr_refs(m, nl, locals, outer, writes, calls, reads); } }
+            StmtKind::Raise { exc, cause } => for e in [exc, cause].into_iter().flatten() { scan_expr_refs(e, nl, locals, outer, writes, calls, reads); },
+            StmtKind::FuncDef { params, body, .. } =>
+            {
+                let mut sub_decls: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                sub_decls.extend(collect_fn_local_decls(body));
+                let mut sub_nl: HashSet<String> = nl.iter().filter(|n| !sub_decls.contains(*n)).cloned().collect();
+                let mut inner_nl = HashSet::new();
+                collect_nl_decls(body, &mut inner_nl);
+                for n in inner_nl { if !locals.contains(&n) { sub_nl.insert(n); } }
+                let mut sub_locals = locals.clone();
+                sub_locals.extend(sub_decls);
+                scan_fn_body(body, &sub_nl, &sub_locals, outer, writes, calls, reads);
+            }
             _ => {}
         }
     }
 }
 
-fn scan_expr_refs(expr: &Expr, locals: &HashSet<String>, outer: &HashSet<String>, calls: &mut HashSet<String>, reads: &mut HashSet<String>)
+#[allow(clippy::too_many_arguments)]
+fn scan_expr_refs(expr: &Expr, nl: &HashSet<String>, locals: &HashSet<String>, outer: &HashSet<String>, writes: &mut HashMap<String, WriteValKind>, calls: &mut HashSet<String>, reads: &mut HashSet<String>)
 {
     let mut stack = vec![expr];
     while let Some(cur) = stack.pop()
@@ -164,7 +174,8 @@ fn scan_expr_refs(expr: &Expr, locals: &HashSet<String>, outer: &HashSet<String>
         match &cur.kind
         {
             ExprKind::Name(n) => { if !locals.contains(n) && outer.contains(n) { reads.insert(n.clone()); } if !locals.contains(n) { calls.insert(n.clone()); } }
-            ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand) | ExprKind::Attribute { value: operand, .. } | ExprKind::NamedExpr { value: operand, .. } => stack.push(operand),
+            ExprKind::NamedExpr { target, value } => { if nl.contains(target) { merge_write_kind(writes, target.clone(), write_kind_of_expr(value)); } stack.push(value); }
+            ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand) | ExprKind::Attribute { value: operand, .. } => stack.push(operand),
             ExprKind::Binary { left, right, .. } => { stack.push(left); stack.push(right); }
             ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Tuple(values) | ExprKind::Set(values) => stack.extend(values.iter()),
             ExprKind::Compare { left, comparators, .. } => { stack.push(left); stack.extend(comparators.iter()); }

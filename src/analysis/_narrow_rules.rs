@@ -48,8 +48,9 @@ pub(super) fn narrow_isinstance(
     let Some(var_name) = extract_var_name(&args[0]) else { return (HashMap::new(), HashMap::new()); };
     let (Some(cur), Some(target)) = (lookup_var(var_name), resolve_cls(&args[1])) else { return (HashMap::new(), HashMap::new()); };
     let cur_res = resolve_type(&cur, type_env);
-    let then_m = HashMap::from([(var_name.to_string(), filter_type(&cur_res, &target, type_env, true))]);
-    let else_m = HashMap::from([(var_name.to_string(), filter_type(&cur_res, &target, type_env, false))]);
+    let (t_t, e_t) = (filter_type(&cur_res, &target, type_env, true), filter_type(&cur_res, &target, type_env, false));
+    let then_m = if t_t != cur_res { HashMap::from([(var_name.to_string(), t_t)]) } else { HashMap::new() };
+    let else_m = if e_t != cur_res { HashMap::from([(var_name.to_string(), e_t)]) } else { HashMap::new() };
     (then_m, else_m)
 }
 

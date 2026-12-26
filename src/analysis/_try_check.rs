@@ -27,7 +27,9 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     let StmtKind::Try { body, handlers, orelse, finalbody } = &stmt.kind else { return; };
     let base = save_flow(ctx);
     let (mut try_exit, try_scope) = run_branch_scoped(body, base.facts.clone(), &base.unassigned, &base.unassigned, ctx, loader);
-    let body_inv = invalidate_mutations(body, &[], &base.facts);
+    let mut body_inv = invalidate_mutations(body, &[], &base.facts);
+    crate::analysis::_call_inval_ext::invalidate_stmt_facts(body, &mut body_inv, ctx);
+    crate::analysis::_flow_merge::intersect_surviving_facts(&mut body_inv, &try_exit.facts);
     let mut norm_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
     if !orelse.is_empty() && !norm_t
     {
@@ -139,7 +141,7 @@ fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut C
         TType::Never => TType::Never,
         TType::Unknown => { ctx.expr_error(expr, "TY205", "Cannot use 'unknown' as a context manager without narrowing"); TType::Unknown }
         t if is_possibly_none(t) => { ctx.expr_error(expr, "TY206", format!("Cannot use possibly None '{}' as a context manager", format_type(t))); TType::Unknown }
-        TType::Union(ms) => make_union(ms.iter().map(|m| check_context_manager(m, expr, is_async, ctx)).collect()),
+        TType::Union(ms) => make_union(ms.iter().map(|m| check_context_manager(&resolve_type(m, &ctx.type_env), expr, is_async, ctx)).collect()),
         TType::Class(_) | TType::Interface(_) =>
         {
             let (_, methods) = collect_class_members(ctx_t, &ctx.type_env);
@@ -169,20 +171,29 @@ pub(crate) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     if *is_async && !ctx.in_async { ctx.span_error(stmt.span, "TY204", "'async with' outside async function"); }
     let base = save_flow(ctx);
     let with_scope = ctx.child_scope();
-    let mut with_facts = base.facts.clone();
     let mut targets: Vec<&Expr> = Vec::new();
+    let mut cm_types: Vec<TType> = Vec::new();
+    let mut with_facts = base.facts.clone();
     for item in items
     {
         let ctx_t = resolve_type(&check_expr(&item.context, ctx, None), &ctx.type_env);
         let bind_t = check_context_manager(&ctx_t, &item.context, *is_async, ctx);
+        let mut f_tmp = std::mem::take(&mut ctx.facts); crate::analysis::_call_inval_ext::invalidate_cm_hook(&ctx_t, if *is_async { "__aenter__" } else { "__enter__" }, &mut f_tmp, ctx); ctx.facts = f_tmp;
+        with_facts = ctx.facts.clone();
+        cm_types.push(ctx_t);
         if let Some(ref tgt) = item.target
         {
             targets.push(tgt);
             bind_target(tgt, &bind_t, &item.context, stmt.span.line, stmt.span.col, with_scope, &mut with_facts, ctx);
         }
     }
+    let after_items = ctx.facts.clone();
     let body_exit = ctx.with_facts_scope(with_scope, with_facts, |c| { check_block(body, c, loader); save_flow(c) });
     let filtered = filter_flow_to_scope(body_exit, with_scope, &base.unassigned, ctx);
     ctx.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
-    ctx.facts = invalidate_mutations(body, &targets, &base.facts);
+    let mut out_facts = invalidate_mutations(body, &targets, &after_items);
+    crate::analysis::_call_inval_ext::invalidate_stmt_facts(body, &mut out_facts, ctx);
+    crate::analysis::_flow_merge::intersect_surviving_facts(&mut out_facts, &filtered.facts);
+    for ct in &cm_types { crate::analysis::_call_inval_ext::invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, ctx); }
+    ctx.facts = out_facts;
 }

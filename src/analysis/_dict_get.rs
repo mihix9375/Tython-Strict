@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_cmp_check::is_key_preserving_call;
+use crate::analysis::_call_inval_ext::is_key_preserving_call;
 
 use crate::analysis::_ops_check::widen_literal;
 use crate::analysis::builtins::{is_possibly_none, resolve_type_expr};
@@ -62,7 +62,7 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
     let res = widen_literal(&resolve_type(ty, &ctx.type_env));
     if matches!(res, TType::Never) { return TType::Never; }
     let has_unk = matches!(res, TType::Unknown)
-        || matches!(&res, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Unknown)));
+        || matches!(&res, TType::Union(ms) if ms.iter().any(|m| matches!(resolve_type(m, &ctx.type_env), TType::Unknown)));
     if has_unk
     {
         ctx.expr_error(expr, "TY205", "Cannot iterate over 'unknown' without narrowing");
@@ -162,9 +162,9 @@ pub(crate) fn check_call_and_post(
 ) -> TType
 {
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
-    if !is_key_preserving_call(func, keywords, ctx)
+    if !is_key_preserving_call(func, args, keywords, ctx)
     {
-        let drop_ds: Vec<String> = ctx.facts.dict_keys.keys().filter(|d| crate::analysis::_closure_inval::call_may_mutate_dict(func, args, keywords, d, ctx)).cloned().collect();
+        let drop_ds: Vec<String> = ctx.facts.dict_keys.keys().filter(|d| crate::analysis::_dict_mutators::call_may_mutate_dict(func, args, keywords, d, ctx)).cloned().collect();
         for d in drop_ds { ctx.facts.dict_keys.remove(&d); }
         crate::analysis::_closure_inval::invalidate_call_vars_full(func, args, keywords, expr.span, ctx);
     }
