@@ -101,6 +101,14 @@ fn scan_writes(stmts: &[Stmt], decls: &HashSet<String>, out: &mut HashMap<String
             StmtKind::With { body, .. } => scan_writes(body, decls, out),
             StmtKind::Try { body, handlers, orelse, finalbody } => { scan_writes(body, decls, out); scan_writes(orelse, decls, out); scan_writes(finalbody, decls, out); for h in handlers { scan_writes(&h.body, decls, out); } }
             StmtKind::Match { cases, .. } => for c in cases { scan_writes(&c.body, decls, out); },
+            StmtKind::FuncDef { params, body, .. } =>
+            {
+                let mut inner_g = HashSet::new();
+                let mut inner_sh: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                scan_global_decls(body, &mut inner_g, &mut inner_sh);
+                for d in decls { if !inner_sh.contains(d) { inner_g.insert(d.clone()); } }
+                scan_writes(body, &inner_g, out);
+            }
             _ => {}
         }
     }

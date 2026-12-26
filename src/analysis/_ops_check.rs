@@ -36,7 +36,7 @@ pub(super) fn check_usable(ty: &TType, expr: &Expr, ctx: &mut CheckContext, op_d
     let res = resolve_type(ty, &ctx.type_env);
     if matches!(res, TType::Never) { return None; }
     let has_unk = matches!(res, TType::Unknown)
-        || matches!(&res, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Unknown)));
+        || matches!(&res, TType::Union(ms) if ms.iter().any(|m| matches!(resolve_type(m, &ctx.type_env), TType::Unknown)));
     if has_unk
     {
         ctx.expr_error(expr, "TY205", format!("Cannot {op_desc} value of type 'unknown' without narrowing"));

@@ -117,7 +117,7 @@ pub(crate) fn contains_type_ref(ty: &TType) -> bool
 {
     match ty
     {
-        TType::TypeRef(_) => true,
+        TType::TypeRef(n) => n != "object",
         TType::GenericRef(b) => b.1.iter().any(contains_type_ref),
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e) | TType::Iterator(e)
         | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_type_ref(e),

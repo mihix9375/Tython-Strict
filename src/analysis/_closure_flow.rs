@@ -36,16 +36,15 @@ pub(crate) struct ClosureFlow
     pub nonlocal_writers: HashMap<String, HashMap<String, WriteValKind>>,
     pub nested_calls: HashMap<String, HashSet<String>>,
     pub closure_reads: HashMap<String, HashSet<String>>,
-    pub captured_vars: HashSet<String>,
     pub fn_aliases: HashMap<String, String>,
 }
 
 impl ClosureFlow
 {
-    pub fn from_body(body: &[Stmt], outer_names: &HashSet<String>) -> Self
+    pub fn from_body(body: &[Stmt], outer_names: &HashSet<String>, globals: &HashSet<String>) -> Self
     {
         let mut cf = Self::default();
-        scan_nested_defs(body, outer_names, &mut cf);
+        scan_nested_defs(body, outer_names, globals, &mut cf);
         cf
     }
 
@@ -66,7 +65,7 @@ impl ClosureFlow
     }
 }
 
-fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, cf: &mut ClosureFlow)
+fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<String>, cf: &mut ClosureFlow)
 {
     for s in stmts
     {
@@ -78,23 +77,22 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, cf: &mut ClosureFlo
                 locals.extend(collect_fn_local_decls(body));
                 let mut nl = HashSet::new();
                 collect_nl_decls(body, &mut nl);
+                for g in globals { if !locals.contains(g) && !outer.contains(g) { nl.insert(g.clone()); } }
                 let (mut writes, mut calls, mut reads) = (HashMap::new(), HashSet::new(), HashSet::new());
                 scan_fn_body(body, &nl, &locals, outer, &mut writes, &mut calls, &mut reads);
-                cf.captured_vars.extend(writes.keys().cloned());
-                cf.captured_vars.extend(reads.iter().cloned());
                 if !writes.is_empty() { cf.nonlocal_writers.insert(name.clone(), writes); }
                 cf.nested_calls.insert(name.clone(), calls);
                 if !reads.is_empty() { cf.closure_reads.insert(name.clone(), reads); }
                 let mut inner_outer = outer.clone();
                 inner_outer.extend(locals);
-                scan_nested_defs(body, &inner_outer, cf);
+                scan_nested_defs(body, &inner_outer, globals, cf);
             }
             StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } =>
-                { scan_nested_defs(body, outer, cf); scan_nested_defs(orelse, outer, cf); }
-            StmtKind::With { body, .. } | StmtKind::ClassDef { body, .. } => scan_nested_defs(body, outer, cf),
+                { scan_nested_defs(body, outer, globals, cf); scan_nested_defs(orelse, outer, globals, cf); }
+            StmtKind::With { body, .. } | StmtKind::ClassDef { body, .. } => scan_nested_defs(body, outer, globals, cf),
             StmtKind::Try { body, handlers, orelse, finalbody } =>
-                { scan_nested_defs(body, outer, cf); for h in handlers { scan_nested_defs(&h.body, outer, cf); } scan_nested_defs(orelse, outer, cf); scan_nested_defs(finalbody, outer, cf); }
-            StmtKind::Match { cases, .. } => for c in cases { scan_nested_defs(&c.body, outer, cf); },
+                { scan_nested_defs(body, outer, globals, cf); for h in handlers { scan_nested_defs(&h.body, outer, globals, cf); } scan_nested_defs(orelse, outer, globals, cf); scan_nested_defs(finalbody, outer, globals, cf); }
+            StmtKind::Match { cases, .. } => for c in cases { scan_nested_defs(&c.body, outer, globals, cf); },
             _ => {}
         }
     }
@@ -106,7 +104,7 @@ fn collect_nl_decls(stmts: &[Stmt], out: &mut HashSet<String>)
     {
         match &s.kind
         {
-            StmtKind::Nonlocal(ns) => out.extend(ns.iter().cloned()),
+            StmtKind::Nonlocal(ns) | StmtKind::Global(ns) => out.extend(ns.iter().cloned()),
             StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => { collect_nl_decls(body, out); collect_nl_decls(orelse, out); }
             StmtKind::With { body, .. } => collect_nl_decls(body, out),
             StmtKind::Try { body, handlers, orelse, finalbody } => { collect_nl_decls(body, out); for h in handlers { collect_nl_decls(&h.body, out); } collect_nl_decls(orelse, out); collect_nl_decls(finalbody, out); }

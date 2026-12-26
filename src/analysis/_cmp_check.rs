@@ -71,7 +71,7 @@ fn is_self_orderable_inner(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String
     let res = resolve_type(ty, env);
     if matches!(res, TType::Never) { return true; }
     let mems = flatten_members(&res);
-    if mems.iter().any(|m| matches!(m, TType::Unknown | TType::Primitive(Primitive::None))) { return false; }
+    if mems.iter().any(|m| matches!(resolve_type(m, env), TType::Unknown | TType::Primitive(Primitive::None))) { return false; }
     for (i, a) in mems.iter().enumerate()
     {
         for b in &mems[i..] { if !can_order_pair_inner(a, b, env, seen) { return false; } }
@@ -186,7 +186,8 @@ pub(crate) fn is_key_preserving_call(func: &Expr, keywords: &[(Option<String>, E
             match resolve_type(rt, &ctx.type_env)
             {
                 TType::Primitive(Primitive::Str | Primitive::Bytes) | TType::Range
-                | TType::Tuple { .. } | TType::List(_) | TType::Set(_) => true,
+                | TType::Tuple { .. } | TType::Set(_) => true,
+                TType::List(_) => attr != "sort" || keywords.is_empty(),
                 TType::Dict(_, _) | TType::TypedDict(_) => matches!(attr.as_str(), "get" | "keys" | "values" | "items" | "copy" | "update"),
                 TType::Module(m) => matches!(m.name.as_str(), "math" | "re" | "json" | "datetime"),
                 _ => false,

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::_closure_flow::WriteValKind;
 use crate::analysis::_init_methods::collect_class_method_reads;
+use crate::analysis::_dict_mutators::collect_fn_dict_mutators;
 use crate::analysis::_order_extra::collect_global_writes;
 use crate::analysis::_order_refs::{build_param_classes, collect_block_refs, RefEnv};
 use crate::analysis::_scope_checks::collect_fn_local_decls;
@@ -22,6 +23,7 @@ pub struct ModuleDeps
     pub class_bases: HashMap<String, Vec<String>>,
     pub global_mutated: HashSet<String>,
     pub(crate) fn_global_writes: HashMap<String, HashMap<String, WriteValKind>>,
+    pub(crate) fn_dict_mutators: HashSet<String>,
     pub method_self_reads: HashMap<String, HashSet<String>>,
     pub method_self_calls: HashMap<String, HashSet<String>>,
 }
@@ -101,6 +103,7 @@ impl ModuleDeps
         let (gm, fgw) = collect_global_writes(module);
         out.global_mutated = gm;
         out.fn_global_writes = fgw;
+        out.fn_dict_mutators = collect_fn_dict_mutators(module, &out.fn_deps);
         let (mr, mc) = collect_class_method_reads(module);
         out.method_self_reads = mr;
         out.method_self_calls = mc;

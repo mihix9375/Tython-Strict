@@ -19,7 +19,7 @@ pub(crate) fn check_sub_usable(expr: &Expr, desc: &str, ctx: &mut CheckContext) 
     let ty = widen_literal(&resolve_type(&raw, &ctx.type_env));
     if matches!(ty, TType::Never) { return None; }
     let has_unk = matches!(ty, TType::Unknown)
-        || matches!(&ty, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Unknown)));
+        || matches!(&ty, TType::Union(ms) if ms.iter().any(|m| matches!(resolve_type(m, &ctx.type_env), TType::Unknown)));
     if has_unk
     {
         ctx.expr_error(expr, "TY205", format!("Cannot {desc} 'unknown' without narrowing"));

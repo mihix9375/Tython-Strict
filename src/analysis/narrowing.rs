@@ -49,7 +49,7 @@ pub fn drop_var_facts(facts: &NarrowFacts, name: &str) -> NarrowFacts
 /// Compute `(then_facts, else_facts)` using full `CheckContext` dict-mutation precision (`#222`).
 pub(crate) fn extract_narrowing_ctx(test: &Expr, ctx: &crate::analysis::check_ctx::CheckContext) -> (NarrowFacts, NarrowFacts)
 {
-    extract_narrowing_impl(test, &|n| ctx.lookup_var(n), &|e| crate::analysis::builtins::resolve_type_expr(e, ctx), &ctx.type_env, Some(&|e, d| crate::analysis::_closure_inval::expr_may_mutate_dict_in_ctx(e, d, ctx)))
+    extract_narrowing_impl(test, &|n| ctx.lookup_var(n), &|e| crate::analysis::builtins::resolve_type_expr(e, ctx), &ctx.type_env, Some(&|e, d| crate::analysis::_dict_mutators::expr_may_mutate_dict_in_ctx(e, d, ctx)))
 }
 
 /// Compute `(then_facts, else_facts)` implied by a boolean condition expression.
