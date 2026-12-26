@@ -8,7 +8,7 @@ use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{FuncType, TType};
 
-fn binop_dunders(op: BinOp) -> Option<(&'static str, &'static str)>
+pub(crate) fn binop_dunders(op: BinOp) -> Option<(&'static str, &'static str)>
 {
     match op
     {
@@ -73,6 +73,7 @@ pub(crate) fn check_aug_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr, c
     let name = aug_dunder_name(op);
     let m = lookup_dunder(lt, name, &ctx.type_env)?;
     crate::analysis::_order_check::check_member_order(lt, name, expr.span, ctx);
+    crate::analysis::_call_inval_ext::invalidate_property_access(lt, name, ctx);
     if !dunder_arity_ok(&m, 1) { ctx.expr_error(expr, "TY204", format!("Method '{name}' must accept 1 argument")); return Some(TType::Never); }
     if let Some(p0) = m.params.first()
     {
@@ -88,11 +89,13 @@ pub(crate) fn check_binop_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr,
     if let Some(m) = lookup_dunder(lt, fwd, &ctx.type_env)
     {
         crate::analysis::_order_check::check_member_order(lt, fwd, expr.span, ctx);
+        crate::analysis::_call_inval_ext::invalidate_property_access(lt, fwd, ctx);
         if !dunder_arity_ok(&m, 1) { ctx.expr_error(expr, "TY204", format!("Method '{fwd}' must accept 1 argument")); return Some(TType::Never); }
         if m.params.first().is_some_and(|p0| is_assignable(rt, &p0.ty, &ctx.type_env)) { return Some(unfold_ret(*m.ret, lt)); }
         if let Some(rm) = lookup_dunder(rt, rev, &ctx.type_env)
         {
             crate::analysis::_order_check::check_member_order(rt, rev, expr.span, ctx);
+        crate::analysis::_call_inval_ext::invalidate_property_access(rt, rev, ctx);
             if dunder_arity_ok(&rm, 1) && rm.params.first().is_some_and(|p0| is_assignable(lt, &p0.ty, &ctx.type_env)) { return Some(unfold_ret(*rm.ret, rt)); }
         }
         if let Some(p0) = m.params.first() { ctx.expr_error(expr, "TY204", format!("Argument type '{}' incompatible with '{}'", format_type(rt), format_type(&p0.ty))); return Some(TType::Never); }
@@ -100,6 +103,7 @@ pub(crate) fn check_binop_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr,
     if let Some(rm) = lookup_dunder(rt, rev, &ctx.type_env)
     {
         crate::analysis::_order_check::check_member_order(rt, rev, expr.span, ctx);
+        crate::analysis::_call_inval_ext::invalidate_property_access(rt, rev, ctx);
         if !dunder_arity_ok(&rm, 1) { ctx.expr_error(expr, "TY204", format!("Method '{rev}' must accept 1 argument")); return Some(TType::Never); }
         if let Some(p0) = rm.params.first()
         {
@@ -117,6 +121,7 @@ pub(crate) fn check_unary_dunder(op: UnaryOp, operand_t: &TType, expr: &Expr, ct
     let dunder = match op { UnaryOp::Neg => "__neg__", UnaryOp::Pos => "__pos__", UnaryOp::BitNot => "__invert__", UnaryOp::Not => return None };
     let m = lookup_dunder(operand_t, dunder, &ctx.type_env)?;
     crate::analysis::_order_check::check_member_order(operand_t, dunder, expr.span, ctx);
+    crate::analysis::_call_inval_ext::invalidate_property_access(operand_t, dunder, ctx);
     if !dunder_arity_ok(&m, 0) { ctx.expr_error(expr, "TY204", format!("Method '{dunder}' must not require arguments")); return Some(TType::Never); }
     Some(unfold_ret(*m.ret, operand_t))
 }
@@ -151,6 +156,7 @@ pub(crate) fn check_user_len(ty: &TType, arg_expr: &Expr, ctx: &mut CheckContext
 {
     let Some(m) = lookup_dunder(ty, "__len__", &ctx.type_env) else { return false; };
     crate::analysis::_order_check::check_member_order(ty, "__len__", arg_expr.span, ctx);
+    crate::analysis::_call_inval_ext::invalidate_property_access(ty, "__len__", ctx);
     if !dunder_arity_ok(&m, 0) { ctx.expr_error(arg_expr, "TY204", format!("'{}' __len__ must not require arguments", format_type(ty))); }
     if !is_assignable(&m.ret, &TType::int(), &ctx.type_env) { ctx.expr_error(arg_expr, "TY204", format!("'{}' __len__ must return int, got '{}'", format_type(ty), format_type(&m.ret))); }
     true
@@ -162,6 +168,7 @@ pub(crate) fn check_getitem_dunder(val_t: &TType, idx_t: &TType, idx_expr: &Expr
     let res = resolve_type(val_t, &ctx.type_env);
     let m = lookup_dunder(&res, "__getitem__", &ctx.type_env)?;
     crate::analysis::_order_check::check_member_order(&res, "__getitem__", idx_expr.span, ctx);
+    crate::analysis::_call_inval_ext::invalidate_property_access(&res, "__getitem__", ctx);
     if !dunder_arity_ok(&m, 1) { ctx.expr_error(idx_expr, "TY204", format!("'{}' __getitem__ must accept 1 argument", format_type(&res))); return Some(TType::Never); }
     if let Some(p0) = m.params.first()
     {

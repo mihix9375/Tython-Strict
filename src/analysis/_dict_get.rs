@@ -73,7 +73,7 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
         ctx.expr_error(expr, "TY206", format!("Cannot iterate over possibly None '{}'", format_type(&res)));
         return TType::Unknown;
     }
-    if let Some(elem) = single_iter_elem(&res, &ctx.type_env, &mut HashSet::new()) { return elem; }
+    if let Some(elem) = single_iter_elem(&res, &ctx.type_env, &mut HashSet::new()) { crate::analysis::_implicit_inval::invalidate_iter_access(&res, expr, false, ctx); return elem; }
     ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
     TType::Unknown
 }

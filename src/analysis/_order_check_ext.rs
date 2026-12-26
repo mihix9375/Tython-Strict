@@ -82,6 +82,7 @@ pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckConte
     if let TType::Union(ms) = res { return make_union(ms.iter().map(|m| async_iter_elem_type(m, expr, ctx)).collect()); }
     if matches!(res, TType::Class(_) | TType::Interface(_))
     {
+        crate::analysis::_implicit_inval::invalidate_iter_access(&res, expr, true, ctx);
         let Some(ai) = lookup_dunder(&res, "__aiter__", &ctx.type_env) else
         {
             ctx.expr_error(expr, "TY204", format!("Type '{}' is not an async iterable (missing __aiter__)", format_type(&res)));
@@ -114,6 +115,7 @@ pub(crate) fn check_truthy(ty: &TType, expr: &Expr, ctx: &mut CheckContext)
         if let Some(bm) = lookup_dunder(&m, "__bool__", &ctx.type_env)
         {
             crate::analysis::_order_check::check_member_order(&m, "__bool__", expr.span, ctx);
+            crate::analysis::_call_inval_ext::invalidate_property_access(&m, "__bool__", ctx);
             if !dunder_arity_ok(&bm, 0) { ctx.expr_error(expr, "TY204", format!("'{}' __bool__ must not require arguments", format_type(&m))); }
             if !is_assignable(&bm.ret, &TType::bool(), &ctx.type_env) { ctx.expr_error(expr, "TY204", format!("'{}' __bool__ must return bool, got '{}'", format_type(&m), format_type(&bm.ret))); }
         }

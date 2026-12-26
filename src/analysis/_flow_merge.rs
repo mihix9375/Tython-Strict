@@ -79,11 +79,14 @@ pub(crate) fn join_facts(fa: &NarrowFacts, fb: &NarrowFacts, ctx: &CheckContext)
 pub(crate) fn intersect_surviving_facts(surviving: &mut NarrowFacts, after: &NarrowFacts)
 {
     surviving.var_types.retain(|k, pv| after.var_types.get(k) == Some(pv));
-    surviving.dict_keys.retain(|d, pks| match after.dict_keys.get(d)
-    {
-        Some(aks) => { pks.retain(|k| aks.contains(k)); !pks.is_empty() }
-        None => false,
-    });
+    surviving.dict_keys.retain(|d, pks| after.dict_keys.get(d).is_some_and(|aks| { pks.retain(|k| aks.contains(k)); !pks.is_empty() }));
+}
+
+/// Drop facts from `surviving` only where `end` invalidated or changed them relative to `start` (`#256`).
+pub(crate) fn retain_unmutated_facts(surviving: &mut NarrowFacts, start: &NarrowFacts, end: &NarrowFacts)
+{
+    surviving.var_types.retain(|k, _| end.var_types.get(k) == start.var_types.get(k));
+    surviving.dict_keys.retain(|d, pks| end.dict_keys.get(d).is_some_and(|aks| { pks.retain(|k| aks.contains(k)); !pks.is_empty() }));
 }
 
 /// Join both `NarrowFacts` and `unassigned` across two branches.
