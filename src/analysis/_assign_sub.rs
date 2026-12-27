@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 
 use crate::analysis::_assign_check::assign_target_val;
-use crate::analysis::_ops_check::{check_bin_op, widen_literal};
-use crate::analysis::builtins::is_possibly_none;
+use crate::analysis::expr::builtins_call::iter_elem_type;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::dunders::{check_aug_dunder, check_setitem_dunder};
+use crate::analysis::expr::guard::check_sub_usable;
+use crate::analysis::expr::ops::{check_bin_op, widen_literal};
+use crate::analysis::expr::subscript::check_subscript;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::canonical_key;
-use crate::analysis::subscript_check::{check_sub_usable, check_subscript};
 use crate::syntax::ast::{BinOp, Expr, ExprKind, SubscriptSlice};
 use crate::syntax::token::Span;
 use crate::types::format::format_type;
@@ -37,6 +39,13 @@ fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
     }
 }
 
+fn try_user_setitem(cont_t: &TType, idx_t: &TType, rhs_t: &TType, err_node: &Expr, stmt_span: Span, ctx: &mut CheckContext) -> bool
+{
+    if !matches!(cont_t, TType::Class(_) | TType::Interface(_)) { return false; }
+    if !check_setitem_dunder(cont_t, idx_t, rhs_t, err_node, ctx) { ctx.span_error(stmt_span, "TY204", format!("Type '{}' is immutable", format_type(cont_t))); }
+    true
+}
+
 /// Check subscript assignment `container[key] = value` or augmented `container[key] += value` (`#27`).
 pub(crate) fn check_assign_subscript(
     target: &Expr, container: &Expr, slice: &SubscriptSlice, val_expr: &Expr,
@@ -47,25 +56,21 @@ pub(crate) fn check_assign_subscript(
     {
         let read_t = check_subscript(target, container, slice, ctx);
         let val_t = check_expr(val_expr, ctx, None);
-        let res_t = aug_binop(op_s).map(|b| check_bin_op(b, &read_t, &val_t, val_expr, target, ctx)).unwrap_or(TType::Unknown);
+        let res_t = aug_binop(op_s).map(|b| check_aug_dunder(b, &read_t, &val_t, target, ctx).unwrap_or_else(|| check_bin_op(b, &read_t, &val_t, val_expr, target, ctx))).unwrap_or(TType::Unknown);
         let Some(raw_c) = ctx.expr_types.get(&container.id).cloned() else { return; };
         let cont_t = widen_literal(&resolve_type(&raw_c, &ctx.type_env));
-        if matches!(cont_t, TType::Never | TType::Unknown) || is_possibly_none(&cont_t) { return; }
+        if matches!(cont_t, TType::Never) || crate::types::query::contains_unknown(&cont_t, &ctx.type_env) || crate::types::query::is_possibly_none(&cont_t) { return; }
         let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
-        if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, None, stmt_span, ctx)
-        {
-            check_write_val(&cont_t, container, idx_expr, &res_t, &ev, val_expr, ctx);
-        }
+        let idx_t = ctx.expr_types.get(&idx_expr.id).cloned().unwrap_or(TType::Unknown);
+        if try_user_setitem(&cont_t, &idx_t, &res_t, target, stmt_span, ctx) { return; }
+        if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, None, stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, &res_t, &ev, val_expr, ctx); }
         return;
     }
     let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { check_expr(val_expr, ctx, None); return; };
-    let SubscriptSlice::Index(idx_expr) = slice else
-    {
-        check_expr(val_expr, ctx, None);
-        ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported");
-        return;
-    };
-    let idx_t = check_expr(idx_expr, ctx, None);
+    let SubscriptSlice::Index(idx_expr) = slice else { check_expr(val_expr, ctx, None); ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
+    let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
+    let idx_t = check_expr(idx_expr, ctx, key_exp);
+    if matches!(&cont_t, TType::Class(_) | TType::Interface(_)) { let vt = check_expr(val_expr, ctx, None); try_user_setitem(&cont_t, &idx_t, &vt, target, stmt_span, ctx); return; }
     let exp_v = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx);
     let vt = check_expr(val_expr, ctx, exp_v.as_ref());
     if let Some(ref ev) = exp_v { check_write_val(&cont_t, container, idx_expr, &vt, ev, val_expr, ctx); }
@@ -79,11 +84,10 @@ pub(crate) fn assign_subscript_val(
 {
     let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { return; };
     let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
-    let idx_t = check_expr(idx_expr, ctx, None);
-    if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx)
-    {
-        check_write_val(&cont_t, container, idx_expr, val_t, &ev, val_span_expr, ctx);
-    }
+    let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
+    let idx_t = check_expr(idx_expr, ctx, key_exp);
+    if try_user_setitem(&cont_t, &idx_t, val_t, val_span_expr, stmt_span, ctx) { return; }
+    if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, val_t, &ev, val_span_expr, ctx); }
 }
 
 fn check_write_val(cont_t: &TType, container: &Expr, idx_expr: &Expr, vt: &TType, ev: &TType, err_expr: &Expr, ctx: &mut CheckContext)
@@ -162,7 +166,7 @@ pub(crate) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
             (0..elts.len()).map(|i| make_union(ms.iter().filter_map(|m| if let TType::Tuple { elems, .. } = resolve_type(m, &ctx.type_env) { elems.get(i).cloned() } else { None }).collect())).collect(),
         _ =>
         {
-            let u = crate::analysis::_builtin_calls::iter_elem_type(&res, val_expr, ctx);
+            let u = iter_elem_type(&res, val_expr, ctx);
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
         }
     };

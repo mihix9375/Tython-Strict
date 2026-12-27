@@ -1,12 +1,14 @@
 //! Container literal checking (lists, sets, tuples, dicts) for Tython.
 
-use crate::analysis::_dict_get::iter_elem_type;
-use crate::analysis::_union_lit::{check_dict_against_union, check_typed_dict_lit, unpack_dict_entry};
 use crate::analysis::builtins::is_hashable;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::dict_get::iter_elem_type;
+use crate::analysis::expr::expected::extract_seq_expected;
+use crate::analysis::expr::union_lit::{check_dict_against_union, check_typed_dict_lit, unpack_dict_entry};
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
+use crate::types::query::flatten_union;
 use crate::types::subtyping::{is_assignable, narrow_none, resolve_type};
 use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
@@ -63,33 +65,35 @@ pub(crate) fn check_seq(kind: SeqKind, elts: &[Expr], expr: &Expr, ctx: &mut Che
     if matches!(kind, SeqKind::Tuple) { return check_tuple_lit(elts, res_exp.as_ref(), ctx); }
     if matches!(kind, SeqKind::List) && elts.len() == 1 && matches!(elts[0].kind, ExprKind::List(_)) && res_exp.is_none()
     {
-        let mut depth = 0usize;
         let mut cur = &elts[0];
         let mut ids = Vec::new();
         while let ExprKind::List(inner) = &cur.kind
         {
             if inner.len() != 1 { break; }
             ids.push(cur.id);
-            depth += 1;
             cur = &inner[0];
         }
         let mut t = check_expr(cur, ctx, None);
         for id in ids.into_iter().rev() { t = TType::List(Box::new(t)); ctx.expr_types.insert(id, t.clone()); }
-        let _ = depth;
         return TType::List(Box::new(t));
     }
     let is_list = matches!(kind, SeqKind::List);
     if elts.is_empty()
     {
-        let ok = if is_list { matches!(res_exp, Some(TType::List(_))) } else { matches!(res_exp, Some(TType::Set(_))) };
+        let ok = expected.is_some_and(|e|
+        {
+            let narrow = narrow_none(&resolve_type(e, &ctx.type_env), false);
+            flatten_union(&narrow).iter().any(|m| match (is_list, resolve_type(m, &ctx.type_env))
+            {
+                (true, TType::List(_) | TType::Sequence(_) | TType::Iterable(_)) => true,
+                (false, TType::Set(_)) => true,
+                _ => false,
+            })
+        });
         if !ok { ctx.expr_error(expr, "TY201", format!("Empty {} literal requires a type annotation", if is_list { "list" } else { "set" })); }
         return if is_list { TType::List(Box::new(TType::Never)) } else { TType::Set(Box::new(TType::Never)) };
     }
-    let elem_exp = match (&res_exp, is_list)
-    {
-        (Some(TType::List(el)), true) | (Some(TType::Set(el)), false) => Some((**el).clone()),
-        _ => None,
-    };
+    let elem_exp = extract_seq_expected(expected, is_list, !is_list, &ctx.type_env);
     let mut elt_types = Vec::with_capacity(elts.len());
     for e in elts
     {
@@ -133,7 +137,7 @@ fn collect_dict_entries(entries: &[(Option<Expr>, Expr)], dk: Option<&TType>, dv
     (kt, vt)
 }
 
-/// Check dict literals against `Dict`, `TypedDictShape`, or infer structural shape (`#38`, `#63`).
+/// Check dict literals against `Dict`, `Mapping`, `TypedDictShape`, or infer structural shape (`#38`, `#63`).
 pub(crate) fn check_dict_lit(entries: &[(Option<Expr>, Expr)], expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let res_exp = expected.map(|e| narrow_none(&resolve_type(e, &ctx.type_env), false));
@@ -141,6 +145,7 @@ pub(crate) fn check_dict_lit(entries: &[(Option<Expr>, Expr)], expr: &Expr, ctx:
     {
         Some(TType::TypedDict(shape)) => return check_typed_dict_lit(entries, shape, expr, ctx),
         Some(TType::Dict(dk, dv)) => return check_homogeneous_dict_lit(entries, dk, dv, ctx),
+        Some(TType::Mapping(kv)) => return check_homogeneous_dict_lit(entries, &kv.0, &kv.1, ctx),
         Some(TType::Union(ms)) =>
         {
             if let Some(matched) = check_dict_against_union(
@@ -150,6 +155,10 @@ pub(crate) fn check_dict_lit(entries: &[(Option<Expr>, Expr)], expr: &Expr, ctx:
             )
             {
                 return matched;
+            }
+            if entries.is_empty() && ms.iter().any(|m| matches!(resolve_type(m, &ctx.type_env), TType::Mapping(_)))
+            {
+                return TType::Dict(Box::new(TType::Never), Box::new(TType::Never));
             }
         }
         _ => {}

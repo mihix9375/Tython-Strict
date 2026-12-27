@@ -1,47 +1,29 @@
-//! Unary, binary, and comparison expression checking for Tython.
+//! Unary and binary operator checking for Tython.
 
-use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::expr::dunders::{check_binop_dunder, check_unary_dunder};
+use crate::analysis::expr::guard::require_usable;
 use crate::syntax::ast::{BinOp, Expr, ExprKind, UnaryOp};
 use crate::types::format::format_type;
-use crate::types::subtyping::resolve_type;
 use crate::types::query;
 use crate::types::typesys::{make_union, FieldSpec, Primitive, TType, TypedDictShape};
 
-pub(crate) use crate::analysis::_cmp_check::check_compare;
+pub(crate) use crate::analysis::expr::cmp::check_compare;
 pub(crate) use crate::types::query::widen_literal;
 
-pub(super) fn flatten_members(ty: &TType) -> Vec<TType> { query::flatten_union(ty) }
-
-pub(super) fn check_usable(ty: &TType, expr: &Expr, ctx: &mut CheckContext, op_desc: &str) -> Option<TType>
-{
-    let res = resolve_type(ty, &ctx.type_env);
-    if matches!(res, TType::Never) { return None; }
-    let has_unk = matches!(res, TType::Unknown)
-        || matches!(&res, TType::Union(ms) if ms.iter().any(|m| matches!(resolve_type(m, &ctx.type_env), TType::Unknown)));
-    if has_unk
-    {
-        ctx.expr_error(expr, "TY205", format!("Cannot {op_desc} value of type 'unknown' without narrowing"));
-        return None;
-    }
-    if is_possibly_none(&res)
-    {
-        ctx.expr_error(expr, "TY206", format!("Cannot {op_desc} possibly None type '{}'", format_type(&res)));
-        return None;
-    }
-    Some(res)
-}
+pub(crate) fn flatten_members(ty: &TType) -> Vec<TType> { query::flatten_union(ty) }
+pub(super) fn is_num(ty: &TType) -> bool { query::is_numeric(ty) }
 
 /// Type-check unary operator `op` given the already-checked `op_t` (`#21`, `#55`).
 pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     if op == UnaryOp::Not { crate::analysis::_order_check_ext::check_truthy(op_t, expr, ctx); return TType::bool(); }
-    let Some(res) = check_usable(op_t, expr, ctx, "apply unary operator to") else { return TType::Never; };
+    let Some(res) = require_usable(op_t, expr, "apply unary operator to", ctx) else { return TType::Never; };
     let mut out = Vec::new();
     for m in flatten_members(&res)
     {
         let w = widen_literal(&m);
-        if let Some(dt) = crate::analysis::_dunder_ops::check_unary_dunder(op, &w, expr, ctx) { out.push(dt); continue; }
+        if let Some(dt) = check_unary_dunder(op, &w, expr, ctx) { out.push(dt); continue; }
         let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float)) };
         if !ok
         {
@@ -54,8 +36,6 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     }
     make_union(out)
 }
-
-pub(super) fn is_num(ty: &TType) -> bool { query::is_numeric(ty) }
 
 fn is_nonneg_int_literal(mut expr: &Expr) -> bool
 {
@@ -70,16 +50,11 @@ fn is_nonneg_int_literal(mut expr: &Expr) -> bool
 
 /// Type-check a binary operation distributing over union operands (`#29`, `#55`).
 pub(crate) fn check_bin_op(
-    op: BinOp,
-    left_t: &TType,
-    right_t: &TType,
-    right_expr: &Expr,
-    expr: &Expr,
-    ctx: &mut CheckContext,
+    op: BinOp, left_t: &TType, right_t: &TType, right_expr: &Expr, expr: &Expr, ctx: &mut CheckContext,
 ) -> TType
 {
-    let lr = check_usable(left_t, expr, ctx, "apply binary operator to");
-    let rr = check_usable(right_t, expr, ctx, "apply binary operator to");
+    let lr = require_usable(left_t, expr, "apply binary operator to", ctx);
+    let rr = require_usable(right_t, expr, "apply binary operator to", ctx);
     let (Some(lr), Some(rr)) = (lr, rr) else { return TType::Never; };
     let (lmems, rmems) = (flatten_members(&lr), flatten_members(&rr));
     let mut out = Vec::new();
@@ -90,7 +65,7 @@ pub(crate) fn check_bin_op(
         {
             let rt = widen_literal(rm);
             let res_opt = bin_single(op, &lt, &rt, right_expr)
-                .or_else(|| crate::analysis::_dunder_ops::check_binop_dunder(op, &lt, &rt, expr, ctx));
+                .or_else(|| check_binop_dunder(op, &lt, &rt, expr, ctx));
             let Some(res) = res_opt else
             {
                 ctx.expr_error(expr, "TY204", format!("Unsupported operand types '{}' and '{}'", format_type(&lr), format_type(&rr)));
@@ -145,14 +120,10 @@ fn bin_single(op: BinOp, lt: &TType, rt: &TType, right_expr: &Expr) -> Option<TT
             else { Some(TType::Tuple { elems: vec![make_union(elems.clone())], variadic: true }) }
         }
         (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, TType::Set(le), TType::Set(re)) =>
-        {
-            Some(TType::Set(Box::new(make_union(vec![(**le).clone(), (**re).clone()]))))
-        }
+            Some(TType::Set(Box::new(make_union(vec![(**le).clone(), (**re).clone()])))),
         (BinOp::Sub, TType::Set(le), TType::Set(_)) => Some(TType::Set(le.clone())),
         (BinOp::BitOr, TType::Dict(lk, lv), TType::Dict(rk, rv)) =>
-        {
-            Some(TType::Dict(Box::new(make_union(vec![(**lk).clone(), (**rk).clone()])), Box::new(make_union(vec![(**lv).clone(), (**rv).clone()]))))
-        }
+            Some(TType::Dict(Box::new(make_union(vec![(**lk).clone(), (**rk).clone()])), Box::new(make_union(vec![(**lv).clone(), (**rv).clone()])))),
         (BinOp::BitOr, TType::TypedDict(ls), TType::TypedDict(rs)) => Some(merge_td_shapes(ls, rs)),
         (BinOp::BitOr, TType::Dict(dk, dv), TType::TypedDict(s))
         | (BinOp::BitOr, TType::TypedDict(s), TType::Dict(dk, dv)) =>

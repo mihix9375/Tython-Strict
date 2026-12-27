@@ -1,18 +1,19 @@
 //! Special built-in calls (`isinstance`, `len`, `range`, `enumerate`, `zip`, containers).
 
-use crate::analysis::_call_extra::check_type_call;
-use crate::analysis::_hof_calls::check_sorted;
-use crate::analysis::_num_builtins::{check_len, check_num_builtin};
-use crate::analysis::builtins::{is_hashable, resolve_type_expr};
+use crate::analysis::builtins::resolve_type_expr;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::builtins_helpers::{check_empty_ctor, check_iter_ctor};
+use crate::analysis::expr::builtins_num::{check_len, check_num_builtin};
+use crate::analysis::expr::call_extra::check_type_call;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::hof::check_sorted;
 use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
-use crate::types::typesys::{make_union, TType};
+use crate::types::typesys::TType;
 
-pub(crate) use crate::analysis::_dict_get::{check_dict_get, iter_elem_type};
+pub(crate) use crate::analysis::expr::dict_get::iter_elem_type;
 
 /// Handle special built-ins unless locally shadowed in `ctx.scopes`.
 pub(crate) fn check_special_builtin(
@@ -21,7 +22,7 @@ pub(crate) fn check_special_builtin(
 ) -> Option<TType>
 {
     if ctx.scopes.lookup(ctx.scope, name).is_some() { return None; }
-    if let Some(res) = check_num_builtin(name, call, args, keywords, ctx) { return Some(res); }
+    if let Some(res) = check_num_builtin(name, call, args, keywords, ctx, expected) { return Some(res); }
     match name
     {
         "isinstance" =>
@@ -113,72 +114,6 @@ pub(crate) fn check_special_builtin(
         "list" | "set" | "dict" | "tuple" if args.is_empty() && keywords.is_empty() => Some(check_empty_ctor(name, call, ctx, expected)),
         "list" | "set" | "dict" | "tuple" if args.len() == 1 && keywords.is_empty() => Some(check_iter_ctor(name, &args[0], ctx)),
         _ => None,
-    }
-}
-
-fn check_empty_ctor(name: &str, call: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
-{
-    let exp = expected.map(|e| resolve_type(e, &ctx.type_env));
-    match name
-    {
-        "list" => { if !matches!(exp, Some(TType::List(_))) { ctx.expr_error(call, "TY201", "Empty list() requires a type annotation"); } TType::List(Box::new(TType::Never)) }
-        "set" => { if !matches!(exp, Some(TType::Set(_))) { ctx.expr_error(call, "TY201", "Empty set() requires a type annotation"); } TType::Set(Box::new(TType::Never)) }
-        "dict" => { if !matches!(exp, Some(TType::Dict(_, _) | TType::TypedDict(_))) { ctx.expr_error(call, "TY201", "Empty dict() requires a type annotation"); } TType::Dict(Box::new(TType::Never), Box::new(TType::Never)) }
-        _ => TType::Tuple { elems: Vec::new(), variadic: false },
-    }
-}
-
-fn check_iter_ctor(name: &str, arg: &Expr, ctx: &mut CheckContext) -> TType
-{
-    let raw = resolve_type(&check_expr(arg, ctx, None), &ctx.type_env);
-    if matches!(raw, TType::Never)
-    {
-        return match name
-        {
-            "list" => TType::List(Box::new(TType::Never)),
-            "set" => TType::Set(Box::new(TType::Never)),
-            "dict" => TType::Dict(Box::new(TType::Never), Box::new(TType::Never)),
-            _ => TType::Tuple { elems: vec![TType::Never], variadic: true },
-        };
-    }
-    if name == "dict"
-    {
-        return match &raw
-        {
-            TType::Dict(k, v) => TType::Dict(k.clone(), v.clone()),
-            TType::TypedDict(s) =>
-            {
-                let vals: Vec<TType> = s.fields.iter().map(|f| f.ty.clone()).collect();
-                let vu = if vals.is_empty() { TType::Unknown } else { make_union(vals) };
-                TType::Dict(Box::new(TType::str()), Box::new(vu))
-            }
-            _ =>
-            {
-                let el = iter_elem_type(&raw, arg, ctx);
-                if let TType::Tuple { elems, .. } = el
-                {
-                    if elems.len() == 2
-                    {
-                        if !is_hashable(&elems[0], &ctx.type_env) { ctx.expr_error(arg, "TY204", format!("Dict key type '{}' is not hashable", format_type(&elems[0]))); }
-                        crate::analysis::effects::invalidate_nested_dunders(&elems[0], &["__hash__", "__eq__"], ctx);
-                        return TType::Dict(Box::new(elems[0].clone()), Box::new(elems[1].clone()));
-                    }
-                }
-                TType::Dict(Box::new(TType::Unknown), Box::new(TType::Unknown))
-            }
-        };
-    }
-    let elem = iter_elem_type(&raw, arg, ctx);
-    match name
-    {
-        "list" => TType::List(Box::new(elem)),
-        "set" =>
-        {
-            if !is_hashable(&elem, &ctx.type_env) { ctx.expr_error(arg, "TY204", format!("Set element type '{}' is not hashable", format_type(&elem))); }
-            crate::analysis::effects::invalidate_nested_dunders(&elem, &["__hash__", "__eq__"], ctx);
-            TType::Set(Box::new(elem))
-        }
-        _ => TType::Tuple { elems: vec![elem], variadic: true },
     }
 }
 

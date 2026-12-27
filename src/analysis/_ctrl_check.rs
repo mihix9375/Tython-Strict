@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use crate::analysis::_ctrl_hoist::hoist_if_decls;
 pub(crate) use crate::analysis::_ctrl_hoist::bind_target;
-use crate::analysis::_builtin_calls::iter_elem_type;
-use crate::analysis::_comp_check::extract_dict_loop_key;
+use crate::analysis::expr::builtins_call::iter_elem_type;
+use crate::analysis::expr::comp::extract_dict_loop_key;
 use crate::analysis::flow::{
     filter_flow_to_scope, invalidate_mutations, join_facts, join_flow, save_flow, FlowState,
 };

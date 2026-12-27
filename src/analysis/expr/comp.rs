@@ -1,13 +1,14 @@
-//! Comprehension checking (list, set, generator, dict comprehensions) for Tython.
+//! Comprehension checking (list, set, generator, dict comprehensions) with expected propagation.
 
 use std::collections::HashSet;
 
 use crate::analysis::_assign_check::assign_target_val;
-use crate::analysis::_builtin_calls::iter_elem_type;
 use crate::analysis::_scope_checks::check_not_const_rebind;
 use crate::analysis::builtins::is_hashable;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::builtins_call::iter_elem_type;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::expected::{extract_dict_expected, extract_seq_expected};
 use crate::analysis::narrowing::{combine_facts, NarrowFacts};
 use crate::analysis::scope::{ScopeId, Symbol, SymbolKind};
 use crate::syntax::ast::{Comprehension, Expr, ExprKind};
@@ -15,9 +16,10 @@ use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{make_union, TType};
 
-pub(crate) use crate::analysis::_lambda_check::check_lambda;
+pub(crate) use crate::analysis::expr::lambda::check_lambda;
 
 /// Kind of non-dict comprehension (`list`, `set`, or `generator`).
+#[derive(Clone, Copy)]
 pub(crate) enum CompKind { List, Set, Gen }
 
 /// Extract `(dict_name, key_var_name)` for `for k in d`, `for k in d.keys()`, or `for k, v in d.items()` (`#117`).
@@ -99,47 +101,54 @@ fn bind_comp_target(target: &Expr, elem_t: &TType, iter_expr: &Expr, ctx: &mut C
     }
 }
 
-fn restore_comp_facts(prev: NarrowFacts, after: &NarrowFacts, comp_targets: &HashSet<String>) -> NarrowFacts
+fn collect_comp_targets(gens: &[Comprehension]) -> HashSet<String>
 {
-    prev.restore_after_comp(after, comp_targets)
+    let mut out = HashSet::new();
+    for g in gens { crate::analysis::_scope_checks::collect_target_names(&g.target, &mut out); }
+    out
 }
 
-fn collect_comp_targets(gens: &[Comprehension]) -> HashSet<String> { let mut out = HashSet::new(); for g in gens { crate::analysis::_scope_checks::collect_target_names(&g.target, &mut out); } out }
-
 /// Check list, set, and generator comprehension expressions (`#28`, `#38`, `#51`, `#146`).
-pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx: &mut CheckContext) -> TType
+pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let targets = collect_comp_targets(gens);
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
-    let elt_t = check_expr(elt, ctx, None);
-    let next_facts = restore_comp_facts(prev_facts, &ctx.flow.facts, &targets);
+    let elt_exp = extract_seq_expected(expected, matches!(kind, CompKind::List), matches!(kind, CompKind::Set), &ctx.type_env);
+    let elt_t = check_expr(elt, ctx, elt_exp.as_ref());
+    let next_facts = prev_facts.restore_after_comp(&ctx.flow.facts, &targets);
     ctx.scope = prev_scope;
     ctx.flow.facts = next_facts;
     ctx.flow.unassigned = prev_unassigned;
+    let final_elt = match (kind, &elt_exp)
+    {
+        (CompKind::List | CompKind::Set, Some(ee)) if is_assignable(&elt_t, ee, &ctx.type_env) => ee.clone(),
+        _ => elt_t,
+    };
     match kind
     {
-        CompKind::List => TType::List(Box::new(elt_t)),
+        CompKind::List => TType::List(Box::new(final_elt)),
         CompKind::Set =>
         {
-            if !matches!(elt_t, TType::Never) && !is_hashable(&elt_t, &ctx.type_env)
+            if !matches!(final_elt, TType::Never) && !is_hashable(&final_elt, &ctx.type_env)
             {
-                ctx.expr_error(elt, "TY204", format!("Unhashable set element type '{}'", format_type(&elt_t)));
+                ctx.expr_error(elt, "TY204", format!("Unhashable set element type '{}'", format_type(&final_elt)));
             }
-            crate::analysis::effects::invalidate_nested_dunders(&elt_t, &["__hash__", "__eq__"], ctx);
-            TType::Set(Box::new(elt_t))
+            crate::analysis::effects::invalidate_nested_dunders(&final_elt, &["__hash__", "__eq__"], ctx);
+            TType::Set(Box::new(final_elt))
         }
-        CompKind::Gen => TType::Iterator(Box::new(elt_t)),
+        CompKind::Gen => TType::Iterator(Box::new(final_elt)),
     }
 }
 
 /// Check dictionary comprehension expressions (`#38`, `#51`).
-pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ctx: &mut CheckContext) -> TType
+pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let targets = collect_comp_targets(gens);
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
-    let kt = check_expr(key, ctx, None);
-    let vt = check_expr(val, ctx, None);
-    let next_facts = restore_comp_facts(prev_facts, &ctx.flow.facts, &targets);
+    let kv_exp = extract_dict_expected(expected, &ctx.type_env);
+    let kt = check_expr(key, ctx, kv_exp.as_ref().map(|(k, _)| k));
+    let vt = check_expr(val, ctx, kv_exp.as_ref().map(|(_, v)| v));
+    let next_facts = prev_facts.restore_after_comp(&ctx.flow.facts, &targets);
     ctx.scope = prev_scope;
     ctx.flow.facts = next_facts;
     ctx.flow.unassigned = prev_unassigned;
@@ -148,6 +157,13 @@ pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ct
         ctx.expr_error(key, "TY204", format!("Unhashable dict key type '{}'", format_type(&kt)));
     }
     crate::analysis::effects::invalidate_nested_dunders(&kt, &["__hash__", "__eq__"], ctx);
+    if let Some((ek, ev)) = kv_exp
+    {
+        if is_assignable(&kt, &ek, &ctx.type_env) && is_assignable(&vt, &ev, &ctx.type_env)
+        {
+            return TType::Dict(Box::new(ek), Box::new(ev));
+        }
+    }
     TType::Dict(Box::new(kt), Box::new(vt))
 }
 

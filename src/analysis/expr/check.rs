@@ -1,19 +1,19 @@
 //! Expression type inference and iterative operator checking for Tython.
 
-use crate::analysis::_builtin_calls::iter_elem_type;
-use crate::analysis::_comp_check::{check_comp, check_dict_comp, check_lambda, check_named_expr, CompKind};
-use crate::analysis::_dict_get::{check_await, check_call_and_post};
-use crate::analysis::_ops_check::{check_bin_op, check_compare, check_unary_op_ty};
-use crate::analysis::builtins::{
-    is_possibly_none, lookup_builtin_value, resolve_attribute, FORBIDDEN_CALLS,
-};
+use crate::analysis::builtins::{lookup_builtin_value, resolve_attribute, FORBIDDEN_CALLS};
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::lit_check::{check_dict_lit, check_seq, SeqKind};
+use crate::analysis::expr::builtins_call::iter_elem_type;
+use crate::analysis::expr::comp::{check_comp, check_dict_comp, check_lambda, check_named_expr, CompKind};
+use crate::analysis::expr::dict_get::{check_await, check_call_and_post};
+use crate::analysis::expr::expected::expects_literal;
+use crate::analysis::expr::guard::require_usable;
+use crate::analysis::expr::literals::{check_dict_lit, check_seq, SeqKind};
+use crate::analysis::expr::methods_scalar::unbound_builtin_method;
+use crate::analysis::expr::ops::{check_bin_op, check_compare, check_unary_op_ty};
+use crate::analysis::expr::subscript::check_subscript;
 use crate::analysis::narrowing::combine_facts;
-use crate::analysis::subscript_check::check_subscript;
 use crate::syntax::ast::{BinOp, BoolOpKind, Expr, ExprKind, FStringPart, UnaryOp};
-use crate::types::format::format_type;
-use crate::types::subtyping::{narrow_none, resolve_type, TypeEnv};
+use crate::types::subtyping::{narrow_none, resolve_type};
 use crate::types::typesys::{make_union, LiteralVal, TType};
 
 /// Infer and validate the static type of an `Expr`, recording it in `ctx.expr_types`.
@@ -22,17 +22,6 @@ pub fn check_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>)
     let res = infer_expr(expr, ctx, expected);
     ctx.expr_types.insert(expr.id, res.clone());
     res
-}
-
-fn expects_literal(expected: Option<&TType>, env: &TypeEnv) -> bool
-{
-    let Some(exp) = expected else { return false; };
-    match resolve_type(exp, env)
-    {
-        TType::Literal(_) => true,
-        TType::Union(ms) => ms.iter().any(|m| matches!(resolve_type(m, env), TType::Literal(_))),
-        _ => false,
-    }
 }
 
 enum EvalTask<'a> { Eval(&'a Expr), DoUnary(&'a Expr, UnaryOp), DoBinary(&'a Expr, BinOp, &'a Expr) }
@@ -82,28 +71,37 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::RawPyStr(_) => TType::str(),
         ExprKind::Bytes(b) => if lit { TType::Literal(LiteralVal::Bytes(b.clone())) } else { TType::bytes() },
         ExprKind::Name(id) => check_name(id, expr, ctx),
-        ExprKind::FString { parts } => { for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::effects::invalidate_fstring_interp(&st, ctx); } } TType::str() }
-        ExprKind::Unary { op: UnaryOp::Neg, operand } if lit =>
+        ExprKind::FString { parts } =>
         {
-            if let ExprKind::Int(s) = &operand.kind { ctx.expr_types.insert(operand.id, s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int())); return format!("-{s}").parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()); }
+            for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::effects::invalidate_fstring_interp(&st, ctx); } }
+            TType::str()
+        }
+        ExprKind::Unary { op: op @ (UnaryOp::Neg | UnaryOp::Pos), operand } if lit =>
+        {
+            if let ExprKind::Int(s) = &operand.kind
+            {
+                let base_t = s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int());
+                ctx.expr_types.insert(operand.id, base_t.clone());
+                return if *op == UnaryOp::Pos { base_t } else { format!("-{s}").parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()) };
+            }
             eval_bin_unary(expr, ctx)
         }
         ExprKind::Unary { .. } | ExprKind::Binary { .. } => eval_bin_unary(expr, ctx),
-        ExprKind::BoolOp { op, values } => check_boolop(*op, values, ctx),
+        ExprKind::BoolOp { op, values } => check_boolop(*op, values, ctx, expected),
         ExprKind::Compare { left, ops, comparators } => check_compare(left, ops, comparators, expr, ctx),
         ExprKind::List(elts) => check_seq(SeqKind::List, elts, expr, ctx, expected),
         ExprKind::Set(elts) => check_seq(SeqKind::Set, elts, expr, ctx, expected),
         ExprKind::Tuple(elts) => check_seq(SeqKind::Tuple, elts, expr, ctx, expected),
         ExprKind::Dict(entries) => check_dict_lit(entries, expr, ctx, expected),
-        ExprKind::ListComp { elt, generators } => check_comp(elt, generators, CompKind::List, ctx),
-        ExprKind::SetComp { elt, generators } => check_comp(elt, generators, CompKind::Set, ctx),
-        ExprKind::GeneratorExp { elt, generators } => check_comp(elt, generators, CompKind::Gen, ctx),
-        ExprKind::DictComp { key, value, generators } => check_dict_comp(key, value, generators, ctx),
+        ExprKind::ListComp { elt, generators } => check_comp(elt, generators, CompKind::List, ctx, expected),
+        ExprKind::SetComp { elt, generators } => check_comp(elt, generators, CompKind::Set, ctx, expected),
+        ExprKind::GeneratorExp { elt, generators } => check_comp(elt, generators, CompKind::Gen, ctx, expected),
+        ExprKind::DictComp { key, value, generators } => check_dict_comp(key, value, generators, ctx, expected),
         ExprKind::Subscript { value, slice } => check_subscript(expr, value, slice, ctx),
         ExprKind::Attribute { value, attr } => check_attr(value, attr, expr, ctx),
         ExprKind::Call { func, args, keywords } => check_call_and_post(expr, func, args, keywords, ctx, expected),
         ExprKind::IfExp { test, body, orelse } => check_ifexp(test, body, orelse, ctx, expected),
-        ExprKind::Await(sub) => check_await(sub, expr, ctx),
+        ExprKind::Await(sub) => check_await(sub, expr, ctx, expected),
         ExprKind::NamedExpr { target, value } => check_named_expr(target, value, expr, ctx),
         ExprKind::Lambda { params, body } => check_lambda(params, body, expr, ctx, expected),
         ExprKind::Starred(inner) => { let it = check_expr(inner, ctx, None); iter_elem_type(&it, inner, ctx) }
@@ -138,14 +136,14 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
     TType::Never
 }
 
-fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TType
+fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let (mut surviving, mut surviving_un, is_and) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone(), op == BoolOpKind::And);
     let mut vts = Vec::with_capacity(values.len());
     for (idx, val) in values.iter().enumerate()
     {
         let step_start = ctx.flow.facts.clone();
-        let vt = check_expr(val, ctx, None);
+        let vt = check_expr(val, ctx, expected);
         if idx + 1 < values.len() { crate::analysis::_order_check_ext::check_truthy(&vt, val, ctx); }
         vts.push(vt);
         surviving.retain_unmutated(&step_start, &ctx.flow.facts);
@@ -165,11 +163,15 @@ fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TTyp
 
 fn check_attr(value: &Expr, attr: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    if let ExprKind::Name(n) = &value.kind { if ctx.scopes.lookup(ctx.scope, n).is_none() { if let Some(m) = crate::analysis::_container_methods::unbound_builtin_method(n, attr) { return m; } } }
-    let obj_t = resolve_type(&check_expr(value, ctx, None), &ctx.type_env);
-    if matches!(obj_t, TType::Never) { return TType::Never; }
-    if matches!(obj_t, TType::Unknown) { ctx.expr_error(value, "TY205", "Cannot access attribute on 'unknown' without narrowing"); return TType::Never; }
-    if is_possibly_none(&obj_t) { ctx.expr_error(value, "TY206", format!("Cannot access attribute on possibly None '{}'", format_type(&obj_t))); return TType::Never; }
+    if let ExprKind::Name(n) = &value.kind
+    {
+        if ctx.scopes.lookup(ctx.scope, n).is_none()
+        {
+            if let Some(m) = unbound_builtin_method(n, attr) { return m; }
+        }
+    }
+    let raw = check_expr(value, ctx, None);
+    let Some(obj_t) = require_usable(&raw, value, "access attribute on", ctx) else { return TType::Never; };
     resolve_attribute(&obj_t, attr, expr, ctx)
 }
 

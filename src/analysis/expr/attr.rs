@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::analysis::_container_methods::container_method;
-use crate::analysis::_ops_check::widen_literal;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::methods_map::container_method;
+use crate::analysis::expr::ops::widen_literal;
 use crate::analysis::type_subst::{
     collect_base_bundle, collect_class_bundle, find_private_owner, find_private_owner_in_bases,
     substitute_type_vars, ClassBundle,
@@ -16,8 +16,7 @@ use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, FuncType, PropertySpec, TType};
 
-/// Replace unresolved self `TypeRef(cls.name)` inside returned method types (`#88`, `#91`).
-fn unfold_self_ref(ty: TType, recv: &TType, cls_name: &str, cls_t: &crate::types::typesys::ClassType) -> TType
+fn unfold_self_ref(ty: TType, recv: &TType, cls_name: &str) -> TType
 {
     let mut mapped = recv.clone();
     if let TType::Class(rc) = &recv
@@ -28,7 +27,6 @@ fn unfold_self_ref(ty: TType, recv: &TType, cls_name: &str, cls_t: &crate::types
             mapped = substitute_type_vars(&mapped, &m);
         }
     }
-    let _ = cls_t;
     match ty
     {
         TType::Func(mut f) => { if matches!(f.ret.as_ref(), TType::TypeRef(r) if r == cls_name) { f.ret = Box::new(mapped); } TType::Func(f) }
@@ -132,9 +130,9 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
             {
                 for tp in c.type_params.iter().rev() { if !f.type_params.contains(tp) { f.type_params.insert(0, tp.clone()); } }
             }
-            return unfold_self_ref(ty, &TType::Class(gen_c), &c.name, c);
+            return unfold_self_ref(ty, &TType::Class(gen_c), &c.name);
         }
-        return unfold_self_ref(ty, &inner_res, &c.name, c);
+        return unfold_self_ref(ty, &inner_res, &c.name);
     }
     ctx.expr_error(err_node, "TY204", format!("Type 'type[{}]' has no attribute '{attr}'", c.name));
     TType::Unknown
@@ -145,7 +143,7 @@ fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::type
     if cls.is_some() && check_priv(find_private_owner(res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(res, &ctx.type_env);
     if bundle.properties.contains_key(attr) { crate::analysis::_order_check::check_member_order(res, attr, err_node.span, ctx); crate::analysis::effects::invalidate_member(res, attr, ctx); }
-    if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return if let Some(c) = cls { unfold_self_ref(ty, res, &c.name, c) } else { ty }; }
+    if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return if let Some(c) = cls { unfold_self_ref(ty, res, &c.name) } else { ty }; }
     ctx.expr_error(err_node, "TY204", format!("Type '{name}' has no attribute '{attr}'"));
     TType::Unknown
 }

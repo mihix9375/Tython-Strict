@@ -3,15 +3,16 @@
 use std::collections::BTreeSet;
 
 use crate::analysis::_assign_sub::{assign_subscript_val, assign_unpack, aug_binop, check_assign_subscript, check_del_typed_dict};
-use crate::analysis::_attr_resolve::inspect_class_attr;
+use crate::analysis::expr::attr::inspect_class_attr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::dunders::check_aug_dunder;
+use crate::analysis::expr::guard::{check_sub_usable, require_usable};
+use crate::analysis::expr::ops::check_bin_op;
 use crate::analysis::flow::narrow_assigned_type;
-use crate::analysis::_ops_check::check_bin_op;
 use crate::analysis::_scope_checks::check_not_const_rebind;
-use crate::analysis::builtins::{is_possibly_none, lookup_builtin_value, resolve_attribute};
+use crate::analysis::builtins::{lookup_builtin_value, resolve_attribute};
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
 use crate::analysis::scope::{Symbol, SymbolKind};
-use crate::analysis::subscript_check::check_sub_usable;
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind, SubscriptSlice, VarKind};
 use crate::syntax::token::Span;
@@ -99,7 +100,7 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
         {
             if ctx.flow.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound")); }
             let (cur_t, vt) = (ctx.lookup_var(id).unwrap_or_else(|| sym.ty.clone()), check_expr(val, ctx, None));
-            let rt = aug_binop(op_s).map(|b| crate::analysis::_dunder_ops::check_aug_dunder(b, &cur_t, &vt, val, ctx).unwrap_or_else(|| check_bin_op(b, &cur_t, &vt, val, val, ctx))).unwrap_or(TType::Unknown);
+            let rt = aug_binop(op_s).map(|b| check_aug_dunder(b, &cur_t, &vt, val, ctx).unwrap_or_else(|| check_bin_op(b, &cur_t, &vt, val, val, ctx))).unwrap_or(TType::Unknown);
             if !is_assignable(&rt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", "Augmented assignment type mismatch"); }
             rt
         }
@@ -122,7 +123,7 @@ fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_
 {
     let (vt, span_e) = match (op, rhs)
     {
-        (Some(op_s), Ok(v)) => { let r = check_expr(v, ctx, None); (aug_binop(op_s).map(|b| crate::analysis::_dunder_ops::check_aug_dunder(b, read_t, &r, target, ctx).unwrap_or_else(|| check_bin_op(b, read_t, &r, v, target, ctx))).unwrap_or(TType::Unknown), v) }
+        (Some(op_s), Ok(v)) => { let r = check_expr(v, ctx, None); (aug_binop(op_s).map(|b| check_aug_dunder(b, read_t, &r, target, ctx).unwrap_or_else(|| check_bin_op(b, read_t, &r, v, target, ctx))).unwrap_or(TType::Unknown), v) }
         (None, Ok(v)) => (check_expr(v, ctx, Some(dst_t)), v),
         (_, Err((t, e))) => (t.clone(), e),
     };
@@ -131,11 +132,8 @@ fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_
 
 pub(crate) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, ctx: &mut CheckContext)
 {
-    let obj_t = resolve_type(&check_expr(obj_expr, ctx, None), &ctx.type_env);
-    let bad = matches!(obj_t, TType::Never)
-        || (matches!(obj_t, TType::Unknown) && { ctx.expr_error(obj_expr, "TY205", "Cannot mutate 'unknown' without narrowing"); true })
-        || (is_possibly_none(&obj_t) && { ctx.expr_error(obj_expr, "TY206", "Cannot mutate possibly None value"); true });
-    if bad { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    let raw_obj = check_expr(obj_expr, ctx, None);
+    let Some(obj_t) = require_usable(&raw_obj, obj_expr, "mutate", ctx) else { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; };
     let (frozen, prop_opt) = inspect_class_attr(&obj_t, attr, &ctx.type_env, &mut BTreeSet::new());
     if frozen { ctx.expr_error(target, "TY204", format!("Cannot assign to field '{attr}' of frozen dataclass")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
     if let Some((owner, prop)) = prop_opt

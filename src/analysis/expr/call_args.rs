@@ -2,12 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_builtin_calls::iter_elem_type;
-use crate::analysis::_call_extra::unify_tv;
-use crate::analysis::_call_fresh::{check_fresh_literals, finish_deferred, is_fresh_container_lit};
-use crate::analysis::call_check::check_typed_val;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::builtins_call::iter_elem_type;
+use crate::analysis::expr::call_extra::unify_tv;
+use crate::analysis::expr::call_fresh::{check_fresh_literals, finish_deferred, is_fresh_container_lit};
+use crate::analysis::expr::calls::check_typed_val;
+use crate::analysis::expr::check::check_expr;
 use crate::analysis::type_subst::substitute_type_vars;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;

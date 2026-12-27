@@ -2,36 +2,17 @@
 
 use std::collections::HashMap;
 
-use crate::analysis::_ops_check::widen_literal;
-use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::call_extra::try_type_subscript;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::dunders::check_getitem_dunder;
 use crate::analysis::narrowing::canonical_key;
 use crate::syntax::ast::{Expr, ExprKind, SubscriptSlice, UnaryOp};
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::subtyping::is_assignable;
 use crate::types::typesys::{make_union, FieldSpec, Primitive, TType, TypedDictShape};
 
-/// Resolve subscript receiver type and reject `Never`, `Unknown`, or `None`.
-pub(crate) fn check_sub_usable(expr: &Expr, desc: &str, ctx: &mut CheckContext) -> Option<TType>
-{
-    let raw = check_expr(expr, ctx, None);
-    let ty = widen_literal(&resolve_type(&raw, &ctx.type_env));
-    if matches!(ty, TType::Never) { return None; }
-    let has_unk = matches!(ty, TType::Unknown)
-        || matches!(&ty, TType::Union(ms) if ms.iter().any(|m| matches!(resolve_type(m, &ctx.type_env), TType::Unknown)));
-    if has_unk
-    {
-        ctx.expr_error(expr, "TY205", format!("Cannot {desc} 'unknown' without narrowing"));
-        return None;
-    }
-    if is_possibly_none(&ty)
-    {
-        ctx.expr_error(expr, "TY206", format!("Cannot {desc} possibly None '{}'", format_type(&ty)));
-        return None;
-    }
-    Some(ty)
-}
+pub(crate) use crate::analysis::expr::guard::check_sub_usable;
 
 fn extract_const_int(expr: &Expr) -> Option<i64>
 {
@@ -55,13 +36,13 @@ fn check_int_idx(idx_expr: &Expr, idx_t: &TType, label: &str, ctx: &mut CheckCon
     }
 }
 
-/// Type-check indexing and slicing with safe dict and `TypedDictShape` enforcement.
+/// Type-check indexing and slicing with safe dict, `TypedDictShape`, and key-expected enforcement.
 pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice, ctx: &mut CheckContext) -> TType
 {
     let Some(val_t) = check_sub_usable(value, "index", ctx) else { return TType::Never; };
     if let (TType::Type(inner), SubscriptSlice::Index(idx)) = (&val_t, slice)
     {
-        return crate::analysis::_call_extra::try_type_subscript(inner, idx, expr.span, ctx);
+        return try_type_subscript(inner, idx, expr.span, ctx);
     }
     let idx_expr = match slice
     {
@@ -71,7 +52,13 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
         }
         SubscriptSlice::Index(idx) => idx,
     };
-    let idx_t = check_expr(idx_expr, ctx, None);
+    let key_exp = match &val_t
+    {
+        TType::Dict(dk, _) => Some(dk.as_ref()),
+        TType::Mapping(kv) => Some(&kv.0),
+        _ => None,
+    };
+    let idx_t = check_expr(idx_expr, ctx, key_exp);
     match &val_t
     {
         TType::List(elem) | TType::Sequence(elem) => { check_int_idx(idx_expr, &idx_t, "Sequence", ctx); (**elem).clone() }
@@ -83,7 +70,7 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
         TType::Mapping(kv) => check_kv_index("Mapping", &kv.0, &kv.1, value, idx_expr, &idx_t, expr, ctx),
         TType::TypedDict(shape) => check_shape_index(shape, value, idx_expr, expr, ctx),
         TType::Class(_) | TType::Interface(_) =>
-            crate::analysis::_dunder_ops::check_getitem_dunder(&val_t, &idx_t, idx_expr, ctx)
+            check_getitem_dunder(&val_t, &idx_t, idx_expr, ctx)
                 .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t))); TType::Unknown }),
         _ =>
         {
@@ -94,12 +81,8 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
 }
 
 fn check_slice(
-    val_t: &TType,
-    lower: Option<&Expr>,
-    upper: Option<&Expr>,
-    step: Option<&Expr>,
-    expr: &Expr,
-    ctx: &mut CheckContext,
+    val_t: &TType, lower: Option<&Expr>, upper: Option<&Expr>, step: Option<&Expr>,
+    expr: &Expr, ctx: &mut CheckContext,
 ) -> TType
 {
     let bound_t = make_union(vec![TType::int(), TType::none()]);

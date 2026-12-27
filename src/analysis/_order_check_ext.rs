@@ -3,10 +3,10 @@
 use std::collections::BTreeSet;
 
 use crate::analysis::_dc_extra::collect_compared_dc_fields;
-use crate::analysis::_dunder_ops::{dunder_arity_ok, lookup_dunder};
+use crate::analysis::expr::dunders::{check_user_len, dunder_arity_ok, lookup_dunder};
+use crate::analysis::expr::guard::require_usable;
+use crate::analysis::expr::ops::{flatten_members, widen_literal};
 use crate::analysis::_mro_bundle::mro_order;
-use crate::analysis::_ops_check::{flatten_members, widen_literal};
-use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
@@ -75,10 +75,9 @@ pub(crate) fn refresh_cls_for_order(cls: &ClassType, env: &TypeEnv) -> ClassType
 /// Check `async for` iterable protocol (`__aiter__` / `__anext__`) (`#233`).
 pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    let res = widen_literal(&resolve_type(ty, &ctx.type_env));
-    if matches!(res, TType::Never) { return TType::Never; }
-    if matches!(res, TType::Unknown) { ctx.expr_error(expr, "TY205", "Cannot async-iterate over 'unknown'"); return TType::Unknown; }
-    if is_possibly_none(&res) { ctx.expr_error(expr, "TY206", format!("Cannot async-iterate over possibly None '{}'", format_type(&res))); return TType::Unknown; }
+    let raw = widen_literal(&resolve_type(ty, &ctx.type_env));
+    if matches!(raw, TType::Never) { return TType::Never; }
+    let Some(res) = require_usable(&raw, expr, "async-iterate over", ctx) else { return TType::Unknown; };
     if let TType::Union(ms) = res { return make_union(ms.iter().map(|m| async_iter_elem_type(m, expr, ctx)).collect()); }
     if matches!(res, TType::Class(_) | TType::Interface(_))
     {
@@ -121,7 +120,7 @@ pub(crate) fn check_truthy(ty: &TType, expr: &Expr, ctx: &mut CheckContext)
         }
         else if lookup_dunder(&m, "__len__", &ctx.type_env).is_some()
         {
-            crate::analysis::_dunder_ops::check_user_len(&m, expr, ctx);
+            check_user_len(&m, expr, ctx);
         }
     }
 }

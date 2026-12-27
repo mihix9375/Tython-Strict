@@ -1,7 +1,7 @@
 //! Default-closed catalog of built-in/method call effects and implicit dunder hooks.
 //! Any unrecognized built-in or method defaults to `CallEffect::Opaque`.
 
-use crate::analysis::_dunder_ops::binop_dunders;
+use crate::analysis::expr::dunders::binop_dunders;
 use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::syntax::ast::{CmpOp, Expr, ExprKind, FStringPart, Stmt, StmtKind, SubscriptSlice, UnaryOp};
 use crate::types::typesys::{Primitive, TType};

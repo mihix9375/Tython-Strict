@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::_assign_sub::aug_binop;
-use crate::analysis::_dunder_ops::binop_dunders;
+use crate::analysis::expr::dunders::binop_dunders;
 use crate::analysis::_order_check::find_dep_key;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::effects::catalog::visit_expr_implicit_dunders;

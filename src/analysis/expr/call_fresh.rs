@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_call_extra::unify_tv;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::call_extra::unify_tv;
+use crate::analysis::expr::check::check_expr;
 use crate::analysis::type_subst::substitute_type_vars;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;

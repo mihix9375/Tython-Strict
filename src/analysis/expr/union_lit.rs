@@ -3,13 +3,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
-fn iter_union_members(ty: &TType, env: &crate::types::subtyping::TypeEnv, seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
+fn iter_union_members(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
 {
     if let TType::TypeRef(r) = ty { if !seen.insert(r.clone()) { return; } }
     let res = resolve_type(ty, env);
@@ -22,10 +22,7 @@ fn iter_union_members(ty: &TType, env: &crate::types::subtyping::TypeEnv, seen: 
 
 /// Try checking a dict literal against `TypedDictShape` or `Dict` members of a union.
 pub(crate) fn check_dict_against_union<FS, FD>(
-    union_members: &[TType],
-    ctx: &mut CheckContext,
-    mut check_shape: FS,
-    mut check_dict: FD,
+    union_members: &[TType], ctx: &mut CheckContext, mut check_shape: FS, mut check_dict: FD,
 ) -> Option<TType>
 where
     FS: FnMut(&TypedDictShape, &mut CheckContext) -> TType,
@@ -77,10 +74,7 @@ pub(crate) fn unpack_dict_entry(spread: &Expr, ctx: &mut CheckContext) -> (TType
 
 /// Check a dictionary literal against a `TypedDictShape` target (`TY204` / `TY209`).
 pub(crate) fn check_typed_dict_lit(
-    entries: &[(Option<Expr>, Expr)],
-    shape: &TypedDictShape,
-    expr: &Expr,
-    ctx: &mut CheckContext,
+    entries: &[(Option<Expr>, Expr)], shape: &TypedDictShape, expr: &Expr, ctx: &mut CheckContext,
 ) -> TType
 {
     let f_map: HashMap<&str, &FieldSpec> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();

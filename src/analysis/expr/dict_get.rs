@@ -1,0 +1,153 @@
+//! Iterable element extraction, `dict.get`/`pop` checking, `await`, and post-call hooks.
+
+use std::collections::HashMap;
+
+use crate::analysis::builtins::resolve_type_expr;
+use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::effects::is_key_preserving_call;
+use crate::analysis::expr::calls::check_call_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::expected::{check_with_default, extract_awaitable_expected};
+use crate::analysis::expr::guard::require_usable;
+use crate::analysis::expr::ops::widen_literal;
+use crate::analysis::narrowing::filter_type;
+use crate::syntax::ast::{Expr, ExprKind};
+use crate::types::format::format_type;
+use crate::types::protocols::iterable_elem;
+use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::typesys::{make_union, FieldSpec, TType};
+
+/// Extract element type of an iterable or emit `TY205`/`TY206`/`TY204`.
+pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
+{
+    let raw = widen_literal(&resolve_type(ty, &ctx.type_env));
+    if matches!(raw, TType::Never) { return TType::Never; }
+    let Some(res) = require_usable(&raw, expr, "iterate over", ctx) else { return TType::Unknown; };
+    if let Some(elem) = iterable_elem(&res, &ctx.type_env)
+    {
+        crate::analysis::effects::invalidate_iter(&res, expr, false, ctx);
+        return elem;
+    }
+    ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
+    TType::Unknown
+}
+
+/// Special-case `dict.get()`, `dict.pop()`, `Mapping.get()`, and `TypedDictShape.get()` on an already-evaluated `recv`.
+pub(crate) fn check_dict_get_on(
+    recv: &TType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    is_pop: bool, outer_expected: Option<&TType>, ctx: &mut CheckContext,
+) -> Option<TType>
+{
+    let mname = if is_pop { "pop" } else { "get" };
+    let ok_recv = if is_pop { matches!(recv, TType::Dict(_, _)) }
+    else { matches!(recv, TType::Dict(_, _) | TType::Mapping(_) | TType::TypedDict(_)) };
+    if !ok_recv { return None; }
+    if !(1..=2).contains(&args.len()) || !keywords.is_empty()
+    {
+        ctx.expr_error(call, "TY204", format!("dict.{mname}() expects 1 or 2 positional arguments"));
+        return Some(TType::Never);
+    }
+    let has_def = args.len() == 2;
+    let key_exp = match recv { TType::Dict(k, _) => Some(k.as_ref()), TType::Mapping(kv) => Some(&kv.0), _ => None };
+    let key_t = check_expr(&args[0], ctx, key_exp);
+    let out = match recv
+    {
+        TType::Dict(k, v) =>
+        {
+            if !is_assignable(&key_t, k, &ctx.type_env)
+            {
+                ctx.expr_error(&args[0], "TY204", format!("Invalid dict key type '{}'", format_type(&key_t)));
+            }
+            if has_def { check_with_default(&args[1], v, outer_expected, ctx) }
+            else if is_pop { (**v).clone() } else { make_union(vec![(**v).clone(), TType::none()]) }
+        }
+        TType::Mapping(kv) =>
+        {
+            if !is_assignable(&key_t, &kv.0, &ctx.type_env)
+            {
+                ctx.expr_error(&args[0], "TY204", format!("Invalid mapping key type '{}'", format_type(&key_t)));
+            }
+            if has_def { check_with_default(&args[1], &kv.1, outer_expected, ctx) }
+            else { make_union(vec![kv.1.clone(), TType::none()]) }
+        }
+        TType::TypedDict(shape) =>
+        {
+            let ExprKind::Str(key_s) = &args[0].kind else
+            {
+                if has_def { check_expr(&args[1], ctx, None); }
+                ctx.expr_error(&args[0], "TY207", "TypedDict .get() key must be a string literal");
+                return Some(TType::Never);
+            };
+            let f_map: HashMap<&str, &FieldSpec> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+            let Some(spec) = f_map.get(key_s.as_str()) else
+            {
+                if has_def { check_expr(&args[1], ctx, None); }
+                ctx.expr_error(&args[0], "TY207", format!("Unknown key '{key_s}' on {}", shape.name.as_deref().unwrap_or("dict shape")));
+                return Some(TType::Never);
+            };
+            if has_def { check_with_default(&args[1], &spec.ty, outer_expected, ctx) }
+            else { make_union(vec![spec.ty.clone(), TType::none()]) }
+        }
+        _ => return None,
+    };
+    crate::analysis::effects::invalidate_nested_dunders(&key_t, &["__hash__", "__eq__"], ctx);
+    Some(out)
+}
+
+/// Check `await expr`: require `ctx.in_async` and unwrap `Awaitable[T]` (`#35`).
+pub(crate) fn check_await(sub: &Expr, expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
+{
+    if !ctx.in_async { ctx.expr_error(expr, "TY204", "'await' outside async function"); }
+    let sub_exp = extract_awaitable_expected(expected);
+    let res = resolve_type(&check_expr(sub, ctx, sub_exp.as_ref()), &ctx.type_env);
+    match res
+    {
+        TType::Never => TType::Never,
+        TType::Awaitable(inner) => *inner,
+        TType::Union(ms) if ms.iter().all(|m| matches!(resolve_type(m, &ctx.type_env), TType::Awaitable(_))) =>
+            make_union(ms.into_iter().filter_map(|m| if let TType::Awaitable(i) = resolve_type(&m, &ctx.type_env) { Some(*i) } else { None }).collect()),
+        other => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not awaitable", format_type(&other))); TType::Never }
+    }
+}
+
+/// Check call expression and run post-call dict invalidation (`#26`) & impossible `isinstance` (`#9`).
+pub(crate) fn check_call_and_post(
+    expr: &Expr, func: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    ctx: &mut CheckContext, expected: Option<&TType>,
+) -> TType
+{
+    let res = check_call_expr(expr, func, args, keywords, ctx, expected);
+    if !is_key_preserving_call(func, args, keywords, ctx)
+    {
+        crate::analysis::effects::invalidate_call(func, args, keywords, expr.span, ctx);
+    }
+    else { crate::analysis::effects::check_closure_unbound_reads(func, args, keywords, expr.span, ctx); }
+    if let ExprKind::Attribute { value, attr } = &func.kind
+    {
+        if matches!(attr.as_str(), "pop" | "clear" | "popitem")
+        {
+            if let ExprKind::Name(d) = &value.kind { ctx.flow.facts.remove_dict(d); }
+        }
+    }
+    if let ExprKind::Name(fn_name) = &func.kind
+    {
+        if fn_name == "isinstance" && args.len() == 2 && keywords.is_empty()
+        {
+            if let Some(arg_t) = ctx.expr_types.get(&args[0].id).cloned()
+            {
+                let cur_r = resolve_type(&arg_t, &ctx.type_env);
+                if !matches!(cur_r, TType::Unknown | TType::Never | TType::TypeVar { .. })
+                {
+                    if let Some(tgt) = resolve_type_expr(&args[1], ctx)
+                    {
+                        if matches!(filter_type(&cur_r, &tgt, &ctx.type_env, true), TType::Never)
+                        {
+                            ctx.expr_error(expr, "TY204", format!("Impossible isinstance check: '{}' is never '{}'", format_type(&cur_r), format_type(&tgt)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    res
+}

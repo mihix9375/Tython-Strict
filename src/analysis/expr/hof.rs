@@ -1,20 +1,22 @@
-//! Higher-order builtin calls (`map`, `filter`, `sorted`, `list.sort`, `min`, `max`), `type()`, and `dataclasses.field()`.
+//! Higher-order builtin calls (`map`, `filter`, `sorted`, `list.sort`, `min`, `max`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_call_extra::unify_tv;
-use crate::analysis::_cmp_check::{can_order_pair, is_self_orderable};
-use crate::analysis::_dict_get::iter_elem_type;
-use crate::analysis::_ops_check::{flatten_members, widen_literal};
 use crate::analysis::builtins::{is_possibly_none, strip_self};
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::builtins_helpers::check_key_callable;
+use crate::analysis::expr::call_extra::unify_tv;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::cmp::{can_order_pair, is_self_orderable};
+use crate::analysis::expr::dict_get::iter_elem_type;
+use crate::analysis::expr::expected::check_with_default;
+use crate::analysis::expr::ops::{flatten_members, widen_literal};
 use crate::analysis::type_subst::{collect_class_bundle, collect_class_members, substitute_type_vars};
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
-use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, TType};
+use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, Primitive, TType};
 
 fn resolve_callable_ty(ty: &TType, env: &TypeEnv) -> Option<FuncType>
 {
@@ -41,11 +43,11 @@ fn check_key_arg(kw_val: &Expr, elem: &TType, call_desc: &str, ctx: &mut CheckCo
     let kt = resolve_type(&check_expr(kw_val, ctx, Some(&exp)), &ctx.type_env);
     if let Some(f) = resolve_callable_ty(&kt, &ctx.type_env)
     {
-        return crate::analysis::_num_methods::check_key_callable(&f, kw_val, elem, call_desc, ctx);
+        return check_key_callable(&f, kw_val, elem, call_desc, ctx);
     }
     match kt
     {
-        TType::Primitive(crate::types::typesys::Primitive::None) => elem.clone(),
+        TType::Primitive(Primitive::None) => elem.clone(),
         TType::Type(inner) => *inner,
         TType::Unknown => { ctx.expr_error(kw_val, "TY205", format!("Cannot pass 'unknown' key to {call_desc}()")); TType::Unknown }
         TType::Never => TType::Never,
@@ -67,13 +69,14 @@ pub(crate) fn check_sorted(call: &Expr, args: &[Expr], keywords: &[(Option<Strin
     TType::List(Box::new(elem))
 }
 
-/// Check `xs.sort(*, key=None, reverse=False)` on a `list[T]`.
-pub(crate) fn check_list_sort(call: &Expr, recv: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> Option<TType>
+/// Check `xs.sort(*, key=None, reverse=False)` on an already-evaluated receiver type.
+pub(crate) fn check_list_sort_on(
+    recv: &TType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext,
+) -> Option<TType>
 {
-    let rt = resolve_type(&check_expr(recv, ctx, None), &ctx.type_env);
-    let TType::List(elem) = rt else { return None; };
+    let TType::List(elem) = recv else { return None; };
     if !args.is_empty() { ctx.expr_error(call, "TY204", "list.sort() takes no positional arguments"); }
-    let key_t = check_sort_kws(&elem, "list.sort", keywords, ctx);
+    let key_t = check_sort_kws(elem, "list.sort", keywords, ctx);
     if !matches!(key_t, TType::Never) && !is_self_orderable(&key_t, &ctx.type_env)
     {
         ctx.expr_error(call, "TY204", format!("Cannot order elements of type '{}' in list.sort()", format_type(&key_t)));
@@ -100,8 +103,11 @@ fn check_sort_kws(elem: &TType, label: &str, keywords: &[(Option<String>, Expr)]
     key_t
 }
 
-/// Check `min(...)` / `max(...)` with comparability checks and contextual `key=` inference.
-pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+/// Check `min(...)` / `max(...)` with comparability checks and contextual `key=`/`default=` inference.
+pub(crate) fn check_minmax(
+    name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    ctx: &mut CheckContext, expected: Option<&TType>,
+) -> TType
 {
     if args.is_empty() { ctx.expr_error(call, "TY204", format!("{name}() expects at least 1 argument")); return TType::Never; }
     let is_iter = args.len() == 1;
@@ -117,10 +123,10 @@ pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(
         let u = make_union(ts);
         (u.clone(), u, false)
     };
-    let (mut def_t, mut key_t) = (None, item_t.clone());
+    let (mut def_out, mut key_t) = (None, item_t.clone());
     for (k, v) in keywords
     {
-        if k.as_deref() == Some("default") && is_iter { def_t = Some(check_expr(v, ctx, None)); }
+        if k.as_deref() == Some("default") && is_iter { def_out = Some(check_with_default(v, &res_t, expected, ctx)); }
         else if k.as_deref() == Some("key") { key_t = check_key_arg(v, &item_t, name, ctx); }
         else { check_expr(v, ctx, None); ctx.expr_error(v, "TY204", format!("Unexpected keyword in {name}()")); }
     }
@@ -136,7 +142,7 @@ pub(crate) fn check_minmax(name: &str, call: &Expr, args: &[Expr], keywords: &[(
             if !ok { ctx.expr_error(call, "TY204", format!("Arguments to {name}() are not mutually comparable: '{}'", format_type(&kr))); }
         }
     }
-    match def_t { Some(d) => make_union(vec![res_t, d]), None => res_t }
+    def_out.unwrap_or(res_t)
 }
 
 /// Check `map(fn, iter, ...)` with contextual lambda param inference from iterable element types.
@@ -161,8 +167,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
         },
         _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
     } };
-    let mut map = HashMap::new();
-    let mut locked = std::collections::HashSet::new();
+    let (mut map, mut locked) = (HashMap::new(), HashSet::new());
     for (i, et) in elems.iter().enumerate()
     {
         if i == 0 { crate::analysis::_order_check_ext::check_hof_callable(&args[0], et, &args[1], "map", ctx); }

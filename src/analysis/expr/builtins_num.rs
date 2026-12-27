@@ -1,13 +1,15 @@
 //! Numeric, functional, and I/O built-in call checking (`#20`, `#59`).
 
-use crate::analysis::_attr_resolve::check_super_call;
-use crate::analysis::_dict_get::iter_elem_type;
-use crate::analysis::_hof_calls::{check_filter_call, check_map_call, check_minmax};
-use crate::analysis::_num_methods::{check_abs_dunder, check_open_mode, check_sum_dunder};
-use crate::analysis::_ops_check::widen_literal;
-use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::attr::check_super_call;
+use crate::analysis::expr::builtins_helpers::{check_abs_dunder, check_open_mode, check_sum_dunder};
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::dict_get::iter_elem_type;
+use crate::analysis::expr::dunders::{check_user_len, invoke_dunder};
+use crate::analysis::expr::expected::check_with_default;
+use crate::analysis::expr::guard::{check_expr_usable, require_usable};
+use crate::analysis::expr::hof::{check_filter_call, check_map_call, check_minmax};
+use crate::analysis::expr::ops::widen_literal;
 use crate::syntax::ast::Expr;
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
@@ -15,7 +17,8 @@ use crate::types::typesys::{make_union, LiteralVal, Primitive, TType};
 
 /// Dispatch numeric, functional, I/O, and `super()` special builtins.
 pub(crate) fn check_num_builtin(
-    name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext,
+    name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    ctx: &mut CheckContext, expected: Option<&TType>,
 ) -> Option<TType>
 {
     match name
@@ -23,13 +26,13 @@ pub(crate) fn check_num_builtin(
         "super" => Some(check_super_call(call, args, keywords, ctx)),
         "abs" => Some(check_abs(call, args, keywords, ctx)),
         "round" => Some(check_round(call, args, keywords, ctx)),
-        "max" | "min" => Some(check_minmax(name, call, args, keywords, ctx)),
+        "max" | "min" => Some(check_minmax(name, call, args, keywords, ctx, expected)),
         "sum" => Some(check_sum(call, args, keywords, ctx)),
         "pow" | "divmod" => Some(check_pow_divmod(name, call, args, keywords, ctx)),
         "map" => Some(check_map_call(call, args, keywords, ctx)),
         "filter" => Some(check_filter_call(call, args, keywords, ctx)),
         "iter" => Some(check_iter(call, args, keywords, ctx)),
-        "next" => Some(check_next(call, args, keywords, ctx)),
+        "next" => Some(check_next(call, args, keywords, ctx, expected)),
         "open" => Some(check_open(call, args, keywords, ctx)),
         "callable" =>
         {
@@ -53,15 +56,6 @@ fn numeric_dist(ty: &TType) -> Option<TType>
     }
 }
 
-fn check_usable(arg: &Expr, ctx: &mut CheckContext, desc: &str) -> Option<TType>
-{
-    let t = resolve_type(&check_expr(arg, ctx, None), &ctx.type_env);
-    if matches!(t, TType::Never) { return None; }
-    if matches!(t, TType::Unknown) { ctx.expr_error(arg, "TY205", format!("Cannot {desc} 'unknown' without narrowing")); return None; }
-    if is_possibly_none(&t) { ctx.expr_error(arg, "TY206", format!("Cannot {desc} possibly None '{}'", format_type(&t))); return None; }
-    Some(t)
-}
-
 fn safe_iter_elem(arg: &Expr, ctx: &mut CheckContext) -> TType
 {
     let t = resolve_type(&check_expr(arg, ctx, None), &ctx.type_env);
@@ -71,7 +65,7 @@ fn safe_iter_elem(arg: &Expr, ctx: &mut CheckContext) -> TType
 fn check_abs(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
 {
     if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "abs() takes exactly 1 positional argument"); return TType::Never; }
-    let Some(t) = check_usable(&args[0], ctx, "pass to abs()") else { return TType::Never; };
+    let Some(t) = check_expr_usable(&args[0], "pass to abs()", ctx) else { return TType::Never; };
     if let Some(nt) = numeric_dist(&t) { return nt; }
     if let Some(dt) = check_abs_dunder(&t, &args[0], ctx) { return dt; }
     ctx.expr_error(&args[0], "TY204", format!("abs() requires int or float, got '{}'", format_type(&t)));
@@ -86,7 +80,7 @@ fn check_round(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], 
         keywords.first().and_then(|(k, v)| if k.as_deref() == Some("ndigits") { Some(v) } else { ctx.expr_error(v, "TY204", "Unexpected keyword in round()"); None })
     }
     else { ctx.expr_error(call, "TY204", "round() expects 1 or 2 arguments"); return TType::Never; };
-    let Some(xt) = check_usable(&args[0], ctx, "pass to round()") else { return TType::Never; };
+    let Some(xt) = check_expr_usable(&args[0], "pass to round()", ctx) else { return TType::Never; };
     let Some(num_t) = numeric_dist(&xt) else { ctx.expr_error(&args[0], "TY204", format!("round() requires int or float, got '{}'", format_type(&xt))); return TType::Never; };
     let Some(nd) = ndigits else { return TType::int(); };
     let nd_t = resolve_type(&check_expr(nd, ctx, None), &ctx.type_env);
@@ -123,7 +117,7 @@ fn check_pow_divmod(name: &str, call: &Expr, args: &[Expr], keywords: &[(Option<
     let mut all_int = true;
     for a in args
     {
-        let Some(t) = check_usable(a, ctx, &format!("pass to {name}()")) else { return TType::Never; };
+        let Some(t) = check_expr_usable(a, &format!("pass to {name}()"), ctx) else { return TType::Never; };
         let Some(nt) = numeric_dist(&t) else { ctx.expr_error(a, "TY204", format!("{name}() requires numeric args, got '{}'", format_type(&t))); return TType::Never; };
         if nt != TType::int() { all_int = false; }
     }
@@ -144,21 +138,18 @@ fn check_iter(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
     TType::Iterator(Box::new(match ft { TType::Func(f) => *f.ret, _ => TType::Unknown }))
 }
 
-fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     if !(1..=2).contains(&args.len()) || !keywords.is_empty() { ctx.expr_error(call, "TY204", "next() expects 1 or 2 positional arguments"); return TType::Unknown; }
-    let Some(it_t) = check_usable(&args[0], ctx, "pass to next()") else { return TType::Never; };
+    let Some(it_t) = check_expr_usable(&args[0], "pass to next()", ctx) else { return TType::Never; };
     let elem = match it_t
     {
         TType::Iterator(e) => *e,
-        other @ (TType::Class(_) | TType::Interface(_)) => match crate::analysis::_dunder_ops::lookup_dunder(&other, "__next__", &ctx.type_env)
-        {
-            Some(nf) => { crate::analysis::_order_check::check_member_order(&other, "__next__", args[0].span, ctx); crate::analysis::effects::invalidate_member(&other, "__next__", ctx); *nf.ret }
-            None => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
-        },
+        other @ (TType::Class(_) | TType::Interface(_)) => invoke_dunder(&other, "__next__", &[], &args[0], ctx)
+            .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }),
         other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
     };
-    if args.len() == 2 { make_union(vec![elem, check_expr(&args[1], ctx, None)]) } else { elem }
+    if args.len() == 2 { check_with_default(&args[1], &elem, expected, ctx) } else { elem }
 }
 
 fn check_open(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
@@ -180,7 +171,7 @@ fn has_len(ty: &TType, arg_expr: &Expr, ctx: &mut CheckContext) -> bool
         TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _) | TType::Mapping(_)
         | TType::Tuple { .. } | TType::TypedDict(_) | TType::Range | TType::DictView(_)
         | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
-        TType::Class(_) | TType::Interface(_) => crate::analysis::_dunder_ops::check_user_len(ty, arg_expr, ctx),
+        TType::Class(_) | TType::Interface(_) => check_user_len(ty, arg_expr, ctx),
         TType::Union(ms) => !ms.is_empty() && ms.iter().all(|m| has_len(m, arg_expr, ctx)),
         _ => false,
     }
@@ -190,10 +181,10 @@ pub(crate) fn check_len(call: &Expr, args: &[Expr], keywords: &[(Option<String>,
 {
     if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "len() takes exactly 1 positional argument"); return TType::int(); }
     let raw = check_expr(&args[0], ctx, None);
-    let arg_t = widen_literal(&resolve_type(&raw, &ctx.type_env));
-    if matches!(arg_t, TType::Never) { return TType::int(); }
-    if matches!(arg_t, TType::Unknown) { ctx.expr_error(&args[0], "TY205", "Cannot call len() on 'unknown' without narrowing"); }
-    else if is_possibly_none(&arg_t) { ctx.expr_error(&args[0], "TY206", "Cannot call len() on possibly None value"); }
-    else if !has_len(&arg_t, &args[0], ctx) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
+    let widened = widen_literal(&resolve_type(&raw, &ctx.type_env));
+    if let Some(arg_t) = require_usable(&widened, &args[0], "call len() on", ctx)
+    {
+        if !has_len(&arg_t, &args[0], ctx) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
+    }
     TType::int()
 }

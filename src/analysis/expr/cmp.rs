@@ -1,13 +1,14 @@
-//! Comparison, orderability, and membership checking helpers (`#84`, `#97`, `#108`).
+//! Comparison, orderability, and membership checking helpers (`#84`, `#97`, `#108`, `#127`).
 
 use std::collections::BTreeSet;
 
 use crate::analysis::_dc_extra::collect_compared_dc_fields;
-use crate::analysis::_dunder_ops::{check_order_dunder, dunder_arity_ok};
-use crate::analysis::_ops_check::{check_usable, flatten_members, widen_literal};
 use crate::analysis::_order_check_ext::refresh_cls_for_order;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::dunders::{check_order_dunder, dunder_arity_ok};
+use crate::analysis::expr::guard::require_usable;
+use crate::analysis::expr::ops::{flatten_members, widen_literal};
 use crate::analysis::type_subst::collect_class_bundle;
 use crate::syntax::ast::{CmpOp, Expr};
 use crate::types::format::format_type;
@@ -17,13 +18,19 @@ use crate::types::typesys::{Primitive, TType};
 
 fn is_ord_num(t: &TType) -> bool { crate::types::query::is_orderable_numeric(t) }
 
-/// Return `true` if two widened types support ordering (`#127`, `#128`, `#129`, `#181`).
+/// Return `true` if two widened types support ordering (for `sorted`/`min`/`max`, `#127`, `#128`, `#129`, `#181`).
 pub(crate) fn can_order_pair(lt: &TType, rt: &TType, env: &TypeEnv) -> bool
 {
-    can_order_pair_inner(lt, rt, env, &mut BTreeSet::new())
+    can_order_op(None, lt, rt, env)
 }
 
-fn can_order_pair_inner(lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
+/// Return `true` if two types support ordering under `op` (`None` accepts `__lt__` or `__le__`; `Some(op)` checks exact dunder).
+pub(crate) fn can_order_op(op: Option<CmpOp>, lt: &TType, rt: &TType, env: &TypeEnv) -> bool
+{
+    can_order_op_inner(op, lt, rt, env, &mut BTreeSet::new())
+}
+
+fn can_order_op_inner(op: Option<CmpOp>, lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
 {
     let lw = widen_literal(&resolve_type(lt, env));
     let rw = widen_literal(&resolve_type(rt, env));
@@ -32,11 +39,11 @@ fn can_order_pair_inner(lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeS
     match (&lw, &rw)
     {
         (TType::Set(_), TType::Set(_)) => true,
-        (TType::List(a), TType::List(b)) | (TType::Sequence(a), TType::Sequence(b)) => can_order_pair_inner(a, b, env, seen),
+        (TType::List(a), TType::List(b)) | (TType::Sequence(a), TType::Sequence(b)) => can_order_op_inner(None, a, b, env, seen),
         (TType::Tuple { elems: a, .. }, TType::Tuple { elems: b, .. }) =>
-            a.is_empty() || b.is_empty() || a.iter().zip(b.iter()).all(|(x, y)| can_order_pair_inner(x, y, env, seen)),
+            a.is_empty() || b.is_empty() || a.iter().zip(b.iter()).all(|(x, y)| can_order_op_inner(None, x, y, env, seen)),
         (TType::TypeVar { name: a, bound: ba }, TType::TypeVar { name: b, bound: bb }) =>
-            a == b || matches!((ba.as_deref(), bb.as_deref()), (Some(x), Some(y)) if can_order_pair_inner(x, y, env, seen)),
+            a == b || matches!((ba.as_deref(), bb.as_deref()), (Some(x), Some(y)) if can_order_op_inner(op, x, y, env, seen)),
         (TType::Class(c1), TType::Class(c2)) =>
         {
             let (c1r, c2r) = (refresh_cls_for_order(c1, env), refresh_cls_for_order(c2, env));
@@ -47,14 +54,22 @@ fn can_order_pair_inner(lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeS
                 let (mut f1s, mut f2s) = (Vec::new(), Vec::new());
                 collect_compared_dc_fields(&c1r, env, &mut BTreeSet::new(), &mut f1s);
                 collect_compared_dc_fields(&c2r, env, &mut BTreeSet::new(), &mut f2s);
-                let ok = f1s.len() == f2s.len() && f1s.iter().zip(&f2s).all(|(a, b)| can_order_pair_inner(a, b, env, seen));
+                let ok = f1s.len() == f2s.len() && f1s.iter().zip(&f2s).all(|(a, b)| can_order_op_inner(None, a, b, env, seen));
                 seen.remove(&pair_key);
                 return ok;
             }
-            check_order_dunder(CmpOp::Lt, &lw, &rw, env) || check_order_dunder(CmpOp::LtE, &lw, &rw, env)
+            match op
+            {
+                Some(exact) => check_order_dunder(exact, &lw, &rw, env),
+                None => check_order_dunder(CmpOp::Lt, &lw, &rw, env) || check_order_dunder(CmpOp::LtE, &lw, &rw, env),
+            }
         }
         (TType::Interface(_), TType::Interface(_)) | (TType::Class(_), TType::Interface(_)) | (TType::Interface(_), TType::Class(_)) =>
-            check_order_dunder(CmpOp::Lt, &lw, &rw, env) || check_order_dunder(CmpOp::LtE, &lw, &rw, env),
+            match op
+            {
+                Some(exact) => check_order_dunder(exact, &lw, &rw, env),
+                None => check_order_dunder(CmpOp::Lt, &lw, &rw, env) || check_order_dunder(CmpOp::LtE, &lw, &rw, env),
+            },
         _ => false,
     }
 }
@@ -62,18 +77,14 @@ fn can_order_pair_inner(lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeS
 /// Return `true` if all members of `ty` are mutually orderable (e.g., for `sorted`/`min`/`max`).
 pub(crate) fn is_self_orderable(ty: &TType, env: &TypeEnv) -> bool
 {
-    is_self_orderable_inner(ty, env, &mut BTreeSet::new())
-}
-
-fn is_self_orderable_inner(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
-{
     let res = resolve_type(ty, env);
     if matches!(res, TType::Never) { return true; }
     let mems = flatten_members(&res);
     if mems.iter().any(|m| matches!(resolve_type(m, env), TType::Unknown | TType::Primitive(Primitive::None))) { return false; }
+    let mut seen = BTreeSet::new();
     for (i, a) in mems.iter().enumerate()
     {
-        for b in &mems[i..] { if !can_order_pair_inner(a, b, env, seen) { return false; } }
+        for b in &mems[i..] { if !can_order_op_inner(None, a, b, env, &mut seen) { return false; } }
     }
     true
 }
@@ -87,13 +98,15 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
         let comp_t = check_expr(comp, ctx, None);
         if matches!(op, CmpOp::Lt | CmpOp::LtE | CmpOp::Gt | CmpOp::GtE)
         {
-            if let (Some(lr), Some(rr)) = (check_usable(&prev_t, expr, ctx, "compare"), check_usable(&comp_t, comp, ctx, "compare"))
+            if let (Some(lr), Some(rr)) = (require_usable(&prev_t, expr, "compare", ctx), require_usable(&comp_t, comp, "compare", ctx))
             {
                 let (fwd, rev) = match op { CmpOp::Lt => ("__lt__", "__gt__"), CmpOp::LtE => ("__le__", "__ge__"), CmpOp::Gt => ("__gt__", "__lt__"), _ => ("__ge__", "__le__") };
                 let ok = flatten_members(&lr).iter().all(|lm| flatten_members(&rr).iter().all(|rm|
-                    can_order_pair(lm, rm, &ctx.type_env) || check_order_dunder(*op, lm, rm, &ctx.type_env)
+                    can_order_op(Some(*op), lm, rm, &ctx.type_env)
                 ));
                 if !ok { ctx.expr_error(expr, "TY204", format!("Cannot compare '{}' and '{}'", format_type(&lr), format_type(&rr))); }
+                crate::analysis::_order_check::check_member_order(&lr, fwd, expr.span, ctx);
+                crate::analysis::_order_check::check_member_order(&rr, rev, expr.span, ctx);
                 crate::analysis::effects::invalidate_dunders(&lr, &[fwd], ctx);
                 crate::analysis::effects::invalidate_dunders(&rr, &[rev], ctx);
             }
@@ -119,7 +132,7 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
 
 fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx: &mut CheckContext)
 {
-    let Some(rr) = check_usable(rhs_t, comp, ctx, "check membership in") else { return; };
+    let Some(rr) = require_usable(rhs_t, comp, "check membership in", ctx) else { return; };
     let lr = widen_literal(&resolve_type(lhs_t, &ctx.type_env));
     for m in flatten_members(&rr)
     {
@@ -167,10 +180,7 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                 else if !b.methods.contains_key("__iter__") { ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&nom))); }
                 else { crate::analysis::effects::invalidate_iter(&nom, comp, false, ctx); }
             }
-            other =>
-            {
-                ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&other)));
-            }
+            other => ctx.expr_error(comp, "TY204", format!("Type '{}' does not support membership check", format_type(&other))),
         }
     }
 }

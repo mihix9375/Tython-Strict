@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_container_methods::lookup_extra_builtin;
+use crate::analysis::expr::methods_scalar::lookup_extra_builtin;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{BinOp, Expr, ExprKind};
@@ -10,7 +10,7 @@ use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, TType};
 
-pub use crate::analysis::_attr_resolve::resolve_attribute;
+pub use crate::analysis::expr::attr::resolve_attribute;
 
 /// Dynamic builtins forbidden in Tython Strict (`TY301`).
 pub const FORBIDDEN_CALLS: &[&str] = &[

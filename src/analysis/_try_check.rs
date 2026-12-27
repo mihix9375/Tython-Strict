@@ -8,9 +8,10 @@ use crate::analysis::flow::{
     filter_flow_to_scope, invalidate_mutations, join_facts, save_flow, FlowState,
 };
 use crate::analysis::_scope_checks::check_not_const_rebind;
-use crate::analysis::builtins::{is_possibly_none, lookup_builtin_value};
+use crate::analysis::builtins::lookup_builtin_value;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::guard::require_usable;
 use crate::analysis::module_loader::ModuleLoader;
 use crate::analysis::narrowing::{block_terminates_with_never, drop_var_facts, NarrowFacts};
 use crate::analysis::scope::{Symbol, SymbolKind};
@@ -112,27 +113,26 @@ pub(super) fn widen_loop_facts(entry: &NarrowFacts, body_exit: &NarrowFacts, wri
 fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut CheckContext) -> TType
 {
     let (enter_m, exit_m) = if is_async { ("__aenter__", "__aexit__") } else { ("__enter__", "__exit__") };
-    match ctx_t
+    if matches!(resolve_type(ctx_t, &ctx.type_env), TType::Never) { return TType::Never; }
+    let Some(res) = require_usable(ctx_t, expr, "use as a context manager", ctx) else { return TType::Unknown; };
+    match &res
     {
-        TType::Never => TType::Never,
-        TType::Unknown => { ctx.expr_error(expr, "TY205", "Cannot use 'unknown' as a context manager without narrowing"); TType::Unknown }
-        t if is_possibly_none(t) => { ctx.expr_error(expr, "TY206", format!("Cannot use possibly None '{}' as a context manager", format_type(t))); TType::Unknown }
         TType::Union(ms) => make_union(ms.iter().map(|m| check_context_manager(&resolve_type(m, &ctx.type_env), expr, is_async, ctx)).collect()),
         TType::Class(_) | TType::Interface(_) =>
         {
-            let (_, methods) = collect_class_members(ctx_t, &ctx.type_env);
+            let (_, methods) = collect_class_members(&res, &ctx.type_env);
             if let (Some(em), true) = (methods.get(enter_m), methods.contains_key(exit_m))
             {
                 let raw_ret = (*em.ret).clone();
-                match (ctx_t, &raw_ret)
+                match (&res, &raw_ret)
                 {
-                    (TType::Class(c), TType::TypeRef(r)) if r == &c.name => ctx_t.clone(),
+                    (TType::Class(c), TType::TypeRef(r)) if r == &c.name => res,
                     _ => raw_ret,
                 }
             }
             else
             {
-                ctx.expr_error(expr, "TY204", format!("Type '{}' is not a valid context manager (missing {enter_m}/{exit_m})", format_type(ctx_t)));
+                ctx.expr_error(expr, "TY204", format!("Type '{}' is not a valid context manager (missing {enter_m}/{exit_m})", format_type(&res)));
                 TType::Unknown
             }
         }

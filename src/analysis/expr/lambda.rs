@@ -1,13 +1,15 @@
-//! Lambda expression checking with default inference, IIFE support, and clear TY205 diagnostics.
+//! Lambda expression checking with default inference, single-eval IIFE, and clear TY205 diagnostics.
 
-use crate::analysis::_call_args::check_func_args;
+use std::collections::HashSet;
+
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::expected::extract_callable_expected;
 use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::syntax::ast::{Expr, ParamKind as AstPK, ParamNode};
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type};
-use crate::types::typesys::{FuncType, ParamKind, ParamType, TType};
+use crate::types::subtyping::is_assignable;
+use crate::types::typesys::{FuncType, ParamKind, ParamType, Primitive, TType};
 
 fn map_pk(pk: AstPK) -> ParamKind
 {
@@ -24,12 +26,7 @@ fn map_pk(pk: AstPK) -> ParamKind
 /// Check `lambda params: body` using expected `Callable` param types and default value types.
 pub(crate) fn check_lambda(params: &[ParamNode], body: &Expr, expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
-    let exp_fn = expected.and_then(|e| match resolve_type(e, &ctx.type_env)
-    {
-        TType::Func(f) if !f.any_params => Some(f),
-        TType::Union(ms) => ms.into_iter().find_map(|m| if let TType::Func(f) = resolve_type(&m, &ctx.type_env) { if !f.any_params { Some(f) } else { None } } else { None }),
-        _ => None,
-    });
+    let exp_fn = extract_callable_expected(expected, &ctx.type_env);
     let mut p_types = Vec::with_capacity(params.len());
     let mut def_types = Vec::with_capacity(params.len());
     let mut unann_names = Vec::new();
@@ -39,13 +36,19 @@ pub(crate) fn check_lambda(params: &[ParamNode], body: &Expr, expr: &Expr, ctx: 
         let def_t = p.default.as_ref().map(|d|
         {
             let dt = check_expr(d, ctx, exp_p.as_ref());
-            if let Some(ep) = &exp_p { if !is_assignable(&dt, ep, &ctx.type_env) { ctx.expr_error(d, "TY204", format!("Default type '{}' incompatible with '{}'", format_type(&dt), format_type(ep))); } }
+            if let Some(ep) = &exp_p
+            {
+                if !is_assignable(&dt, ep, &ctx.type_env)
+                {
+                    ctx.expr_error(d, "TY204", format!("Default type '{}' incompatible with '{}'", format_type(&dt), format_type(ep)));
+                }
+            }
             dt
         });
         let pt = match (&exp_p, &def_t)
         {
             (Some(ep), _) if !matches!(ep, TType::Unknown) => ep.clone(),
-            (_, Some(dt)) if !matches!(dt, TType::Primitive(crate::types::typesys::Primitive::None)) => dt.clone(),
+            (_, Some(dt)) if !matches!(dt, TType::Primitive(Primitive::None)) => dt.clone(),
             _ => { if matches!(p.kind, AstPK::PosOnly | AstPK::PosOrKw | AstPK::KwOnly) { unann_names.push(p.name.clone()); } TType::Unknown }
         };
         def_types.push((pt, p.default.is_some(), map_pk(p.kind)));
@@ -85,39 +88,61 @@ pub(crate) fn check_lambda(params: &[ParamNode], body: &Expr, expr: &Expr, ctx: 
     TType::Func(FuncType { params: p_types, ret: Box::new(ret_t), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
-/// Immediately-invoked lambda `(lambda a, b: a + b)(1, 2)` infers parameter types from call args.
+/// Immediately-invoked lambda `(lambda a, b: a + b)(1, 2)` evaluates args once and propagates `expected`.
 pub(crate) fn check_lambda_iife(
     call: &Expr, lam_expr: &Expr, params: &[ParamNode], body: &Expr,
     args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext,
+    expected: Option<&TType>,
 ) -> TType
 {
     let mut inferred: Vec<ParamType> = params.iter().map(|p| ParamType::with_kind(&p.name, TType::Unknown, p.default.is_some(), map_pk(p.kind))).collect();
-    let mut arg_ts = Vec::with_capacity(args.len());
-    for (i, a) in args.iter().enumerate()
+    let mut bound: HashSet<usize> = HashSet::new();
+    let pos_slots: Vec<usize> = inferred.iter().enumerate().filter(|(_, p)| matches!(p.kind, ParamKind::PosOnly | ParamKind::PosOrKw)).map(|(i, _)| i).collect();
+    let mut pos_cur = 0usize;
+    for a in args
     {
         let t = check_expr(a, ctx, None);
-        if let Some(ip) = inferred.get_mut(i) { if matches!(ip.kind, ParamKind::PosOnly | ParamKind::PosOrKw) { ip.ty = t.clone(); } }
-        arg_ts.push(t);
+        if let Some(&idx) = pos_slots.get(pos_cur)
+        {
+            pos_cur += 1;
+            bound.insert(idx);
+            inferred[idx].ty = t;
+        }
+        else if let Some(vi) = inferred.iter().position(|p| p.kind == ParamKind::VarArgs)
+        {
+            bound.insert(vi);
+        }
+        else { ctx.expr_error(a, "TY204", format!("Expected at most {} positional args", pos_slots.len())); }
     }
-    let mut kw_ts = Vec::with_capacity(keywords.len());
     for (kn, kv) in keywords
     {
         let t = check_expr(kv, ctx, None);
         if let Some(name) = kn
         {
-            if let Some(ip) = inferred.iter_mut().find(|p| p.name == *name && p.kind != ParamKind::PosOnly) { ip.ty = t.clone(); }
+            if let Some(idx) = inferred.iter().position(|p| p.name == *name && p.kind != ParamKind::PosOnly)
+            {
+                if !bound.insert(idx) { ctx.expr_error(kv, "TY204", format!("Multiple values for argument '{name}'")); }
+                inferred[idx].ty = t;
+            }
+            else if let Some(ki) = inferred.iter().position(|p| p.kind == ParamKind::KwArgs)
+            {
+                bound.insert(ki);
+            }
+            else { ctx.expr_error(kv, "TY204", format!("Unexpected keyword argument '{name}'")); }
         }
-        kw_ts.push((kn.clone(), t));
     }
-    let exp_fn = TType::Func(FuncType { params: inferred, ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
+    let exp_ret = expected.cloned().unwrap_or(TType::Unknown);
+    let exp_fn = TType::Func(FuncType { params: inferred, ret: Box::new(exp_ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
     let lam_t = check_lambda(params, body, lam_expr, ctx, Some(&exp_fn));
     ctx.expr_types.insert(lam_expr.id, lam_t.clone());
     if let TType::Func(f) = lam_t
     {
-        let saved_len = ctx.diagnostics.len();
-        let ret = check_func_args(&f, call, args, keywords, ctx);
-        let _ = (arg_ts, kw_ts, saved_len);
-        return ret;
+        for (idx, p) in f.params.iter().enumerate()
+        {
+            if bound.contains(&idx) || p.has_default || matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs) { continue; }
+            ctx.expr_error(call, "TY204", format!("Missing required argument '{}'", p.name));
+        }
+        return *f.ret;
     }
     TType::Unknown
 }

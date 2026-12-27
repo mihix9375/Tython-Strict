@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::analysis::_attr_resolve::inspect_class_attr;
-use crate::analysis::_builtin_calls::is_untyped_import;
+use crate::analysis::expr::attr::inspect_class_attr;
+use crate::analysis::expr::builtins_call::is_untyped_import;
 use crate::analysis::_match_seq::{merge_bindings, MatchResult, PatternFn};
 use crate::analysis::builtins::{resolve_type_expr, strip_self};
 use crate::analysis::check_ctx::CheckContext;

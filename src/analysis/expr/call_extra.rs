@@ -1,11 +1,12 @@
 //! Type-variable unification, `type()` call checking, and `dataclasses.field()` helpers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::analysis::_ops_check::widen_literal;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::expr_check::check_expr;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::expr::ops::widen_literal;
 use crate::syntax::ast::{Expr, ExprKind};
+use crate::syntax::token::Span;
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{FuncType, TType};
@@ -123,10 +124,10 @@ pub(crate) fn check_dataclass_field(call: &Expr, args: &[Expr], keywords: &[(Opt
 }
 
 /// Resolve `Cls[T1, T2]` explicit generic class subscripting in expression position (`#170`).
-pub(crate) fn try_type_subscript(inner: &TType, idx_expr: &Expr, span: crate::syntax::token::Span, ctx: &mut CheckContext) -> TType
+pub(crate) fn try_type_subscript(inner: &TType, idx_expr: &Expr, span: Span, ctx: &mut CheckContext) -> TType
 {
     let items: &[Expr] = match &idx_expr.kind { ExprKind::Tuple(vs) => vs.as_slice(), _ => std::slice::from_ref(idx_expr) };
-    let empty_tp = std::collections::BTreeSet::new();
+    let empty_tp = BTreeSet::new();
     let r_args: Vec<TType> = items.iter().filter_map(crate::analysis::_base_bind::expr_to_type_node)
         .map(|tn| crate::analysis::type_resolve::resolve_type_node(&tn, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None))
         .collect();
