@@ -1,0 +1,76 @@
+import json
+from typing import Literal
+
+type UserShape = {"id": int, "name"?: str}
+type ParseResult = (
+    {"kind": Literal["ok"], "label": str}
+    | {"kind": Literal["err"], "reason": str}
+)
+
+
+def parse_user(raw_json: str) -> ParseResult:
+    let data: unknown = None
+    try:
+        data = json.loads(raw_json)
+    except ValueError:
+        return {"kind": "err", "reason": "invalid json"}
+
+    if not isinstance(data, dict):
+        return {"kind": "err", "reason": "expected object"}
+
+    const raw_id = data.get("id")
+    if isinstance(raw_id, bool) or not isinstance(raw_id, int):
+        return {"kind": "err", "reason": "id must be int"}
+
+    const raw_name = data.get("name")
+    let user: UserShape = {"id": raw_id}
+    if isinstance(raw_name, str):
+        user = {"id": raw_id, "name": raw_name}
+
+    const name = user.get("name")
+    const display = name if name is not None else "guest"
+    return {"kind": "ok", "label": f"#{user['id']} {display.ljust(8)}"}
+
+
+def render(res: ParseResult) -> str:
+    match res:
+        case {"kind": "ok", "label": lbl}:
+            return f"OK: {lbl}"
+        case {"kind": "err", "reason": msg}:
+            return f"ERR: {msg}"
+
+
+def describe_value(v: int | float | str | bool | None) -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, int):
+        return "int"
+    if isinstance(v, float):
+        return "float"
+    return f"str:{v.upper()}"
+
+
+def main() -> None:
+    const r1 = parse_user('{"id": 1, "name": "Alice"}')
+    const r2 = parse_user('{"id": 2}')
+    const r3 = parse_user('{"id": true}')
+    const r4 = parse_user("{bad")
+    assert render(r1) == "OK: #1 Alice   "
+    assert render(r2) == "OK: #2 guest   "
+    assert render(r3) == "ERR: id must be int"
+    assert render(r4) == "ERR: invalid json"
+
+    let cache: dict[str, int] = {"hits": 3}
+    const popped: int | None = cache.pop("misses", None)
+    assert popped is None and len("ok".encode("utf-8")) == 2
+
+    const tags = [describe_value(None), describe_value(True), describe_value(4), describe_value(2.5), describe_value("hi")]
+    print(render(r1))
+    print(render(r2))
+    print(render(r3))
+    print("tags:", ", ".join(tags))
+
+
+main()

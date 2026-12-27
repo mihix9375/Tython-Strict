@@ -1,0 +1,39 @@
+from models import ServiceResult
+from service import OrderService, place_order
+
+
+class MemoryNotifier:
+    public messages: list[str]
+
+    def __init__(self) -> None:
+        self.messages = []
+
+    public def notify(self, msg: str) -> None:
+        self.messages.append(msg)
+
+
+def format_result(res: ServiceResult) -> str:
+    match res:
+        case {"kind": "ok", "total": total, "receipt": receipt}:
+            return f"[OK ${total}] {receipt}"
+        case {"kind": "err", "reason": reason}:
+            return f"[ERR] {reason}"
+
+
+def main() -> None:
+    const svc = OrderService(0.1)
+    const notifier = MemoryNotifier()
+
+    const r1 = place_order(svc, {"order_id": 101, "customer": "Alice", "amount": 100.0, "coupon": "SAVE10"}, notifier)
+    const r2 = place_order(svc, {"order_id": 101, "customer": "Alice", "amount": 50.0}, notifier)
+    const r3 = place_order(svc, {"order_id": 102, "customer": "Bob", "amount": -5.0}, notifier)
+
+    print(format_result(r1))
+    print(format_result(r2))
+    print(format_result(r3))
+    assert svc.count() == 1
+    assert len(notifier.messages) == 1
+    print(f"processed={svc.count()}, notifications={len(notifier.messages)}")
+
+
+main()
