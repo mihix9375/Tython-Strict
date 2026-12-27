@@ -1,13 +1,13 @@
 //! Subscript, augmented subscript, and sequence unpacking assignment checks for Tython.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use crate::analysis::_assign_check::assign_target_val;
 use crate::analysis::_ops_check::{check_bin_op, widen_literal};
 use crate::analysis::builtins::is_possibly_none;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::narrowing::{canonical_key, combine_facts, NarrowFacts};
+use crate::analysis::narrowing::canonical_key;
 use crate::analysis::subscript_check::{check_sub_usable, check_subscript};
 use crate::syntax::ast::{BinOp, Expr, ExprKind, SubscriptSlice};
 use crate::syntax::token::Span;
@@ -33,8 +33,7 @@ fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
 {
     if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr))
     {
-        let fact = NarrowFacts { var_types: HashMap::new(), dict_keys: HashMap::from([(dname.clone(), BTreeSet::from([canon]))]), excluded_int: BTreeSet::new() };
-        ctx.facts = combine_facts(&ctx.facts, &fact);
+        ctx.flow.facts.record_dict_key(dname.clone(), canon);
     }
 }
 

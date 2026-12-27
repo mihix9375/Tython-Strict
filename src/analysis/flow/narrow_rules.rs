@@ -1,12 +1,10 @@
-//! Comparison and `isinstance` narrowing rules for `analysis::narrowing`.
+//! `isinstance` and `filter_type` narrowing rules (preserving `#30` and `excluded_int`).
 
 use std::collections::{BTreeSet, HashMap};
 
 use crate::syntax::ast::{Expr, ExprKind, UnaryOp};
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, LiteralVal, Primitive, TType};
-
-pub(super) use crate::analysis::_narrow_cmp::narrow_compare_parts;
 
 /// Return a canonical key string for simple dict lookup expressions (`x in d`).
 pub fn canonical_key(expr: &Expr) -> Option<String>
@@ -16,9 +14,7 @@ pub fn canonical_key(expr: &Expr) -> Option<String>
         ExprKind::Str(s) => Some(format!("lit:str:{s:?}")),
         ExprKind::Int(n) => Some(format!("lit:int:{n}")),
         ExprKind::Unary { op: UnaryOp::Neg, operand } =>
-        {
-            if let ExprKind::Int(n) = &operand.kind { Some(format!("lit:int:-{n}")) } else { None }
-        }
+            if let ExprKind::Int(n) = &operand.kind { Some(format!("lit:int:-{n}")) } else { None },
         ExprKind::Bool(b) => Some(format!("lit:bool:{}", if *b { "True" } else { "False" })),
         ExprKind::Name(id) => Some(format!("name:{id}")),
         _ => None,
@@ -34,7 +30,8 @@ pub(super) fn extract_var_name(expr: &Expr) -> Option<&str>
     }
 }
 
-fn target_covers_int(t: &TType, env: &TypeEnv) -> bool
+/// Return `true` when runtime type `t` covers `int` (so `not isinstance(x, t)` excludes `int`).
+pub(crate) fn target_covers_int(t: &TType, env: &TypeEnv) -> bool
 {
     match resolve_type(t, env)
     {
@@ -90,7 +87,7 @@ pub fn filter_type(cur: &TType, target: &TType, env: &TypeEnv, keep: bool) -> TT
     filter_type_no_int(cur, target, env, keep, false)
 }
 
-pub(super) fn filter_type_no_int(cur: &TType, target: &TType, env: &TypeEnv, keep: bool, no_int: bool) -> TType
+pub(crate) fn filter_type_no_int(cur: &TType, target: &TType, env: &TypeEnv, keep: bool, no_int: bool) -> TType
 {
     if matches!(cur, TType::Never) { return TType::Never; }
     if is_object_target(target) { return if keep { cur.clone() } else { TType::Never }; }
@@ -106,7 +103,8 @@ pub(super) fn filter_type_no_int(cur: &TType, target: &TType, env: &TypeEnv, kee
             let mut cur_ni = seen_int;
             let next = ts.iter().fold(acc.clone(), |a, m| { let r = filter_type_no_int(&a, m, env, false, cur_ni); if target_covers_int(m, env) { cur_ni = true; } r });
             if next == acc && cur_ni == seen_int { break; }
-            acc = next; seen_int = cur_ni;
+            acc = next;
+            seen_int = cur_ni;
         }
         return acc;
     }
@@ -121,9 +119,7 @@ pub(super) fn filter_type_no_int(cur: &TType, target: &TType, env: &TypeEnv, kee
         (TType::Primitive(Primitive::Bool) | TType::Literal(LiteralVal::Bool(_)), TType::Primitive(Primitive::Int | Primitive::Float))
         | (TType::Primitive(Primitive::Int | Primitive::Float) | TType::Literal(LiteralVal::Int(_)), TType::Primitive(Primitive::Bool))
         | (TType::Primitive(Primitive::Int) | TType::Literal(LiteralVal::Int(_)), TType::Primitive(Primitive::Float)) =>
-        {
-            return if keep { TType::Never } else { cur.clone() };
-        }
+            return if keep { TType::Never } else { cur.clone() },
         (TType::Primitive(Primitive::Float), TType::Primitive(Primitive::Float)) => return if keep { TType::float() } else if no_int { TType::Never } else { TType::int() },
         (TType::Primitive(Primitive::Float), TType::Primitive(Primitive::Int)) => return if keep { TType::int() } else { TType::float() },
         (TType::Primitive(Primitive::Bool), TType::Literal(LiteralVal::Bool(b))) if !keep => return TType::Literal(LiteralVal::Bool(!b)),

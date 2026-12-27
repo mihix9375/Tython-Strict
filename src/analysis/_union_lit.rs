@@ -20,25 +20,6 @@ fn iter_union_members(ty: &TType, env: &crate::types::subtyping::TypeEnv, seen: 
     else { out.push(res); }
 }
 
-fn probe_with<F>(ctx: &mut CheckContext, f: F) -> Option<TType>
-where
-    F: FnOnce(&mut CheckContext) -> TType,
-{
-    let prev_diags = std::mem::take(&mut ctx.diagnostics);
-    let prev_expr_types = std::mem::take(&mut ctx.expr_types);
-    let res = f(ctx);
-    if ctx.diagnostics.is_empty()
-    {
-        ctx.diagnostics = prev_diags;
-        let new_expr_types = std::mem::replace(&mut ctx.expr_types, prev_expr_types);
-        ctx.expr_types.extend(new_expr_types);
-        return Some(res);
-    }
-    ctx.diagnostics = prev_diags;
-    ctx.expr_types = prev_expr_types;
-    None
-}
-
 /// Try checking a dict literal against `TypedDictShape` or `Dict` members of a union.
 pub(crate) fn check_dict_against_union<FS, FD>(
     union_members: &[TType],
@@ -54,32 +35,24 @@ where
     let mut seen = BTreeSet::new();
     for m in union_members { iter_union_members(m, &ctx.type_env, &mut seen, &mut members); }
 
-    let shapes: Vec<TypedDictShape> = members.iter().filter_map(|m| match m
-    {
-        TType::TypedDict(s) => Some(s.clone()),
-        _ => None,
-    }).collect();
-    let dicts: Vec<(TType, TType)> = members.iter().filter_map(|m| match m
-    {
-        TType::Dict(k, v) => Some(((**k).clone(), (**v).clone())),
-        _ => None,
-    }).collect();
-
+    let shapes: Vec<TypedDictShape> = members.iter().filter_map(|m| match m { TType::TypedDict(s) => Some(s.clone()), _ => None }).collect();
+    let dicts: Vec<(TType, TType)> = members.iter().filter_map(|m| match m { TType::Dict(k, v) => Some(((**k).clone(), (**v).clone())), _ => None }).collect();
     if shapes.is_empty() && dicts.is_empty() { return None; }
 
     for shape in &shapes
     {
-        if let Some(res) = probe_with(ctx, |c| check_shape(shape, c)) { return Some(res); }
+        if let Some(res) = ctx.probe(|_, _| true, |c| check_shape(shape, c)) { return Some(res); }
     }
     for (dk, dv) in &dicts
     {
-        if let Some(res) = probe_with(ctx, |c| check_dict(dk, dv, c)) { return Some(res); }
+        let target = TType::Dict(Box::new(dk.clone()), Box::new(dv.clone()));
+        if let Some(res) = ctx.probe(|r, c| is_assignable(r, &target, &c.type_env), |c| check_dict(dk, dv, c)) { return Some(res); }
     }
     None
 }
 
 /// Check a `**spread` entry in a dictionary literal and return `(key_ty, val_ty)`.
-pub(crate) fn unpack_dict_entry(spread: &crate::syntax::ast::Expr, ctx: &mut CheckContext) -> (TType, TType)
+pub(crate) fn unpack_dict_entry(spread: &Expr, ctx: &mut CheckContext) -> (TType, TType)
 {
     let raw = check_expr(spread, ctx, None);
     let res = resolve_type(&raw, &ctx.type_env);

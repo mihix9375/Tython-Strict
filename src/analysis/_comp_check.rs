@@ -4,12 +4,11 @@ use std::collections::HashSet;
 
 use crate::analysis::_assign_check::assign_target_val;
 use crate::analysis::_builtin_calls::iter_elem_type;
-use crate::analysis::_flow_merge::narrow_assigned_type;
 use crate::analysis::_scope_checks::check_not_const_rebind;
 use crate::analysis::builtins::is_hashable;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::narrowing::{combine_facts, drop_var_facts, NarrowFacts};
+use crate::analysis::narrowing::{combine_facts, NarrowFacts};
 use crate::analysis::scope::{ScopeId, Symbol, SymbolKind};
 use crate::syntax::ast::{Comprehension, Expr, ExprKind};
 use crate::types::format::format_type;
@@ -47,7 +46,7 @@ pub(crate) fn extract_dict_loop_key<'a>(target: &Expr, iter_expr: &'a Expr, iter
 
 fn bind_comp_gens(gens: &[Comprehension], ctx: &mut CheckContext) -> (ScopeId, NarrowFacts, HashSet<String>)
 {
-    let (prev_scope, prev_facts, prev_unassigned) = (ctx.scope, ctx.facts.clone(), ctx.unassigned.clone());
+    let (prev_scope, prev_facts, prev_unassigned) = (ctx.scope, ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
     ctx.scope = ctx.child_scope();
     for gen in gens
     {
@@ -56,13 +55,13 @@ fn bind_comp_gens(gens: &[Comprehension], ctx: &mut CheckContext) -> (ScopeId, N
         bind_comp_target(&gen.target, &elem_t, &gen.iter, ctx);
         if let Some((dname, k)) = extract_dict_loop_key(&gen.target, &gen.iter, &iter_t, ctx)
         {
-            ctx.facts.dict_keys.entry(dname.to_string()).or_default().insert(format!("name:{k}"));
+            ctx.flow.facts.record_dict_key(dname.to_string(), format!("name:{k}"));
         }
         for cond in &gen.ifs
         {
             check_expr(cond, ctx, None);
             let (t_f, _) = crate::analysis::narrowing::extract_narrowing_ctx(cond, ctx);
-            ctx.facts = combine_facts(&ctx.facts, &t_f);
+            ctx.flow.facts = combine_facts(&ctx.flow.facts, &t_f);
         }
     }
     (prev_scope, prev_facts, prev_unassigned)
@@ -75,8 +74,8 @@ fn bind_comp_target(target: &Expr, elem_t: &TType, iter_expr: &Expr, ctx: &mut C
     {
         ExprKind::Name(id) =>
         {
-            ctx.unassigned.remove(id);
-            ctx.facts = drop_var_facts(&ctx.facts, id);
+            ctx.flow.unassigned.remove(id);
+            ctx.flow.facts.invalidate_var(id);
             ctx.scopes.redefine(ctx.scope, Symbol::new(id, elem_t.clone(), SymbolKind::Let, line, col, false));
         }
         ExprKind::Subscript { .. } | ExprKind::Attribute { .. } => assign_target_val(target, elem_t, iter_expr, target.span, ctx),
@@ -100,26 +99,9 @@ fn bind_comp_target(target: &Expr, elem_t: &TType, iter_expr: &Expr, ctx: &mut C
     }
 }
 
-fn restore_comp_facts(mut prev: NarrowFacts, after: &NarrowFacts, comp_targets: &HashSet<String>) -> NarrowFacts
+fn restore_comp_facts(prev: NarrowFacts, after: &NarrowFacts, comp_targets: &HashSet<String>) -> NarrowFacts
 {
-    let mut kept_dk = std::collections::HashMap::new();
-    for (d, pks) in prev.dict_keys
-    {
-        if let Some(aks) = after.dict_keys.get(&d)
-        {
-            let inter: std::collections::BTreeSet<String> = pks.intersection(aks).cloned().collect();
-            if !inter.is_empty() { kept_dk.insert(d, inter); }
-        }
-    }
-    prev.dict_keys = kept_dk;
-    prev.var_types.retain(|k, t|
-    {
-        if comp_targets.contains(k) { return true; }
-        let Some(at) = after.var_types.get(k) else { return false; };
-        if at != t { *t = make_union(vec![t.clone(), at.clone()]); }
-        true
-    });
-    prev
+    prev.restore_after_comp(after, comp_targets)
 }
 
 fn collect_comp_targets(gens: &[Comprehension]) -> HashSet<String> { let mut out = HashSet::new(); for g in gens { crate::analysis::_scope_checks::collect_target_names(&g.target, &mut out); } out }
@@ -130,10 +112,10 @@ pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx
     let targets = collect_comp_targets(gens);
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
     let elt_t = check_expr(elt, ctx, None);
-    let next_facts = restore_comp_facts(prev_facts, &ctx.facts, &targets);
+    let next_facts = restore_comp_facts(prev_facts, &ctx.flow.facts, &targets);
     ctx.scope = prev_scope;
-    ctx.facts = next_facts;
-    ctx.unassigned = prev_unassigned;
+    ctx.flow.facts = next_facts;
+    ctx.flow.unassigned = prev_unassigned;
     match kind
     {
         CompKind::List => TType::List(Box::new(elt_t)),
@@ -157,10 +139,10 @@ pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ct
     let (prev_scope, prev_facts, prev_unassigned) = bind_comp_gens(gens, ctx);
     let kt = check_expr(key, ctx, None);
     let vt = check_expr(val, ctx, None);
-    let next_facts = restore_comp_facts(prev_facts, &ctx.facts, &targets);
+    let next_facts = restore_comp_facts(prev_facts, &ctx.flow.facts, &targets);
     ctx.scope = prev_scope;
-    ctx.facts = next_facts;
-    ctx.unassigned = prev_unassigned;
+    ctx.flow.facts = next_facts;
+    ctx.flow.unassigned = prev_unassigned;
     if !matches!(kt, TType::Never) && !is_hashable(&kt, &ctx.type_env)
     {
         ctx.expr_error(key, "TY204", format!("Unhashable dict key type '{}'", format_type(&kt)));
@@ -184,9 +166,7 @@ pub(crate) fn check_named_expr(target: &str, value: &Expr, expr: &Expr, ctx: &mu
         }
         let vt = check_expr(value, ctx, Some(&sym.ty));
         if !is_assignable(&vt, &sym.ty, &ctx.type_env) { ctx.expr_error(value, "TY204", format!("Cannot assign '{}' to '{target}' ({})", format_type(&vt), format_type(&sym.ty))); }
-        ctx.unassigned.remove(target);
-        ctx.facts = drop_var_facts(&ctx.facts, target);
-        if let Some(nt) = narrow_assigned_type(&sym.ty, &vt, &ctx.type_env) { ctx.facts.var_types.insert(target.to_string(), nt); }
+        ctx.on_var_write(target, &sym.ty, &vt, None);
         return vt;
     }
     if !is_local && !check_not_const_rebind(target, expr.span, ctx) { check_expr(value, ctx, None); return TType::Never; }

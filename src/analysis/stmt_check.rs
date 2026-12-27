@@ -114,11 +114,11 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             else
             {
                 let snap = crate::analysis::_flow_merge::save_flow(ctx);
-                if let Some(frame) = ctx.loop_frames.last_mut() { frame.had_break = true; frame.break_flows.push(snap); }
+                if let Some(frame) = ctx.loop_frames.last_mut() { frame.break_flows.push(snap); }
             }
         }
         StmtKind::Continue => if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'continue' outside loop"); }
-            else if let Some(frame) = ctx.loop_frames.last_mut() { frame.continue_unassigned.extend(ctx.unassigned.iter().cloned()); },
+            else if let Some(frame) = ctx.loop_frames.last_mut() { frame.continue_unassigned.extend(ctx.flow.unassigned.iter().cloned()); },
     }
 }
 
@@ -178,6 +178,6 @@ fn check_assert(test: &Expr, msg: Option<&Expr>, ctx: &mut CheckContext)
     let tt = check_expr(test, ctx, None);
     crate::analysis::_order_check_ext::check_truthy(&tt, test, ctx);
     let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
-    if let Some(m) = msg { let prev = ctx.facts.clone(); ctx.facts = combine_facts(&prev, &ef); check_expr(m, ctx, None); ctx.facts = prev; }
-    ctx.facts = combine_facts(&ctx.facts, &tf);
+    if let Some(m) = msg { let prev = ctx.flow.facts.clone(); ctx.flow.facts = combine_facts(&prev, &ef); check_expr(m, ctx, None); ctx.flow.facts = prev; }
+    ctx.flow.facts = combine_facts(&ctx.flow.facts, &tf);
 }

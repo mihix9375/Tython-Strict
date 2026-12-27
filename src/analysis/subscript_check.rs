@@ -164,7 +164,7 @@ fn is_key_narrowed(container: &Expr, key_expr: &Expr, ctx: &CheckContext) -> boo
 {
     let ExprKind::Name(cname) = &container.kind else { return false; };
     let Some(canon) = canonical_key(key_expr) else { return false; };
-    ctx.facts.dict_keys.get(cname).is_some_and(|ks| ks.contains(&canon))
+    ctx.flow.facts.has_dict_key(cname, &canon)
 }
 
 fn check_shape_index(shape: &TypedDictShape, container: &Expr, key_expr: &Expr, expr: &Expr, ctx: &mut CheckContext) -> TType

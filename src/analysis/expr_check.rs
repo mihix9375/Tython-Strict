@@ -130,7 +130,7 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
     }
     if let Some(found) = ctx.lookup_var(id)
     {
-        if ctx.unassigned.contains(id) { ctx.expr_error(expr, "TY202", format!("Variable '{id}' may be unbound")); return TType::Never; }
+        if ctx.flow.unassigned.contains(id) { ctx.expr_error(expr, "TY202", format!("Variable '{id}' may be unbound")); return TType::Never; }
         return found;
     }
     if let Some(builtin) = lookup_builtin_value(id) { return builtin; }
@@ -140,23 +140,19 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 
 fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext) -> TType
 {
-    let mut surviving = ctx.facts.clone();
-    let is_and = op == BoolOpKind::And;
+    let (mut surviving, mut surviving_un, is_and) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone(), op == BoolOpKind::And);
     let mut vts = Vec::with_capacity(values.len());
     for (idx, val) in values.iter().enumerate()
     {
-        let step_start = ctx.facts.clone();
+        let step_start = ctx.flow.facts.clone();
         let vt = check_expr(val, ctx, None);
         if idx + 1 < values.len() { crate::analysis::_order_check_ext::check_truthy(&vt, val, ctx); }
         vts.push(vt);
-        crate::analysis::_flow_merge::retain_unmutated_facts(&mut surviving, &step_start, &ctx.facts);
-        if idx + 1 < values.len()
-        {
-            let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(val, ctx);
-            ctx.facts = combine_facts(&ctx.facts, if is_and { &tf } else { &ef });
-        }
+        surviving.retain_unmutated(&step_start, &ctx.flow.facts);
+        surviving_un.extend(ctx.flow.unassigned.iter().cloned());
+        if idx + 1 < values.len() { let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(val, ctx); ctx.flow.facts = combine_facts(&ctx.flow.facts, if is_and { &tf } else { &ef }); }
     }
-    ctx.facts = surviving;
+    ctx.flow.facts = surviving; ctx.flow.unassigned = surviving_un;
     if !is_and && vts.len() > 1
     {
         let last = vts.pop().unwrap();
@@ -182,17 +178,16 @@ fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, 
     let tt = check_expr(test, ctx, None);
     crate::analysis::_order_check_ext::check_truthy(&tt, test, ctx);
     let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
-    let mut prev = ctx.facts.clone();
+    let (mut prev, base_un) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
     let start_a = combine_facts(&prev, &tf);
-    ctx.facts = start_a.clone();
+    ctx.flow.facts = start_a.clone();
     let t_a = check_expr(body, ctx, expected);
-    let end_a = ctx.facts.clone();
+    let (end_a, un_a) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
     let start_b = combine_facts(&prev, &ef);
-    ctx.facts = start_b.clone();
+    ctx.flow.facts = start_b.clone(); ctx.flow.unassigned = base_un;
     let t_b = check_expr(orelse, ctx, expected);
-    let end_b = ctx.facts.clone();
-    crate::analysis::_flow_merge::retain_unmutated_facts(&mut prev, &start_a, &end_a);
-    crate::analysis::_flow_merge::retain_unmutated_facts(&mut prev, &start_b, &end_b);
-    ctx.facts = prev;
+    let (end_b, un_b) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
+    prev.retain_unmutated(&start_a, &end_a); prev.retain_unmutated(&start_b, &end_b);
+    ctx.flow.facts = prev; ctx.flow.unassigned = un_a.union(&un_b).cloned().collect();
     make_union(vec![t_a, t_b])
 }

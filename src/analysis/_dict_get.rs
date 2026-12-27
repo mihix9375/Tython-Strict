@@ -40,16 +40,10 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
 
 fn check_dict_default(def_expr: &Expr, val_t: &TType, ctx: &mut CheckContext) -> TType
 {
-    let (prev_d, prev_et, prev_f, prev_u) = (std::mem::take(&mut ctx.diagnostics), std::mem::take(&mut ctx.expr_types), ctx.facts.clone(), ctx.unassigned.clone());
-    let probed = check_expr(def_expr, ctx, Some(val_t));
-    if ctx.diagnostics.is_empty() && is_assignable(&probed, val_t, &ctx.type_env)
+    if ctx.probe(|probed, c| is_assignable(probed, val_t, &c.type_env), |c| check_expr(def_expr, c, Some(val_t))).is_some()
     {
-        ctx.diagnostics = prev_d;
-        let new_et = std::mem::replace(&mut ctx.expr_types, prev_et);
-        ctx.expr_types.extend(new_et);
         return val_t.clone();
     }
-    ctx.diagnostics = prev_d; ctx.expr_types = prev_et; ctx.facts = prev_f; ctx.unassigned = prev_u;
     let dt = check_expr(def_expr, ctx, None);
     make_union(vec![val_t.clone(), dt])
 }
@@ -125,12 +119,12 @@ pub(crate) fn check_call_and_post(
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
     if !is_key_preserving_call(func, args, keywords, ctx)
     {
-        let drop_ds: Vec<String> = ctx.facts.dict_keys.keys().filter(|d| crate::analysis::_dict_mutators::call_may_mutate_dict(func, args, keywords, d, ctx)).cloned().collect();
-        for d in drop_ds { ctx.facts.dict_keys.remove(&d); }
+        let drop_ds: Vec<String> = ctx.flow.facts.dict_names().into_iter().filter(|d| crate::analysis::_dict_mutators::call_may_mutate_dict(func, args, keywords, d, ctx)).collect();
+        for d in drop_ds { ctx.flow.facts.remove_dict(&d); }
         crate::analysis::_closure_inval::invalidate_call_vars_full(func, args, keywords, expr.span, ctx);
     }
     else { crate::analysis::_closure_inval::check_closure_unbound_reads(func, args, keywords, expr.span, ctx); }
-    if let ExprKind::Attribute { value, attr } = &func.kind { if matches!(attr.as_str(), "pop" | "clear" | "popitem") { if let ExprKind::Name(d) = &value.kind { ctx.facts.dict_keys.remove(d); } } }
+    if let ExprKind::Attribute { value, attr } = &func.kind { if matches!(attr.as_str(), "pop" | "clear" | "popitem") { if let ExprKind::Name(d) = &value.kind { ctx.flow.facts.remove_dict(d); } } }
     if let ExprKind::Name(fn_name) = &func.kind
     {
         if fn_name == "isinstance" && args.len() == 2 && keywords.is_empty()

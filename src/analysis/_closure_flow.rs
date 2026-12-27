@@ -36,7 +36,6 @@ pub(crate) struct ClosureFlow
     pub nonlocal_writers: HashMap<String, HashMap<String, WriteValKind>>,
     pub nested_calls: HashMap<String, HashSet<String>>,
     pub closure_reads: HashMap<String, HashSet<String>>,
-    pub fn_aliases: HashMap<String, String>,
 }
 
 impl ClosureFlow
@@ -50,18 +49,7 @@ impl ClosureFlow
 
     pub fn knows_nested(&self, name: &str) -> bool
     {
-        let r = self.resolve_alias(name);
-        self.nested_calls.contains_key(r) || self.nonlocal_writers.contains_key(r) || self.closure_reads.contains_key(r)
-    }
-
-    pub fn resolve_alias<'a>(&'a self, mut name: &'a str) -> &'a str
-    {
-        for _ in 0..8
-        {
-            let Some(nxt) = self.fn_aliases.get(name) else { break; };
-            name = nxt.as_str();
-        }
-        name
+        self.nested_calls.contains_key(name) || self.nonlocal_writers.contains_key(name) || self.closure_reads.contains_key(name)
     }
 }
 

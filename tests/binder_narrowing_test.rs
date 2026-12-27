@@ -162,18 +162,18 @@ fn test_narrowing_and_block_terminates()
     ).unwrap();
     let StmtKind::If { test: t_none, .. } = &m.body[0].kind else { unreachable!(); };
     let (tf, ef) = extract_narrowing(t_none, &lookup, &resolve_cls, &env);
-    assert_eq!((tf.var_types.get("x"), ef.var_types.get("x")), (Some(&TType::str()), Some(&TType::none())));
+    assert_eq!((tf.var_type("x"), ef.var_type("x")), (Some(&TType::str()), Some(&TType::none())));
     let StmtKind::If { test: t_isa, .. } = &m.body[1].kind else { unreachable!(); };
     let (tf2, ef2) = extract_narrowing(t_isa, &lookup, &resolve_cls, &env);
-    assert_eq!((tf2.var_types.get("y"), ef2.var_types.get("y")), (Some(&TType::int()), Some(&TType::str())));
+    assert_eq!((tf2.var_type("y"), ef2.var_type("y")), (Some(&TType::int()), Some(&TType::str())));
     let StmtKind::If { test: t_in, .. } = &m.body[2].kind else { unreachable!(); };
     let (tf3, _) = extract_narrowing(t_in, &lookup, &resolve_cls, &env);
     let combined = combine_facts(&tf, &tf3);
-    assert!(combined.dict_keys.get("d").is_some_and(|ks| ks.contains("lit:str:\"k\"")));
-    assert!(!drop_var_facts(&combined, "d").dict_keys.contains_key("d"));
+    assert!(combined.has_dict_key("d", "lit:str:\"k\""));
+    assert!(!drop_var_facts(&combined, "d").has_dict("d"));
     let StmtKind::If { test: t_bool, .. } = &m.body[3].kind else { unreachable!(); };
     let (tb, eb) = extract_narrowing(t_bool, &lookup, &resolve_cls, &env);
-    assert_eq!((tb.var_types.get("flag"), eb.var_types.get("flag")), (Some(&TType::Literal(LiteralVal::Bool(true))), Some(&TType::Literal(LiteralVal::Bool(false)))));
+    assert_eq!((tb.var_type("flag"), eb.var_type("flag")), (Some(&TType::Literal(LiteralVal::Bool(true))), Some(&TType::Literal(LiteralVal::Bool(false)))));
 
     let term = parse_source("if c:\n    return 1\nelse:\n    raise ValueError()\n", "t.typy").unwrap();
     assert!(block_terminates(&term.body, &HashSet::new()));
@@ -186,5 +186,5 @@ fn test_narrowing_and_block_terminates()
     let m_bool = parse_source("if x is not None and isinstance(y, int):\n    pass\n", "mb.typy").unwrap();
     let StmtKind::If { test: t_and, .. } = &m_bool.body[0].kind else { unreachable!(); };
     let (tand, _) = extract_narrowing(t_and, &lookup, &resolve_cls, &env);
-    assert_eq!((tand.var_types.get("x"), tand.var_types.get("y")), (Some(&TType::str()), Some(&TType::int())));
+    assert_eq!((tand.var_type("x"), tand.var_type("y")), (Some(&TType::str()), Some(&TType::int())));
 }

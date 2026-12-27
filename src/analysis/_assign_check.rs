@@ -10,7 +10,6 @@ use crate::analysis::_scope_checks::check_not_const_rebind;
 use crate::analysis::builtins::{is_possibly_none, lookup_builtin_value, resolve_attribute};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
-use crate::analysis::narrowing::drop_var_facts;
 use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::subscript_check::check_sub_usable;
 use crate::analysis::type_resolve::resolve_type_node;
@@ -30,14 +29,19 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
     let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&vt), format_type(ann))); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
 
     if !ctx.in_func && *kind == VarKind::Const { if let Some(Expr { kind: ExprKind::Str(s), .. }) = value { ctx.const_str_values.insert(name.clone(), s.clone()); } }
-    if ctx.in_func { if let Some(Expr { kind: ExprKind::Name(src), .. }) = value { if ctx.closure_flow.knows_nested(src) { ctx.closure_flow.fn_aliases.insert(name.clone(), src.clone()); } } }
+    let alias_src = if ctx.in_func { match value { Some(Expr { kind: ExprKind::Name(src), .. }) if ctx.closure_flow.knows_nested(ctx.resolve_fn_alias(src)) => Some(src.clone()), _ => None } } else { None };
     if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
     ctx.var_types.insert(stmt.id, var_t.clone());
     let skind = if *kind == VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
     if !ctx.scopes.define(ctx.scope, Symbol::new(name, var_t, skind, stmt.span.line, stmt.span.col, *is_private)) { ctx.span_error(stmt.span, "TY101", format!("Duplicate variable '{name}' in scope")); return; }
-    ctx.facts = drop_var_facts(&ctx.facts, name);
-    if value.is_some() { ctx.unassigned.remove(name); if let Some(nt) = narrowed_t { ctx.facts.var_types.insert(name.clone(), nt); } }
-    else { ctx.unassigned.insert(name.clone()); }
+    ctx.flow.facts.invalidate_var(name);
+    if value.is_some()
+    {
+        ctx.flow.unassigned.remove(name);
+        if let Some(src) = alias_src { ctx.flow.fn_aliases.insert(name.clone(), src); } else { ctx.flow.fn_aliases.remove(name); }
+        if let Some(nt) = narrowed_t { ctx.flow.facts.set_var_type(name.clone(), nt); }
+    }
+    else { ctx.flow.unassigned.insert(name.clone()); ctx.flow.fn_aliases.remove(name); }
 }
 
 /// Check reassignment, augmented assignment, attribute/subscript, or tuple unpacking.
@@ -87,13 +91,13 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
         ctx.span_error(span, "TY202", format!("Undeclared variable '{id}'"));
         return;
     };
-    if ctx.in_func { if let Ok(Expr { kind: ExprKind::Name(src), .. }) = rhs { if ctx.closure_flow.knows_nested(src) { ctx.closure_flow.fn_aliases.insert(id.to_string(), src.clone()); } } }
+    let alias_src = if ctx.in_func { match rhs { Ok(Expr { kind: ExprKind::Name(src), .. }) if ctx.closure_flow.knows_nested(ctx.resolve_fn_alias(src)) => Some(src.clone()), _ => None } } else { None };
     if !check_not_const_rebind(id, span, ctx) { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
     let assigned_t = match (op, rhs)
     {
         (Some(op_s), Ok(val)) =>
         {
-            if ctx.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound")); }
+            if ctx.flow.unassigned.contains(id) { ctx.span_error(span, "TY202", format!("Variable '{id}' may be unbound")); }
             let (cur_t, vt) = (ctx.lookup_var(id).unwrap_or_else(|| sym.ty.clone()), check_expr(val, ctx, None));
             let rt = aug_binop(op_s).map(|b| crate::analysis::_dunder_ops::check_aug_dunder(b, &cur_t, &vt, val, ctx).unwrap_or_else(|| check_bin_op(b, &cur_t, &vt, val, val, ctx))).unwrap_or(TType::Unknown);
             if !is_assignable(&rt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", "Augmented assignment type mismatch"); }
@@ -102,20 +106,16 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
         (None, Ok(val)) =>
         {
             let vt = check_expr(val, ctx, Some(&sym.ty));
-            ctx.unassigned.remove(id);
             if !is_assignable(&vt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(&vt), format_type(&sym.ty))); }
             vt
         }
         (_, Err((vt, ve))) =>
         {
-            ctx.unassigned.remove(id);
             if !is_assignable(vt, &sym.ty, &ctx.type_env) { ctx.expr_error(ve, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(vt), format_type(&sym.ty))); }
             vt.clone()
         }
     };
-    ctx.facts = drop_var_facts(&ctx.facts, id);
-    if let Some(nt) = narrow_assigned_type(&sym.ty, &assigned_t, &ctx.type_env) { ctx.facts.var_types.insert(id.to_string(), nt); }
-    ctx.record_loop_write(id);
+    ctx.on_var_write(id, &sym.ty, &assigned_t, alias_src.as_deref());
 }
 
 fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_t: &TType, dst_t: &TType, target: &Expr, label: &str, ctx: &mut CheckContext)
@@ -167,8 +167,8 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
             }
             else
             {
-                if ctx.unassigned.contains(id) { ctx.expr_error(target, "TY202", format!("Variable '{id}' may be unbound")); }
-                ctx.facts = drop_var_facts(&ctx.facts, id); ctx.unassigned.insert(id.clone());
+                if ctx.flow.unassigned.contains(id) { ctx.expr_error(target, "TY202", format!("Variable '{id}' may be unbound")); }
+                ctx.on_var_delete(id);
             }
         }
         ExprKind::Subscript { value: cont, slice } =>
@@ -185,7 +185,7 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
             }
             check_del_typed_dict(&ct, slice, target, ctx); crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&ct, &["__delitem__"], ctx);
             if matches!(ct, TType::Dict(_, _)) { if let SubscriptSlice::Index(idx) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&idx.id).cloned() { crate::analysis::_implicit_inval::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } } }
-            let mut dk = std::mem::take(&mut ctx.facts.dict_keys); dk.retain(|d, _| !crate::analysis::_implicit_inval::dict_var_may_alias(&ct, cont, d, ctx)); ctx.facts.dict_keys = dk;
+            let dnames = ctx.flow.facts.dict_names(); for d in dnames { if crate::analysis::_implicit_inval::dict_var_may_alias(&ct, cont, &d, ctx) { ctx.flow.facts.remove_dict(&d); } }
         }
         ExprKind::Attribute { value: obj, attr } =>
         {

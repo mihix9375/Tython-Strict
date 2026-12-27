@@ -10,7 +10,7 @@ use crate::analysis::_order_check::find_dep_key;
 use crate::analysis::_order_extra::is_fully_local_class;
 use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::narrowing::{drop_var_facts, NarrowFacts};
+use crate::analysis::flow::NarrowFacts;
 use crate::analysis::type_subst::collect_class_bundle;
 use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::types::subtyping::resolve_type;
@@ -108,21 +108,21 @@ pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut
         TType::Union(ms) => ms.iter().flat_map(|m| invalidate_member_on_facts(m, attr, facts, ctx)).collect(),
         TType::Class(c) => match find_dep_key(&format!("{}.{attr}", c.name), &ctx.module_deps)
         {
-            Some(k) => { facts.dict_keys.retain(|d, _| !dep_reaches_dict_mut_or_name(&k, d, ctx)); facts.excluded_int.clear(); apply_gl_inval_on_facts(&[k], false, &mut facts.var_types, ctx) }
+            Some(k) => { facts.retain_dicts(|d| !dep_reaches_dict_mut_or_name(&k, d, ctx)); facts.clear_excluded_int(); apply_gl_inval_on_facts(&[k], false, facts, ctx) }
             None if is_fully_local_class(&c.name, &ctx.module_deps) => Vec::new(),
-            None => { facts.dict_keys.clear(); facts.excluded_int.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
+            None => { facts.clear_dict_keys(); facts.clear_excluded_int(); apply_gl_inval_on_facts(&[], true, facts, ctx) }
         },
-        TType::Interface(_) => { facts.dict_keys.clear(); facts.excluded_int.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
+        TType::Interface(_) => { facts.clear_dict_keys(); facts.clear_excluded_int(); apply_gl_inval_on_facts(&[], true, facts, ctx) }
         _ => Vec::new(),
     }
 }
 
-/// Apply property/dunder invalidation directly onto `ctx.facts` (`#251`, `#252`).
+/// Apply property/dunder invalidation directly onto `ctx.flow.facts` (`#251`, `#252`).
 pub(crate) fn invalidate_property_access(recv_t: &TType, attr: &str, ctx: &mut CheckContext)
 {
-    let mut facts = std::mem::take(&mut ctx.facts);
+    let mut facts = std::mem::take(&mut ctx.flow.facts);
     let dropped = invalidate_member_on_facts(recv_t, attr, &mut facts, ctx);
-    ctx.facts = facts;
+    ctx.flow.facts = facts;
     for v in dropped { ctx.record_loop_write(&v); }
 }
 
@@ -144,8 +144,8 @@ pub(crate) fn invalidate_expr_facts(root: &Expr, facts: &mut NarrowFacts, ctx: &
 {
     let (mut vars, mut dicts) = (HashSet::new(), HashSet::new());
     walk_expr_mutations(root, &mut vars, &mut dicts, true);
-    for v in &vars { *facts = drop_var_facts(facts, v); }
-    for d in &dicts { facts.dict_keys.remove(d); }
+    for v in &vars { facts.invalidate_var(v); }
+    for d in &dicts { facts.remove_dict(d); }
     let mut stack = vec![root];
     while let Some(cur) = stack.pop()
     {
@@ -153,8 +153,8 @@ pub(crate) fn invalidate_expr_facts(root: &Expr, facts: &mut NarrowFacts, ctx: &
         {
             ExprKind::Call { func, args, keywords } if !is_key_preserving_call(func, args, keywords, ctx) =>
             {
-                facts.dict_keys.retain(|d, _| !call_may_mutate_dict(func, args, keywords, d, ctx));
-                invalidate_call_vars_on_facts(func, args, keywords, &mut facts.var_types, ctx);
+                facts.retain_dicts(|d| !call_may_mutate_dict(func, args, keywords, d, ctx));
+                invalidate_call_vars_on_facts(func, args, keywords, facts, ctx);
             }
             ExprKind::Attribute { value, attr } => if let Some(rt) = ctx.expr_types.get(&value.id)
             {
@@ -187,9 +187,9 @@ pub(crate) fn invalidate_stmt_facts(stmts: &[Stmt], facts: &mut NarrowFacts, ctx
             StmtKind::Match { subject, cases } => { invalidate_expr_facts(subject, facts, ctx); for c in cases { if let Some(g) = &c.guard { invalidate_expr_facts(g, facts, ctx); } invalidate_stmt_facts(&c.body, facts, ctx); } }
             StmtKind::Assert { test, msg } => { invalidate_expr_facts(test, facts, ctx); if let Some(m) = msg { invalidate_expr_facts(m, facts, ctx); } }
             StmtKind::Raise { exc, cause } => for e in [exc, cause].into_iter().flatten() { invalidate_expr_facts(e, facts, ctx); },
-            StmtKind::Del { targets } => for t in targets { if target_has_subscript(t) { facts.dict_keys.clear(); } if let ExprKind::Subscript { value, slice } = &t.kind { if let Some(vt) = ctx.expr_types.get(&value.id) { crate::analysis::_implicit_inval::invalidate_dunders_on_facts(vt, &["__delitem__"], facts, ctx); } if let crate::syntax::ast::SubscriptSlice::Index(i) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&i.id) { crate::analysis::_implicit_inval::invalidate_nested_dunders_on_facts(it, &["__hash__", "__eq__"], facts, ctx, 0); } } } invalidate_expr_facts(t, facts, ctx); },
-            StmtKind::FuncDef { params, decorators, .. } => { for p in params { if let Some(d) = &p.default { invalidate_expr_facts(d, facts, ctx); } } for d in decorators { invalidate_expr_facts(d, facts, ctx); if !matches!(&d.kind, ExprKind::Name(n) if crate::analysis::builtins::BUILTIN_DECORATORS.contains(&n.as_str())) { facts.dict_keys.retain(|dk, _| !call_may_mutate_dict(d, &[], &[], dk, ctx)); invalidate_call_vars_on_facts(d, &[], &[], &mut facts.var_types, ctx); } } }
-            StmtKind::ClassDef { bases, body, decorators, .. } => { for b in bases { invalidate_expr_facts(b, facts, ctx); } for d in decorators { invalidate_expr_facts(d, facts, ctx); if !matches!(&d.kind, ExprKind::Name(n) if crate::analysis::builtins::BUILTIN_DECORATORS.contains(&n.as_str())) { facts.dict_keys.retain(|dk, _| !call_may_mutate_dict(d, &[], &[], dk, ctx)); invalidate_call_vars_on_facts(d, &[], &[], &mut facts.var_types, ctx); } } invalidate_stmt_facts(body, facts, ctx); }
+            StmtKind::Del { targets } => for t in targets { if target_has_subscript(t) { facts.clear_dict_keys(); } if let ExprKind::Subscript { value, slice } = &t.kind { if let Some(vt) = ctx.expr_types.get(&value.id) { crate::analysis::_implicit_inval::invalidate_dunders_on_facts(vt, &["__delitem__"], facts, ctx); } if let crate::syntax::ast::SubscriptSlice::Index(i) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&i.id) { crate::analysis::_implicit_inval::invalidate_nested_dunders_on_facts(it, &["__hash__", "__eq__"], facts, ctx, 0); } } } invalidate_expr_facts(t, facts, ctx); },
+            StmtKind::FuncDef { params, decorators, .. } => { for p in params { if let Some(d) = &p.default { invalidate_expr_facts(d, facts, ctx); } } for d in decorators { invalidate_expr_facts(d, facts, ctx); if !matches!(&d.kind, ExprKind::Name(n) if crate::analysis::builtins::BUILTIN_DECORATORS.contains(&n.as_str())) { facts.retain_dicts(|dk| !call_may_mutate_dict(d, &[], &[], dk, ctx)); invalidate_call_vars_on_facts(d, &[], &[], facts, ctx); } } }
+            StmtKind::ClassDef { bases, body, decorators, .. } => { for b in bases { invalidate_expr_facts(b, facts, ctx); } for d in decorators { invalidate_expr_facts(d, facts, ctx); if !matches!(&d.kind, ExprKind::Name(n) if crate::analysis::builtins::BUILTIN_DECORATORS.contains(&n.as_str())) { facts.retain_dicts(|dk| !call_may_mutate_dict(d, &[], &[], dk, ctx)); invalidate_call_vars_on_facts(d, &[], &[], facts, ctx); } } invalidate_stmt_facts(body, facts, ctx); }
             _ => {}
         }
     }

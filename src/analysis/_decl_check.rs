@@ -112,7 +112,7 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
 
     let saved = ctx.enter_func(fn_scope, ret_t.clone(), in_class.map(str::to_string), cls_env);
     ctx.in_func = true; ctx.in_async = *is_async; ctx.in_staticmethod = is_st; ctx.fn_scope = fn_scope;
-    ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.unassigned.clear();
+    ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.flow.unassigned.clear();
     let mut outer_names = ctx.fn_local_decls.clone();
     outer_names.extend(params.iter().map(|p| p.name.clone()));
     ctx.closure_flow = crate::analysis::_closure_flow::ClosureFlow::from_body(body, &outer_names, &ctx.module_deps.global_mutated);

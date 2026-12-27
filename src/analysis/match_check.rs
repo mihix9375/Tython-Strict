@@ -1,10 +1,10 @@
 //! Type checking and exhaustiveness analysis for Tython `match` / `case` statements.
 
-use crate::analysis::_flow_merge::{filter_flow_to_scope, join_flow, save_flow, FlowState};
 use crate::analysis::_match_patterns::{analyze_pattern, covers_all_int, strip_covered_int};
 use crate::analysis::_scope_checks::check_not_const_rebind;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
+use crate::analysis::flow::{filter_flow_to_scope, join_flow, save_flow, FlowState};
 use crate::analysis::module_loader::ModuleLoader;
 use crate::analysis::narrowing::{block_terminates_with_never, combine_facts, extract_narrowing_ctx};
 use crate::analysis::scope::{Symbol, SymbolKind};
@@ -41,17 +41,19 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
         let mut arm_facts = base_flow.facts.clone();
         if let Some(ref sname) = subj_name
         {
-            if !matches!(res.matched, TType::Never) { arm_facts.var_types.insert(sname.clone(), res.matched.clone()); }
-            if !res.dict_keys.is_empty() { arm_facts.dict_keys.entry(sname.clone()).or_default().extend(res.dict_keys.iter().cloned()); }
+            if !matches!(res.matched, TType::Never) { arm_facts.set_var_type(sname.clone(), res.matched.clone()); }
+            if !res.dict_keys.is_empty() { arm_facts.extend_dict_keys(sname.clone(), res.dict_keys.iter().cloned()); }
+            if int_cov { arm_facts.add_excluded_int(sname.clone()); }
         }
-        ctx.unassigned = arm_unassigned;
+        ctx.flow.unassigned = arm_unassigned;
+        ctx.flow.fn_aliases = base_flow.fn_aliases.clone();
         let arm_exit = ctx.with_facts_scope(case_scope, arm_facts, |c|
         {
             if let Some(guard) = &case.guard
             {
                 check_expr(guard, c, None);
                 let (tf, _) = extract_narrowing_ctx(guard, c);
-                c.facts = combine_facts(&c.facts, &tf);
+                c.flow.facts = combine_facts(&c.flow.facts, &tf);
             }
             check_block(&case.body, c, loader);
             save_flow(c)
@@ -74,16 +76,18 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     {
         ctx.span_error(stmt.span, "TY210", format!("Non-exhaustive match; unhandled type: {}", format_type(&remaining)));
         let mut fall = base_flow.clone();
-        if let Some(ref sname) = subj_name { fall.facts.var_types.insert(sname.clone(), remaining); }
+        if let Some(ref sname) = subj_name
+        {
+            fall.facts.set_var_type(sname.clone(), remaining);
+            if int_cov { fall.facts.add_excluded_int(sname.clone()); }
+        }
         non_term_flows.push(fall);
     }
     else { ctx.exhausted_matches.insert(stmt.id); }
 
-    let merged = if let Some((first, rest)) = non_term_flows.split_first()
+    ctx.flow = if let Some((first, rest)) = non_term_flows.split_first()
     {
         rest.iter().fold(first.clone(), |acc, f| join_flow(&acc, f, ctx))
     }
     else { base_flow };
-    ctx.facts = merged.facts;
-    ctx.unassigned = merged.unassigned;
 }

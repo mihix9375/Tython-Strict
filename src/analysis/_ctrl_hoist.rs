@@ -138,9 +138,9 @@ pub(crate) fn bind_target(
                 Some(sym) => if crate::analysis::_scope_checks::check_not_const_rebind(id, target.span, ctx)
                 {
                     if !crate::types::subtyping::is_assignable(elem_t, &sym.ty, &ctx.type_env) { ctx.error(line, col, "TY204", format!("Target '{id}' type mismatch")); }
-                    *facts = crate::analysis::narrowing::drop_var_facts(facts, id);
-                    if let Some(nt) = crate::analysis::_flow_merge::narrow_assigned_type(&sym.ty, elem_t, &ctx.type_env) { facts.var_types.insert(id.clone(), nt); }
-                    ctx.unassigned.remove(id); ctx.record_loop_write(id);
+                    facts.invalidate_var(id);
+                    if let Some(nt) = crate::analysis::_flow_merge::narrow_assigned_type(&sym.ty, elem_t, &ctx.type_env) { facts.set_var_type(id.clone(), nt); }
+                    ctx.flow.unassigned.remove(id); ctx.flow.fn_aliases.remove(id); ctx.record_loop_write(id);
                 },
             }
         }

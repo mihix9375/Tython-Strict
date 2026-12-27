@@ -57,12 +57,12 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         else { ctx.span_error(h.span, "TY302", "Bare 'except:' is forbidden; specify exception type"); lookup_builtin_value("Exception").unwrap_or(TType::Unknown) };
         let h_scope = ctx.child_scope();
         let shadowed_outer = h.name.as_ref().is_some_and(|n| ctx.scopes.lookup(ctx.scope, n).is_some());
-        ctx.unassigned = base.unassigned.clone();
+        ctx.flow.unassigned = base.unassigned.clone();
         if let Some(h_name) = &h.name
         {
             if check_not_const_rebind(h_name, h.span, ctx)
             {
-                ctx.unassigned.remove(h_name);
+                ctx.flow.unassigned.remove(h_name);
                 ctx.scopes.define(h_scope, Symbol::new(h_name, exc_t, SymbolKind::Let, h.span.line, h.span.col, false));
             }
         }
@@ -99,38 +99,14 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     }
     hoist_try_decls(&hoist_scopes, ctx);
     let _ = any_reaches;
-    ctx.facts = final_facts;
-    ctx.unassigned = exit_un.into_iter().collect();
+    ctx.flow.facts = final_facts;
+    ctx.flow.unassigned = exit_un.into_iter().collect();
 }
 
-/// Widen narrowed types and dict-key facts across a loop iteration (`#78`, `#100`).
+/// Widen narrowed types, dict-key facts, and `excluded_int` across a loop iteration (`#78`, `#100`).
 pub(super) fn widen_loop_facts(entry: &NarrowFacts, body_exit: &NarrowFacts, written: &HashSet<String>, ctx: &CheckContext) -> (NarrowFacts, bool)
 {
-    let mut out = entry.clone();
-    let mut changed = false;
-    for (k, v_entry) in &entry.var_types
-    {
-        if !written.contains(k) { continue; }
-        let sym_ty = ctx.scopes.lookup(ctx.scope, k).map(|s| s.ty.clone());
-        let v_exit = body_exit.var_types.get(k).cloned().or(sym_ty);
-        if let Some(ve) = v_exit
-        {
-            let joined = make_union(vec![v_entry.clone(), ve]);
-            if joined != *v_entry { out.var_types.insert(k.clone(), joined); changed = true; }
-        }
-        else { out.var_types.remove(k); changed = true; }
-    }
-    for (d, keys) in &entry.dict_keys
-    {
-        let next: BTreeSet<String> = match body_exit.dict_keys.get(d)
-        {
-            Some(bk) => keys.intersection(bk).cloned().collect(),
-            None => BTreeSet::new(),
-        };
-        if next.len() != keys.len() { changed = true; }
-        if next.is_empty() { out.dict_keys.remove(d); } else { out.dict_keys.insert(d.clone(), next); }
-    }
-    (out, changed)
+    entry.widen_loop(body_exit, written, &ctx.scopes, ctx.scope)
 }
 
 fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut CheckContext) -> TType
@@ -178,22 +154,25 @@ pub(crate) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     {
         let ctx_t = resolve_type(&check_expr(&item.context, ctx, None), &ctx.type_env);
         let bind_t = check_context_manager(&ctx_t, &item.context, *is_async, ctx);
-        let mut f_tmp = std::mem::take(&mut ctx.facts); crate::analysis::_call_inval_ext::invalidate_cm_hook(&ctx_t, if *is_async { "__aenter__" } else { "__enter__" }, &mut f_tmp, ctx); ctx.facts = f_tmp;
-        with_facts = ctx.facts.clone();
+        let mut f_tmp = std::mem::take(&mut ctx.flow.facts);
+        crate::analysis::_call_inval_ext::invalidate_cm_hook(&ctx_t, if *is_async { "__aenter__" } else { "__enter__" }, &mut f_tmp, ctx);
+        ctx.flow.facts = f_tmp;
+        with_facts = ctx.flow.facts.clone();
         cm_types.push(ctx_t);
         if let Some(ref tgt) = item.target
         {
             targets.push(tgt);
             bind_target(tgt, &bind_t, &item.context, stmt.span.line, stmt.span.col, with_scope, &mut with_facts, ctx);
+            ctx.flow.facts = with_facts.clone();
         }
     }
-    let after_items = ctx.facts.clone();
+    let after_items = ctx.flow.facts.clone();
     let body_exit = ctx.with_facts_scope(with_scope, with_facts, |c| { check_block(body, c, loader); save_flow(c) });
     let filtered = filter_flow_to_scope(body_exit, with_scope, &base.unassigned, ctx);
-    ctx.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
+    ctx.flow.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
     let mut out_facts = invalidate_mutations(body, &targets, &after_items);
     crate::analysis::_call_inval_ext::invalidate_stmt_facts(body, &mut out_facts, ctx);
     crate::analysis::_flow_merge::intersect_surviving_facts(&mut out_facts, &filtered.facts);
     for ct in &cm_types { crate::analysis::_call_inval_ext::invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, ctx); }
-    ctx.facts = out_facts;
+    ctx.flow.facts = out_facts;
 }

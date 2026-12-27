@@ -84,13 +84,13 @@ pub(crate) fn invalidate_dunders_on_facts(ty: &TType, dunders: &[&str], facts: &
     }
 }
 
-/// Apply `invalidate_dunders_on_facts` directly onto `ctx.facts` (`#257`).
+/// Apply `invalidate_dunders_on_facts` directly onto `ctx.flow.facts` (`#257`).
 pub(crate) fn invalidate_dunders_if_defined(ty: &TType, dunders: &[&str], ctx: &mut CheckContext)
 {
-    let mut facts = std::mem::take(&mut ctx.facts);
+    let mut facts = std::mem::take(&mut ctx.flow.facts);
     let dropped = invalidate_dunders_on_facts(ty, dunders, &mut facts, ctx);
-    ctx.facts = facts;
-    for v in dropped { ctx.facts.excluded_int.remove(&v); ctx.record_loop_write(&v); }
+    ctx.flow.facts = facts;
+    for v in dropped { ctx.record_loop_write(&v); }
 }
 
 /// Recursively invalidate `dunders` for `ty` and nested container element/key/value types (`#262`).
@@ -110,13 +110,13 @@ pub(crate) fn invalidate_nested_dunders_on_facts(ty: &TType, dunders: &[&str], f
     }
 }
 
-/// Apply `invalidate_nested_dunders_on_facts` directly onto `ctx.facts` (`#262`).
+/// Apply `invalidate_nested_dunders_on_facts` directly onto `ctx.flow.facts` (`#262`).
 pub(crate) fn invalidate_nested_dunders(ty: &TType, dunders: &[&str], ctx: &mut CheckContext)
 {
-    let mut facts = std::mem::take(&mut ctx.facts);
+    let mut facts = std::mem::take(&mut ctx.flow.facts);
     let dropped = invalidate_nested_dunders_on_facts(ty, dunders, &mut facts, ctx, 0);
-    ctx.facts = facts;
-    for v in dropped { ctx.facts.excluded_int.remove(&v); ctx.record_loop_write(&v); }
+    ctx.flow.facts = facts;
+    for v in dropped { ctx.record_loop_write(&v); }
 }
 
 /// Invalidate narrowing when formatting an f-string interpolation (`__format__`/`__str__`/`__repr__`).
@@ -145,11 +145,11 @@ pub(crate) fn invalidate_iter_access(ty: &TType, iter_expr: &Expr, is_async: boo
     }
 }
 
-/// Invalidate `ctx.facts` when applying a user decorator expression `dec` (`#257`).
+/// Invalidate `ctx.flow.facts` when applying a user decorator expression `dec` (`#257`).
 pub(crate) fn invalidate_decorator_call(dec: &Expr, ctx: &mut CheckContext)
 {
-    let drop_ds: Vec<String> = ctx.facts.dict_keys.keys().filter(|d| call_may_mutate_dict(dec, &[], &[], d, ctx)).cloned().collect();
-    for d in drop_ds { ctx.facts.dict_keys.remove(&d); }
+    let drop_ds: Vec<String> = ctx.flow.facts.dict_names().into_iter().filter(|d| call_may_mutate_dict(dec, &[], &[], d, ctx)).collect();
+    for d in drop_ds { ctx.flow.facts.remove_dict(&d); }
     invalidate_call_vars_full(dec, &[], &[], dec.span, ctx);
 }
 
