@@ -150,7 +150,7 @@ fn dict_method(dict_t: &TType, k: &TType, v: &TType, attr: &str) -> Option<TType
         "keys" => Some(fn_t(vec![], TType::DictView(Box::new(k.clone())))),
         "values" => Some(fn_t(vec![], TType::DictView(Box::new(v.clone())))),
         "items" => Some(fn_t(vec![], TType::DictView(Box::new(TType::Tuple { elems: vec![k.clone(), v.clone()], variadic: false })))),
-        "pop" => Some(fn_t(vec![p("k", k.clone(), false), p("d", v.clone(), true)], v.clone())),
+        "pop" => Some(fn_t(vec![p("k", k.clone(), false), p("d", TType::Unknown, true)], make_union(vec![v.clone(), TType::Unknown]))),
         "clear" => Some(fn_t(vec![], TType::none())),
         "copy" => Some(fn_t(vec![], dict_t.clone())),
         "update" => Some(fn_t(vec![p("other", dict_t.clone(), false)], TType::none())),
@@ -174,7 +174,8 @@ fn str_method(attr: &str) -> Option<TType>
         "replace" => Some(fn_t(vec![req_s, p("new", TType::str(), false), mx], TType::str())),
         "startswith" | "endswith" => Some(fn_t(vec![req_s], TType::bool())),
         "find" | "rfind" | "index" | "count" => Some(fn_t(vec![req_s], TType::int())),
-        "encode" => Some(fn_t(vec![], TType::bytes())),
+        "encode" => Some(fn_t(vec![p("encoding", TType::str(), true), p("errors", TType::str(), true)], TType::bytes())),
+        "ljust" | "rjust" | "center" => Some(fn_t(vec![p("width", TType::int(), false), p("fillchar", TType::str(), true)], TType::str())),
         "zfill" => Some(fn_t(vec![p("width", TType::int(), false)], TType::str())),
         "format" => Some(fn_t(vec![va("args", TType::Unknown), kw("kwargs", TType::Unknown)], TType::str())),
         "isdigit" | "isalpha" | "isalnum" | "isspace" => Some(fn_t(vec![], TType::bool())),
@@ -187,7 +188,7 @@ fn bytes_method(attr: &str) -> Option<TType>
     let sep = p("sep", make_union(vec![TType::bytes(), TType::none()]), true);
     match attr
     {
-        "decode" => Some(fn_t(vec![], TType::str())), "strip" => Some(fn_t(vec![], TType::bytes())),
+        "decode" => Some(fn_t(vec![p("encoding", TType::str(), true), p("errors", TType::str(), true)], TType::str())), "strip" => Some(fn_t(vec![], TType::bytes())),
         "split" => Some(fn_t(vec![sep], TType::List(Box::new(TType::bytes())))),
         "startswith" => Some(fn_t(vec![p("prefix", TType::bytes(), false)], TType::bool())),
         "endswith" => Some(fn_t(vec![p("suffix", TType::bytes(), false)], TType::bool())),

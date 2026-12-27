@@ -35,6 +35,7 @@ pub(crate) fn filter_flow_to_scope(
 {
     flow.facts.var_types.retain(|k, _| ctx.scopes.lookup(ctx.scope, k).is_some());
     flow.facts.dict_keys.retain(|k, _| ctx.scopes.lookup(ctx.scope, k).is_some());
+    flow.facts.excluded_int.retain(|k| ctx.scopes.lookup(ctx.scope, k).is_some());
     flow.unassigned.retain(|k| ctx.scopes.lookup(ctx.scope, k).is_some());
     for name in base_unassigned
     {
@@ -66,13 +67,9 @@ pub(crate) fn join_facts(fa: &NarrowFacts, fb: &NarrowFacts, ctx: &CheckContext)
     for (dname, a_keys) in &fa.dict_keys
     {
         if ctx.scopes.lookup(ctx.scope, dname).is_none() { continue; }
-        if let Some(b_keys) = fb.dict_keys.get(dname)
-        {
-            let inter: BTreeSet<String> = a_keys.intersection(b_keys).cloned().collect();
-            if !inter.is_empty() { dict_keys.insert(dname.clone(), inter); }
-        }
+        if let Some(b_keys) = fb.dict_keys.get(dname) { let inter: BTreeSet<String> = a_keys.intersection(b_keys).cloned().collect(); if !inter.is_empty() { dict_keys.insert(dname.clone(), inter); } }
     }
-    NarrowFacts { var_types, dict_keys }
+    NarrowFacts { var_types, dict_keys, excluded_int: fa.excluded_int.intersection(&fb.excluded_int).cloned().collect() }
 }
 
 /// Intersect `surviving` facts with `after` so runtime invalidations in sub-expressions persist.
@@ -80,6 +77,7 @@ pub(crate) fn intersect_surviving_facts(surviving: &mut NarrowFacts, after: &Nar
 {
     surviving.var_types.retain(|k, pv| after.var_types.get(k) == Some(pv));
     surviving.dict_keys.retain(|d, pks| after.dict_keys.get(d).is_some_and(|aks| { pks.retain(|k| aks.contains(k)); !pks.is_empty() }));
+    surviving.excluded_int.retain(|k| after.excluded_int.contains(k));
 }
 
 /// Drop facts from `surviving` only where `end` invalidated or changed them relative to `start` (`#256`).
@@ -87,6 +85,7 @@ pub(crate) fn retain_unmutated_facts(surviving: &mut NarrowFacts, start: &Narrow
 {
     surviving.var_types.retain(|k, _| end.var_types.get(k) == start.var_types.get(k));
     surviving.dict_keys.retain(|d, pks| end.dict_keys.get(d).is_some_and(|aks| { pks.retain(|k| aks.contains(k)); !pks.is_empty() }));
+    surviving.excluded_int.retain(|k| start.excluded_int.contains(k) == end.excluded_int.contains(k));
 }
 
 /// Join both `NarrowFacts` and `unassigned` across two branches.

@@ -149,8 +149,10 @@ pub(super) fn emit_func(
     lines.extend(scope_decls);
     lines.extend(checks);
     let prev_enclosing = std::mem::replace(&mut em.enclosing_locals, scope_info.child_enclosing);
+    let prev_tp = em.ctx.active_type_params.len(); em.ctx.active_type_params.extend(type_params.iter().cloned());
     if !rest.is_empty() { lines.extend(em.emit_block(rest, &body_indent, class_tp)); }
     else if lines.len() == hdr_len { lines.push(format!("{body_indent}pass")); }
+    em.ctx.active_type_params.truncate(prev_tp);
     em.enclosing_locals = prev_enclosing;
     lines
 }
@@ -173,6 +175,7 @@ pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str
         emitted.extend(em.emit_stmt(&rest[0], &body_indent, false, &[]));
         rest = &rest[1..];
     }
+    let prev_tp = em.ctx.active_type_params.len(); em.ctx.active_type_params.extend(type_params.iter().cloned());
     let opt_fields: Vec<_> = fields.iter().filter(|f| f.optional).collect();
     for s in rest.iter().filter(|s| !matches!(&s.kind, StmtKind::FuncDef { .. }))
     {
@@ -189,6 +192,7 @@ pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str
         if !emitted.is_empty() { emitted.push(String::new()); }
         emitted.extend(em.emit_stmt(m, &body_indent, true, type_params));
     }
+    em.ctx.active_type_params.truncate(prev_tp);
     if emitted.is_empty() { lines.push(format!("{body_indent}pass")); } else { lines.extend(emitted); }
     lines
 }

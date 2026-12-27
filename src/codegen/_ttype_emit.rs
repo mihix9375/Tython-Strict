@@ -2,7 +2,25 @@
 
 use crate::codegen::_py_repr::{prim_name, py_repr_literal};
 use crate::codegen::type_emit::TypeEmitContext;
-use crate::types::TType;
+use crate::types::{Primitive, TType};
+
+fn name_in_scope(ctx: &TypeEmitContext<'_>, name: &str) -> bool
+{
+    !ctx.scope_tracked || ctx.has_star_import || ctx.in_scope_names.contains(name)
+        || ctx.active_type_params.iter().any(|tp| tp == name)
+        || ctx.shape_defs.iter().any(|(n, _)| n == name)
+}
+
+fn union_eq(a: &[TType], b: &[TType]) -> bool
+{
+    a.len() == b.len() && a.iter().all(|x| b.contains(x)) && b.iter().all(|x| a.contains(x))
+}
+
+fn find_alias(ctx: &TypeEmitContext<'_>, members: &[TType]) -> Option<String>
+{
+    if !ctx.scope_tracked { return None; }
+    ctx.in_scope_names.iter().find(|n| matches!(ctx.type_env.get(*n), Some(TType::Union(vs)) if union_eq(vs, members))).cloned()
+}
 
 pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Option<String>
 {
@@ -16,92 +34,66 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
             ctx.needed_typing.insert("Literal".into());
             Some(format!("{}[{}]", ctx.typing_sym("Literal"), py_repr_literal(v)))
         }
-        TType::TypeVar { name, .. } | TType::TypeRef(name) => Some(name.clone()),
+        TType::TypeVar { name, .. } | TType::TypeRef(name) => name_in_scope(ctx, name).then(|| name.clone()),
         TType::GenericRef(b) =>
         {
-            let args: Vec<String> = b.1.iter().map(|a| elem_or_obj(ctx, a)).collect();
-            Some(format!("{}[{}]", b.0, args.join(", ")))
+            if !name_in_scope(ctx, &b.0) { return None; }
+            let args: Option<Vec<String>> = b.1.iter().map(|a| elem_checked(ctx, a)).collect();
+            Some(format!("{}[{}]", b.0, args?.join(", ")))
         }
-        TType::Interface(i) => Some(i.name.clone()),
+        TType::Interface(i) => name_in_scope(ctx, &i.name).then(|| i.name.clone()),
         TType::Class(c) =>
         {
+            if !name_in_scope(ctx, &c.name) { return None; }
             if c.type_args.is_empty() { Some(c.name.clone()) }
             else
             {
-                let args: Vec<String> = c.type_args.iter().map(|a| elem_or_obj(ctx, a)).collect();
-                Some(format!("{}[{}]", c.name, args.join(", ")))
+                let args: Option<Vec<String>> = c.type_args.iter().map(|a| elem_checked(ctx, a)).collect();
+                Some(format!("{}[{}]", c.name, args?.join(", ")))
             }
         }
-        TType::List(e) => Some(format!("list[{}]", elem_or_obj(ctx, e))),
-        TType::Set(e) => Some(format!("set[{}]", elem_or_obj(ctx, e))),
-        TType::Dict(k, v) => Some(format!("dict[{}, {}]", elem_or_obj(ctx, k), elem_or_obj(ctx, v))),
-        TType::Sequence(e) =>
-        {
-            ctx.needed_abc.insert("Sequence".into());
-            Some(format!("{}[{}]", ctx.abc_sym("Sequence"), elem_or_obj(ctx, e)))
-        }
-        TType::Mapping(kv) =>
-        {
-            ctx.needed_abc.insert("Mapping".into());
-            Some(format!("{}[{}, {}]", ctx.abc_sym("Mapping"), elem_or_obj(ctx, &kv.0), elem_or_obj(ctx, &kv.1)))
-        }
-        TType::Iterable(e) | TType::DictView(e) =>
-        {
-            ctx.needed_abc.insert("Iterable".into());
-            Some(format!("{}[{}]", ctx.abc_sym("Iterable"), elem_or_obj(ctx, e)))
-        }
-        TType::Iterator(e) =>
-        {
-            ctx.needed_abc.insert("Iterator".into());
-            Some(format!("{}[{}]", ctx.abc_sym("Iterator"), elem_or_obj(ctx, e)))
-        }
-        TType::Awaitable(e) =>
-        {
-            ctx.needed_abc.insert("Awaitable".into());
-            Some(format!("{}[{}]", ctx.abc_sym("Awaitable"), elem_or_obj(ctx, e)))
-        }
-        TType::Type(e) => Some(format!("type[{}]", elem_or_obj(ctx, e))),
-        TType::Tuple { elems, variadic } => Some(emit_tuple_ttype(ctx, elems, *variadic)),
-        TType::Union(members) => Some(emit_union_ttype(ctx, members)),
-        TType::TypedDict(shape) => shape.name.clone(),
+        TType::List(e) => Some(format!("list[{}]", elem_checked(ctx, e)?)),
+        TType::Set(e) => Some(format!("set[{}]", elem_checked(ctx, e)?)),
+        TType::Dict(k, v) => Some(format!("dict[{}, {}]", elem_checked(ctx, k)?, elem_checked(ctx, v)?)),
+        TType::Sequence(e) => { ctx.needed_abc.insert("Sequence".into()); Some(format!("{}[{}]", ctx.abc_sym("Sequence"), elem_checked(ctx, e)?)) }
+        TType::Mapping(kv) => { ctx.needed_abc.insert("Mapping".into()); Some(format!("{}[{}, {}]", ctx.abc_sym("Mapping"), elem_checked(ctx, &kv.0)?, elem_checked(ctx, &kv.1)?)) }
+        TType::Iterable(e) | TType::DictView(e) => { ctx.needed_abc.insert("Iterable".into()); Some(format!("{}[{}]", ctx.abc_sym("Iterable"), elem_checked(ctx, e)?)) }
+        TType::Iterator(e) => { ctx.needed_abc.insert("Iterator".into()); Some(format!("{}[{}]", ctx.abc_sym("Iterator"), elem_checked(ctx, e)?)) }
+        TType::Awaitable(e) => { ctx.needed_abc.insert("Awaitable".into()); Some(format!("{}[{}]", ctx.abc_sym("Awaitable"), elem_checked(ctx, e)?)) }
+        TType::Type(e) => Some(format!("type[{}]", elem_checked(ctx, e)?)),
+        TType::Tuple { elems, variadic } => emit_tuple_ttype(ctx, elems, *variadic),
+        TType::Union(members) => emit_union_ttype(ctx, members),
+        TType::TypedDict(shape) => shape.name.as_ref().filter(|n| name_in_scope(ctx, n)).cloned(),
         TType::Func(fn_t) =>
         {
             ctx.needed_abc.insert("Callable".into());
-            let raw_ret = elem_or_obj(ctx, &fn_t.ret);
-            let ret = if fn_t.is_async
-            {
-                ctx.needed_abc.insert("Awaitable".into());
-                format!("{}[{raw_ret}]", ctx.abc_sym("Awaitable"))
-            }
-            else { raw_ret };
+            let raw_ret = elem_checked(ctx, &fn_t.ret)?;
+            let ret = if fn_t.is_async { ctx.needed_abc.insert("Awaitable".into()); format!("{}[{raw_ret}]", ctx.abc_sym("Awaitable")) } else { raw_ret };
             if fn_t.any_params { Some(format!("{}[..., {ret}]", ctx.abc_sym("Callable"))) }
             else
             {
-                let args: Vec<String> = fn_t.params.iter().map(|p| elem_or_obj(ctx, &p.ty)).collect();
-                Some(format!("{}[[{}], {ret}]", ctx.abc_sym("Callable"), args.join(", ")))
+                let args: Option<Vec<String>> = fn_t.params.iter().map(|p| elem_checked(ctx, &p.ty)).collect();
+                Some(format!("{}[[{}], {ret}]", ctx.abc_sym("Callable"), args?.join(", ")))
             }
         }
     }
 }
 
-fn elem_or_obj(ctx: &mut TypeEmitContext<'_>, t: &TType) -> String
+fn elem_checked(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Option<String>
 {
-    ctx.emit_ttype(t).unwrap_or_else(|| "object".into())
+    if matches!(t, TType::Unknown | TType::Never | TType::Module(_) | TType::Super(_)) { return Some("object".into()); }
+    ctx.emit_ttype(t)
 }
 
-fn emit_tuple_ttype(ctx: &mut TypeEmitContext<'_>, elems: &[TType], variadic: bool) -> String
+fn emit_tuple_ttype(ctx: &mut TypeEmitContext<'_>, elems: &[TType], variadic: bool) -> Option<String>
 {
-    if variadic
-    {
-        let e = elems.first().and_then(|x| ctx.emit_ttype(x)).unwrap_or_else(|| "object".into());
-        return format!("tuple[{e}, ...]");
-    }
-    if elems.is_empty() { return "tuple[()]".to_string(); }
-    let inner: Vec<String> = elems.iter().map(|e| elem_or_obj(ctx, e)).collect();
-    format!("tuple[{}]", inner.join(", "))
+    if variadic { let e = match elems.first() { Some(x) => elem_checked(ctx, x)?, None => "object".into() }; return Some(format!("tuple[{e}, ...]")); }
+    if elems.is_empty() { return Some("tuple[()]".to_string()); }
+    let inner: Option<Vec<String>> = elems.iter().map(|e| elem_checked(ctx, e)).collect();
+    Some(format!("tuple[{}]", inner?.join(", ")))
 }
 
-fn emit_union_ttype(ctx: &mut TypeEmitContext<'_>, members: &[TType]) -> String
+fn emit_union_ttype(ctx: &mut TypeEmitContext<'_>, members: &[TType]) -> Option<String>
 {
     if !members.is_empty() && members.iter().all(|m| matches!(m, TType::Literal(_)))
     {
@@ -109,9 +101,17 @@ fn emit_union_ttype(ctx: &mut TypeEmitContext<'_>, members: &[TType]) -> String
         let vals: Vec<String> = members.iter()
             .filter_map(|m| if let TType::Literal(v) = m { Some(py_repr_literal(v)) } else { None })
             .collect();
-        return format!("{}[{}]", ctx.typing_sym("Literal"), vals.join(", "));
+        return Some(format!("{}[{}]", ctx.typing_sym("Literal"), vals.join(", ")));
     }
-    members.iter().map(|m| elem_or_obj(ctx, m)).collect::<Vec<_>>().join(" | ")
+    if let Some(alias) = find_alias(ctx, members) { return Some(alias); }
+    let has_none = members.iter().any(|m| matches!(m, TType::Primitive(Primitive::None)));
+    if has_none
+    {
+        let non_none: Vec<TType> = members.iter().filter(|m| !matches!(m, TType::Primitive(Primitive::None))).cloned().collect();
+        if non_none.len() >= 2 { if let Some(alias) = find_alias(ctx, &non_none) { return Some(format!("{alias} | None")); } }
+    }
+    let parts: Option<Vec<String>> = members.iter().map(|m| elem_checked(ctx, m)).collect();
+    Some(parts?.join(" | "))
 }
 
 pub(super) fn builtin_alias(name: &str) -> Option<&'static str>

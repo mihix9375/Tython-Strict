@@ -72,3 +72,44 @@ fn scan_top_stmt(stmt: &Stmt, cols: &mut BTreeSet<String>)
         _ => {}
     }
 }
+
+/// Collect all type/class/alias/import names bound anywhere in `module`, plus whether `import *` appears.
+pub(super) fn collect_in_scope_names(module: &ModuleNode) -> (BTreeSet<String>, bool)
+{
+    let mut names: BTreeSet<String> = ["object", "Exception", "BaseException"].into_iter().map(str::to_string).collect();
+    names.extend(crate::analysis::builtins::EXCEPTION_NAMES.iter().map(|s| (*s).to_string()));
+    let mut has_star = false;
+    scan_scope_stmts(&module.body, &mut names, &mut has_star);
+    (names, has_star)
+}
+
+fn scan_scope_stmts(stmts: &[Stmt], out: &mut BTreeSet<String>, has_star: &mut bool)
+{
+    for stmt in stmts
+    {
+        match &stmt.kind
+        {
+            StmtKind::ClassDef { name, body, .. } => { out.insert(name.clone()); scan_scope_stmts(body, out, has_star); }
+            StmtKind::InterfaceDef { name, .. } | StmtKind::TypeAlias { name, .. } => { out.insert(name.clone()); }
+            StmtKind::Import { names } => for (n, al) in names
+            {
+                let b = al.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n));
+                out.insert(b.to_string());
+            },
+            StmtKind::ImportFrom { names, .. } => for (n, al) in names
+            {
+                if n == "*" { *has_star = true; } else { out.insert(al.as_deref().unwrap_or(n).to_string()); }
+            },
+            StmtKind::FuncDef { body, .. } | StmtKind::With { body, .. } => scan_scope_stmts(body, out, has_star),
+            StmtKind::If { body, orelse, .. } | StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } =>
+                { scan_scope_stmts(body, out, has_star); scan_scope_stmts(orelse, out, has_star); }
+            StmtKind::Try { body, handlers, orelse, finalbody } =>
+            {
+                scan_scope_stmts(body, out, has_star); scan_scope_stmts(orelse, out, has_star); scan_scope_stmts(finalbody, out, has_star);
+                for h in handlers { scan_scope_stmts(&h.body, out, has_star); }
+            }
+            StmtKind::Match { cases, .. } => for c in cases { scan_scope_stmts(&c.body, out, has_star); },
+            _ => {}
+        }
+    }
+}
