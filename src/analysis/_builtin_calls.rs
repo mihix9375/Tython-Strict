@@ -160,7 +160,7 @@ fn check_iter_ctor(name: &str, arg: &Expr, ctx: &mut CheckContext) -> TType
                     if elems.len() == 2
                     {
                         if !is_hashable(&elems[0], &ctx.type_env) { ctx.expr_error(arg, "TY204", format!("Dict key type '{}' is not hashable", format_type(&elems[0]))); }
-                        crate::analysis::_implicit_inval::invalidate_nested_dunders(&elems[0], &["__hash__", "__eq__"], ctx);
+                        crate::analysis::effects::invalidate_nested_dunders(&elems[0], &["__hash__", "__eq__"], ctx);
                         return TType::Dict(Box::new(elems[0].clone()), Box::new(elems[1].clone()));
                     }
                 }
@@ -175,7 +175,7 @@ fn check_iter_ctor(name: &str, arg: &Expr, ctx: &mut CheckContext) -> TType
         "set" =>
         {
             if !is_hashable(&elem, &ctx.type_env) { ctx.expr_error(arg, "TY204", format!("Set element type '{}' is not hashable", format_type(&elem))); }
-            crate::analysis::_implicit_inval::invalidate_nested_dunders(&elem, &["__hash__", "__eq__"], ctx);
+            crate::analysis::effects::invalidate_nested_dunders(&elem, &["__hash__", "__eq__"], ctx);
             TType::Set(Box::new(elem))
         }
         _ => TType::Tuple { elems: vec![elem], variadic: true },

@@ -92,7 +92,7 @@ pub(super) fn invalidate_expr_facts_opt(root: &Expr, acc: &mut NarrowFacts, ctx_
     if acc.is_empty() { return; }
     if let Some(ctx) = ctx_opt
     {
-        crate::analysis::_call_inval_ext::invalidate_expr_facts(root, acc, ctx);
+        crate::analysis::effects::invalidate_expr_effects(root, acc, ctx);
         return;
     }
     let (mut vars, mut dicts) = (HashSet::new(), HashSet::new());

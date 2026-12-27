@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_dunder_deps::{record_aug_dunder_refs, record_cm_hooks, record_expr_dunder_refs, record_iter_hooks, record_truthy_hooks};
+use crate::analysis::effects::{record_aug_dunder_refs, record_cm_hooks, record_expr_dunder_refs, record_iter_hooks, record_truthy_hooks};
 use crate::analysis::_scope_checks::collect_fn_local_decls;
 use crate::syntax::ast::{Expr, ExprKind, FStringPart, ParamNode, Stmt, StmtKind, SubscriptSlice, TypeNode};
 

@@ -113,7 +113,7 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'break' outside loop"); }
             else
             {
-                let snap = crate::analysis::_flow_merge::save_flow(ctx);
+                let snap = crate::analysis::flow::save_flow(ctx);
                 if let Some(frame) = ctx.loop_frames.last_mut() { frame.break_flows.push(snap); }
             }
         }

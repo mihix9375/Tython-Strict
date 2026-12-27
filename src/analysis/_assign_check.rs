@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::analysis::_assign_sub::{assign_subscript_val, assign_unpack, aug_binop, check_assign_subscript, check_del_typed_dict};
 use crate::analysis::_attr_resolve::inspect_class_attr;
-use crate::analysis::_flow_merge::narrow_assigned_type;
+use crate::analysis::flow::narrow_assigned_type;
 use crate::analysis::_ops_check::check_bin_op;
 use crate::analysis::_scope_checks::check_not_const_rebind;
 use crate::analysis::builtins::{is_possibly_none, lookup_builtin_value, resolve_attribute};
@@ -144,7 +144,7 @@ pub(crate) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
         if !prop.has_setter { ctx.expr_error(target, "TY204", format!("Property '{attr}' has no setter")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
         let set_t = prop.setter_ty.as_ref().unwrap_or(&prop.ty);
         check_rhs_assign(rhs, op, &prop.ty, set_t, target, &format!("Property '{attr}'"), ctx);
-        crate::analysis::_call_inval_ext::invalidate_property_access(&obj_t, attr, ctx);
+        crate::analysis::effects::invalidate_member(&obj_t, attr, ctx);
         return;
     }
     let attr_t = resolve_attribute(&obj_t, attr, target, ctx);
@@ -183,15 +183,15 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
             {
                 ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct)));
             }
-            check_del_typed_dict(&ct, slice, target, ctx); crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&ct, &["__delitem__"], ctx);
-            if matches!(ct, TType::Dict(_, _)) { if let SubscriptSlice::Index(idx) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&idx.id).cloned() { crate::analysis::_implicit_inval::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } } }
-            let dnames = ctx.flow.facts.dict_names(); for d in dnames { if crate::analysis::_implicit_inval::dict_var_may_alias(&ct, cont, &d, ctx) { ctx.flow.facts.remove_dict(&d); } }
+            check_del_typed_dict(&ct, slice, target, ctx); crate::analysis::effects::invalidate_dunders(&ct, &["__delitem__"], ctx);
+            if matches!(ct, TType::Dict(_, _)) { if let SubscriptSlice::Index(idx) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&idx.id).cloned() { crate::analysis::effects::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } } }
+            crate::analysis::effects::invalidate_dict_alias(&ct, cont, ctx);
         }
         ExprKind::Attribute { value: obj, attr } =>
         {
             let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env); let (frz, prop) = inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new());
             if frz { ctx.expr_error(target, "TY204", format!("Cannot delete field '{attr}' of frozen dataclass")); }
-            else { resolve_attribute(&ot, attr, target, ctx); if prop.is_some() { crate::analysis::_call_inval_ext::invalidate_property_access(&ot, attr, ctx); } }
+            else { resolve_attribute(&ot, attr, target, ctx); if prop.is_some() { crate::analysis::effects::invalidate_member(&ot, attr, ctx); } }
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => for e in es { check_del_target(e, ctx); },
         _ => ctx.expr_error(target, "TY204", "Invalid del target"),

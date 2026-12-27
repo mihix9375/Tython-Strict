@@ -44,7 +44,6 @@ pub(crate) fn for_each_expr_child<'a>(expr: &'a Expr, include_lambdas: bool, f: 
 }
 
 /// Visit every top-level expression directly attached to `stmt` (not descending into child blocks).
-#[allow(dead_code)]
 pub(crate) fn for_each_stmt_expr<'a>(stmt: &'a Stmt, f: &mut impl FnMut(&'a Expr))
 {
     match &stmt.kind
@@ -72,7 +71,6 @@ pub(crate) fn for_each_stmt_expr<'a>(stmt: &'a Stmt, f: &mut impl FnMut(&'a Expr
 }
 
 /// Visit every child statement block of `stmt` without double-visiting `ClassDef.methods`.
-#[allow(dead_code)]
 pub(crate) fn for_each_stmt_block<'a>(stmt: &'a Stmt, include_defs: bool, f: &mut impl FnMut(&'a [Stmt]))
 {
     match &stmt.kind
@@ -107,7 +105,6 @@ pub(crate) fn collect_target_names(expr: &Expr, out: &mut HashSet<String>)
 }
 
 /// Collect all variable names bound by a `match` pattern.
-#[allow(dead_code)]
 pub(crate) fn collect_pattern_names(pat: &Pattern, out: &mut HashSet<String>)
 {
     match &pat.kind
@@ -125,7 +122,6 @@ pub(crate) fn collect_pattern_names(pat: &Pattern, out: &mut HashSet<String>)
 }
 
 /// Return `true` if `target` contains any subscript element (e.g. `del d[k]` or `del a, d[k]`).
-#[allow(dead_code)]
 pub(crate) fn target_has_subscript(t: &Expr) -> bool
 {
     match &t.kind

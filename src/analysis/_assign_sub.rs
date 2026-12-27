@@ -92,7 +92,7 @@ fn check_write_val(cont_t: &TType, container: &Expr, idx_expr: &Expr, vt: &TType
     {
         ctx.expr_error(err_expr, "TY204", format!("Subscript expects '{}', got '{}'", format_type(ev), format_type(vt)));
     }
-    if matches!(cont_t, TType::Dict(_, _) | TType::TypedDict(_)) { if let Some(it) = ctx.expr_types.get(&idx_expr.id).cloned() { crate::analysis::_implicit_inval::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } record_dict_key(container, idx_expr, ctx); }
+    if matches!(cont_t, TType::Dict(_, _) | TType::TypedDict(_)) { if let Some(it) = ctx.expr_types.get(&idx_expr.id).cloned() { crate::analysis::effects::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } record_dict_key(container, idx_expr, ctx); }
 }
 
 fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<&TType>, stmt_span: Span, ctx: &mut CheckContext) -> Option<TType>
@@ -149,7 +149,7 @@ pub(crate) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect(),
         TType::Iterable(e) | TType::Iterator(e) =>
         {
-            crate::analysis::_implicit_inval::invalidate_iter_access(&res, val_expr, false, ctx);
+            crate::analysis::effects::invalidate_iter(&res, val_expr, false, ctx);
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect()
         }
         TType::Tuple { elems, variadic: true } =>

@@ -156,6 +156,7 @@ fn check_tuple_index(elems: &[TType], variadic: bool, idx_expr: &Expr, idx_t: &T
 fn check_kv_index(label: &str, dk: &TType, dv: &TType, value: &Expr, idx_expr: &Expr, idx_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     if !is_assignable(idx_t, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", format!("{label} key type '{}' mismatch", format_type(idx_t))); }
+    crate::analysis::effects::invalidate_nested_dunders(idx_t, &["__hash__", "__eq__"], ctx);
     if !is_key_narrowed(value, idx_expr, ctx) { ctx.expr_error(expr, "TY207", format!("Unsafe {} indexing; use .get() or check 'key in d'", label.to_ascii_lowercase())); }
     dv.clone()
 }

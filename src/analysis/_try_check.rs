@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::analysis::_ctrl_check::{bind_target, run_branch, run_branch_scoped};
 use crate::analysis::_ctrl_hoist::hoist_try_decls;
-use crate::analysis::_flow_merge::{
+use crate::analysis::flow::{
     filter_flow_to_scope, invalidate_mutations, join_facts, save_flow, FlowState,
 };
 use crate::analysis::_scope_checks::check_not_const_rebind;
@@ -28,8 +28,8 @@ pub(crate) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     let base = save_flow(ctx);
     let (mut try_exit, try_scope) = run_branch_scoped(body, base.facts.clone(), &base.unassigned, &base.unassigned, ctx, loader);
     let mut body_inv = invalidate_mutations(body, &[], &base.facts);
-    crate::analysis::_call_inval_ext::invalidate_stmt_facts(body, &mut body_inv, ctx);
-    crate::analysis::_flow_merge::intersect_surviving_facts(&mut body_inv, &try_exit.facts);
+    crate::analysis::effects::invalidate_stmt_effects(body, &mut body_inv, ctx);
+    body_inv.intersect_surviving(&try_exit.facts);
     let mut norm_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
     if !orelse.is_empty() && !norm_t
     {
@@ -154,9 +154,11 @@ pub(crate) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     {
         let ctx_t = resolve_type(&check_expr(&item.context, ctx, None), &ctx.type_env);
         let bind_t = check_context_manager(&ctx_t, &item.context, *is_async, ctx);
-        let mut f_tmp = std::mem::take(&mut ctx.flow.facts);
-        crate::analysis::_call_inval_ext::invalidate_cm_hook(&ctx_t, if *is_async { "__aenter__" } else { "__enter__" }, &mut f_tmp, ctx);
-        ctx.flow.facts = f_tmp;
+        let hook = if *is_async { "__aenter__" } else { "__enter__" };
+        if matches!(&ctx_t, TType::Interface(_)) || matches!(&ctx_t, TType::Class(c) if crate::analysis::_order_check::find_dep_key(&format!("{}.{hook}", c.name), &ctx.module_deps).is_some())
+        {
+            crate::analysis::effects::invalidate_member(&ctx_t, hook, ctx);
+        }
         with_facts = ctx.flow.facts.clone();
         cm_types.push(ctx_t);
         if let Some(ref tgt) = item.target
@@ -171,8 +173,9 @@ pub(crate) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     let filtered = filter_flow_to_scope(body_exit, with_scope, &base.unassigned, ctx);
     ctx.flow.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
     let mut out_facts = invalidate_mutations(body, &targets, &after_items);
-    crate::analysis::_call_inval_ext::invalidate_stmt_facts(body, &mut out_facts, ctx);
-    crate::analysis::_flow_merge::intersect_surviving_facts(&mut out_facts, &filtered.facts);
-    for ct in &cm_types { crate::analysis::_call_inval_ext::invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, ctx); }
+    crate::analysis::effects::invalidate_stmt_effects(body, &mut out_facts, ctx);
+    out_facts.intersect_surviving(&filtered.facts);
+    let eff_env = crate::analysis::effects::EffectEnv::from_ctx(ctx);
+    for ct in &cm_types { crate::analysis::effects::invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, &eff_env); }
     ctx.flow.facts = out_facts;
 }

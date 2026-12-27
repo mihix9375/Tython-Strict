@@ -144,7 +144,7 @@ fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::type
 {
     if cls.is_some() && check_priv(find_private_owner(res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(res, &ctx.type_env);
-    if bundle.properties.contains_key(attr) { crate::analysis::_order_check::check_member_order(res, attr, err_node.span, ctx); crate::analysis::_call_inval_ext::invalidate_property_access(res, attr, ctx); }
+    if bundle.properties.contains_key(attr) { crate::analysis::_order_check::check_member_order(res, attr, err_node.span, ctx); crate::analysis::effects::invalidate_member(res, attr, ctx); }
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return if let Some(c) = cls { unfold_self_ref(ty, res, &c.name, c) } else { ty }; }
     ctx.expr_error(err_node, "TY204", format!("Type '{name}' has no attribute '{attr}'"));
     TType::Unknown

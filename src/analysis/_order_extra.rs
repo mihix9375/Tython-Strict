@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::analysis::_closure_flow::{merge_write_kind, write_kind_of_expr, WriteValKind};
+use crate::analysis::effects::{merge_write_kind, write_kind_of_expr, WriteValKind};
 use crate::analysis::_order_check::ModuleDeps;
 use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::syntax::ast::{Expr, ExprKind, ModuleNode, Stmt, StmtKind};
@@ -133,7 +133,7 @@ fn scan_expr_walrus(root: &Expr, decls: &HashSet<String>, out: &mut HashMap<Stri
         {
             if decls.contains(target) { merge_write_kind(out, target.clone(), write_kind_of_expr(value)); }
         }
-        crate::analysis::_dict_mutators::push_expr_children(cur, &mut stack);
+        crate::analysis::ast_walk::for_each_expr_child(cur, false, &mut |c| stack.push(c));
     }
 }
 

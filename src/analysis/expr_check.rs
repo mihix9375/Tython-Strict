@@ -82,7 +82,7 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::RawPyStr(_) => TType::str(),
         ExprKind::Bytes(b) => if lit { TType::Literal(LiteralVal::Bytes(b.clone())) } else { TType::bytes() },
         ExprKind::Name(id) => check_name(id, expr, ctx),
-        ExprKind::FString { parts } => { for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::_implicit_inval::invalidate_fstring_interp(&st, ctx); } } TType::str() }
+        ExprKind::FString { parts } => { for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::effects::invalidate_fstring_interp(&st, ctx); } } TType::str() }
         ExprKind::Unary { op: UnaryOp::Neg, operand } if lit =>
         {
             if let ExprKind::Int(s) = &operand.kind { ctx.expr_types.insert(operand.id, s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int())); return format!("-{s}").parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()); }

@@ -2,9 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::analysis::_closure_flow::WriteValKind;
+use crate::analysis::effects::{collect_fn_dict_mutators, WriteValKind};
 use crate::analysis::_init_methods::collect_class_method_reads;
-use crate::analysis::_dunder_deps::collect_fn_dict_mutators;
 use crate::analysis::_order_extra::collect_global_writes;
 use crate::analysis::_order_refs::{build_param_classes, collect_block_refs, RefEnv};
 use crate::analysis::_scope_checks::collect_fn_local_decls;

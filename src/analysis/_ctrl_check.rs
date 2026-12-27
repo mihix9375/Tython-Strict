@@ -6,7 +6,7 @@ use crate::analysis::_ctrl_hoist::hoist_if_decls;
 pub(crate) use crate::analysis::_ctrl_hoist::bind_target;
 use crate::analysis::_builtin_calls::iter_elem_type;
 use crate::analysis::_comp_check::extract_dict_loop_key;
-use crate::analysis::_flow_merge::{
+use crate::analysis::flow::{
     filter_flow_to_scope, invalidate_mutations, join_facts, join_flow, save_flow, FlowState,
 };
 use crate::analysis::check_ctx::{CheckContext, LoopFrame};
@@ -171,6 +171,7 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         }
     }
     let mut post_facts = invalidate_mutations(body, &[target], &loop_facts);
+    crate::analysis::effects::invalidate_stmt_effects(body, &mut post_facts, ctx);
     for (k, v) in loop_facts.var_types_iter() { if final_written.contains(k) && post_facts.var_type(k).is_none() { post_facts.set_var_type(k.clone(), v.clone()); } }
     let final_breaks: Vec<FlowState> = match last_scope
     {

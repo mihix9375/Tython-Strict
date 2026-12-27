@@ -125,7 +125,7 @@ pub(crate) fn check_comp(elt: &Expr, gens: &[Comprehension], kind: CompKind, ctx
             {
                 ctx.expr_error(elt, "TY204", format!("Unhashable set element type '{}'", format_type(&elt_t)));
             }
-            crate::analysis::_implicit_inval::invalidate_nested_dunders(&elt_t, &["__hash__", "__eq__"], ctx);
+            crate::analysis::effects::invalidate_nested_dunders(&elt_t, &["__hash__", "__eq__"], ctx);
             TType::Set(Box::new(elt_t))
         }
         CompKind::Gen => TType::Iterator(Box::new(elt_t)),
@@ -147,7 +147,7 @@ pub(crate) fn check_dict_comp(key: &Expr, val: &Expr, gens: &[Comprehension], ct
     {
         ctx.expr_error(key, "TY204", format!("Unhashable dict key type '{}'", format_type(&kt)));
     }
-    crate::analysis::_implicit_inval::invalidate_nested_dunders(&kt, &["__hash__", "__eq__"], ctx);
+    crate::analysis::effects::invalidate_nested_dunders(&kt, &["__hash__", "__eq__"], ctx);
     TType::Dict(Box::new(kt), Box::new(vt))
 }
 

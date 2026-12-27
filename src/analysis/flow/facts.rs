@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::analysis::_closure_flow::WriteValKind;
+use crate::analysis::effects::WriteValKind;
 use crate::types::subtyping::{is_assignable, TypeEnv};
 use crate::types::typesys::{Primitive, TType};
 

@@ -139,7 +139,7 @@ pub(crate) fn bind_target(
                 {
                     if !crate::types::subtyping::is_assignable(elem_t, &sym.ty, &ctx.type_env) { ctx.error(line, col, "TY204", format!("Target '{id}' type mismatch")); }
                     facts.invalidate_var(id);
-                    if let Some(nt) = crate::analysis::_flow_merge::narrow_assigned_type(&sym.ty, elem_t, &ctx.type_env) { facts.set_var_type(id.clone(), nt); }
+                    if let Some(nt) = crate::analysis::flow::narrow_assigned_type(&sym.ty, elem_t, &ctx.type_env) { facts.set_var_type(id.clone(), nt); }
                     ctx.flow.unassigned.remove(id); ctx.flow.fn_aliases.remove(id); ctx.record_loop_write(id);
                 },
             }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::analysis::_flow_merge::walk_expr_mutations;
+use crate::analysis::flow::state::walk_expr_mutations;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{Expr, ExprKind, Pattern, PatternKind, Stmt, StmtKind, SubscriptSlice};

@@ -30,7 +30,7 @@ pub struct FuncState
     pub fn_local_decls: HashSet<String>, pub fn_explicit_outer: HashSet<String>,
     pub loop_depth: usize, pub loop_frames: Vec<LoopFrame>, pub checking_top_level: bool,
     pub(crate) flow: FlowState,
-    pub(crate) closure_flow: crate::analysis::_closure_flow::ClosureFlow,
+    pub(crate) closure_flow: crate::analysis::effects::ClosureFlow,
 }
 
 /// Carries lexical scope, encapsulated control-flow state, and output tables during checking.
@@ -60,7 +60,7 @@ pub struct CheckContext
     pub checking_top_level: bool,
     pub dc_aliases: DcAliases,
     pub module_deps: ModuleDeps,
-    pub(crate) closure_flow: crate::analysis::_closure_flow::ClosureFlow,
+    pub(crate) closure_flow: crate::analysis::effects::ClosureFlow,
     pub const_str_values: HashMap<String, String>,
 }
 
@@ -82,7 +82,7 @@ impl CheckContext
             loop_depth: 0, loop_frames: Vec::new(),
             runtime_defined: HashSet::new(), checking_top_level: false,
             dc_aliases: DcAliases::default(), module_deps: ModuleDeps::default(),
-            closure_flow: crate::analysis::_closure_flow::ClosureFlow::default(),
+            closure_flow: crate::analysis::effects::ClosureFlow::default(),
             const_str_values: HashMap::new(),
         }
     }

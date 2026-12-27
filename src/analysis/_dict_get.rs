@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::analysis::_call_inval_ext::is_key_preserving_call;
+use crate::analysis::effects::is_key_preserving_call;
 
 use crate::analysis::_ops_check::widen_literal;
 use crate::analysis::builtins::{is_possibly_none, resolve_type_expr};
@@ -33,7 +33,7 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
         ctx.expr_error(expr, "TY206", format!("Cannot iterate over possibly None '{}'", format_type(&res)));
         return TType::Unknown;
     }
-    if let Some(elem) = iterable_elem(&res, &ctx.type_env) { crate::analysis::_implicit_inval::invalidate_iter_access(&res, expr, false, ctx); return elem; }
+    if let Some(elem) = iterable_elem(&res, &ctx.type_env) { crate::analysis::effects::invalidate_iter(&res, expr, false, ctx); return elem; }
     ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
     TType::Unknown
 }
@@ -91,7 +91,7 @@ pub(crate) fn check_dict_get(
         }
         _ => return None,
     };
-    crate::analysis::_implicit_inval::invalidate_nested_dunders(&key_t, &["__hash__", "__eq__"], ctx);
+    crate::analysis::effects::invalidate_nested_dunders(&key_t, &["__hash__", "__eq__"], ctx);
     Some(out)
 }
 
@@ -119,11 +119,9 @@ pub(crate) fn check_call_and_post(
     let res = check_call_expr(expr, func, args, keywords, ctx, expected);
     if !is_key_preserving_call(func, args, keywords, ctx)
     {
-        let drop_ds: Vec<String> = ctx.flow.facts.dict_names().into_iter().filter(|d| crate::analysis::_dict_mutators::call_may_mutate_dict(func, args, keywords, d, ctx)).collect();
-        for d in drop_ds { ctx.flow.facts.remove_dict(&d); }
-        crate::analysis::_closure_inval::invalidate_call_vars_full(func, args, keywords, expr.span, ctx);
+        crate::analysis::effects::invalidate_call(func, args, keywords, expr.span, ctx);
     }
-    else { crate::analysis::_closure_inval::check_closure_unbound_reads(func, args, keywords, expr.span, ctx); }
+    else { crate::analysis::effects::check_closure_unbound_reads(func, args, keywords, expr.span, ctx); }
     if let ExprKind::Attribute { value, attr } = &func.kind { if matches!(attr.as_str(), "pop" | "clear" | "popitem") { if let ExprKind::Name(d) = &value.kind { ctx.flow.facts.remove_dict(d); } } }
     if let ExprKind::Name(fn_name) = &func.kind
     {

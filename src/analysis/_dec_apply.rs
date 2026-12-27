@@ -68,7 +68,7 @@ pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut Ch
         used_user = true;
         let dec_t = resolve_type(&check_expr(dec, ctx, None), &ctx.type_env);
         cur = apply_single_dec(dec, &dec_t, &cur, ctx);
-        crate::analysis::_implicit_inval::invalidate_decorator_call(dec, ctx);
+        crate::analysis::effects::invalidate_decorator(dec, ctx);
     }
     (cur, used_user)
 }

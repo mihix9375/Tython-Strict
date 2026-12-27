@@ -115,7 +115,7 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.flow.unassigned.clear();
     let mut outer_names = ctx.fn_local_decls.clone();
     outer_names.extend(params.iter().map(|p| p.name.clone()));
-    ctx.closure_flow = crate::analysis::_closure_flow::ClosureFlow::from_body(body, &outer_names, &ctx.module_deps.global_mutated);
+    ctx.closure_flow = crate::analysis::effects::ClosureFlow::from_body(body, &outer_names, &ctx.module_deps.global_mutated);
     check_block(body, ctx, loader);
     if ret.is_some()
     {
