@@ -81,7 +81,7 @@ pub(crate) fn narrow_assigned_type(declared: &TType, val_t: &TType, env: &TypeEn
 /// Drop narrowing facts for all variables and dict keys mutated inside `stmts` (plus `extra_targets`).
 pub(crate) fn invalidate_mutations(stmts: &[Stmt], extra_targets: &[&Expr], facts: &NarrowFacts) -> NarrowFacts
 {
-    let (mut vars, dicts) = crate::analysis::_scope_checks::scan_stmts_names(stmts, false);
+    let (mut vars, dicts) = crate::analysis::scope::checks::scan_stmts_names(stmts, false);
     for t in extra_targets { collect_target_names(t, &mut vars); }
     let mut out = facts.clone();
     for v in &vars { out.invalidate_var(v); }

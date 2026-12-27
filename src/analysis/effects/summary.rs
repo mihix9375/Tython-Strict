@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::analysis::_order_check::{find_dep_key, ModuleDeps};
-use crate::analysis::_scope_checks::collect_fn_local_decls;
+use crate::analysis::dep_order::{find_dep_key, ModuleDeps};
+use crate::analysis::scope::checks::collect_fn_local_decls;
 use crate::analysis::ast_walk::{collect_pattern_names, collect_target_names, for_each_expr_child, for_each_stmt_block, for_each_stmt_expr};
 use crate::syntax::ast::{Expr, ExprKind, ParamNode, Stmt, StmtKind, UnaryOp};
 use crate::types::typesys::Primitive;

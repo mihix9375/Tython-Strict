@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use crate::analysis::_assign_check::assign_target_val;
-use crate::analysis::_scope_checks::check_not_const_rebind;
+use crate::analysis::scope::checks::check_not_const_rebind;
+use crate::analysis::stmt::assign::assign_target_val;
 use crate::analysis::builtins::is_hashable;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr::builtins_call::iter_elem_type;
@@ -104,7 +104,7 @@ fn bind_comp_target(target: &Expr, elem_t: &TType, iter_expr: &Expr, ctx: &mut C
 fn collect_comp_targets(gens: &[Comprehension]) -> HashSet<String>
 {
     let mut out = HashSet::new();
-    for g in gens { crate::analysis::_scope_checks::collect_target_names(&g.target, &mut out); }
+    for g in gens { crate::analysis::scope::checks::collect_target_names(&g.target, &mut out); }
     out
 }
 

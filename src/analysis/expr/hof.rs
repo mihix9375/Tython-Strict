@@ -170,7 +170,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
     let (mut map, mut locked) = (HashMap::new(), HashSet::new());
     for (i, et) in elems.iter().enumerate()
     {
-        if i == 0 { crate::analysis::_order_check_ext::check_hof_callable(&args[0], et, &args[1], "map", ctx); }
+        if i == 0 { crate::analysis::expr::runtime_checks::check_hof_callable(&args[0], et, &args[1], "map", ctx); }
         if let Some(pt) = callable.params.get(i)
         {
             if !callable.type_params.is_empty() { unify_tv(&pt.ty, et, &mut map, &mut locked, false, &ctx.type_env); }

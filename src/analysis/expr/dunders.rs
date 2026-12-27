@@ -83,7 +83,7 @@ pub(crate) fn invoke_dunder(
             }
         }
     }
-    crate::analysis::_order_check::check_member_order(&res, name, err_node.span, ctx);
+    crate::analysis::dep_order::check_member_order(&res, name, err_node.span, ctx);
     crate::analysis::effects::invalidate_member(&res, name, ctx);
     if !dunder_arity_ok(&m, arg_ts.len())
     {
@@ -113,13 +113,13 @@ pub(crate) fn check_binop_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr,
     let (fwd, rev) = binop_dunders(op)?;
     if let Some(m) = lookup_dunder(lt, fwd, &ctx.type_env)
     {
-        crate::analysis::_order_check::check_member_order(lt, fwd, expr.span, ctx);
+        crate::analysis::dep_order::check_member_order(lt, fwd, expr.span, ctx);
         crate::analysis::effects::invalidate_member(lt, fwd, ctx);
         if !dunder_arity_ok(&m, 1) { ctx.expr_error(expr, "TY204", format!("Method '{fwd}' must accept 1 argument")); return Some(TType::Never); }
         if m.params.first().is_some_and(|p0| is_assignable(rt, &p0.ty, &ctx.type_env)) { return Some(unfold_ret(*m.ret, lt)); }
         if let Some(rm) = lookup_dunder(rt, rev, &ctx.type_env)
         {
-            crate::analysis::_order_check::check_member_order(rt, rev, expr.span, ctx);
+            crate::analysis::dep_order::check_member_order(rt, rev, expr.span, ctx);
             crate::analysis::effects::invalidate_member(rt, rev, ctx);
             if dunder_arity_ok(&rm, 1) && rm.params.first().is_some_and(|p0| is_assignable(lt, &p0.ty, &ctx.type_env)) { return Some(unfold_ret(*rm.ret, rt)); }
         }
@@ -150,7 +150,7 @@ pub(crate) fn check_order_dunder(op: CmpOp, lt: &TType, rt: &TType, env: &TypeEn
     };
     if let (TType::Class(c1), TType::Class(c2)) = (lt, rt)
     {
-        let c1r = crate::analysis::_order_check_ext::refresh_cls_for_order(c1, env);
+        let c1r = crate::analysis::decls::dataclass::refresh_cls_for_order(c1, env);
         if c1r.is_ordered && c1r.name == c2.name { return crate::analysis::expr::cmp::can_order_pair(lt, rt, env); }
     }
     if let Some(m) = lookup_dunder(lt, fwd, env)

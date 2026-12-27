@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_stdlib_stubs_io::{binary_file_io_class, file_io_class};
+use crate::analysis::modules::stdlib::builder::{binary_file_io_class, file_io_class};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr::call_extra::unify_tv;
 use crate::analysis::expr::check::check_expr;
@@ -27,7 +27,7 @@ pub(super) fn check_sum_dunder(elem: &TType, start_t: Option<&TType>, arg_expr: 
     let add_m = lookup_dunder(elem, "__add__", &ctx.type_env)?;
     let add_ok = add_m.params.first().is_some_and(|p0| is_assignable(elem, &p0.ty, &ctx.type_env));
     if !add_ok { return None; }
-    crate::analysis::_order_check::check_member_order(elem, "__add__", arg_expr.span, ctx);
+    crate::analysis::dep_order::check_member_order(elem, "__add__", arg_expr.span, ctx);
     if let Some(st) = start_t
     {
         let st_ok = is_assignable(st, elem, &ctx.type_env)
@@ -104,7 +104,7 @@ pub(super) fn check_key_callable(
     }
     if let Some(p0) = f.params.iter().find(|p| matches!(p.kind, ParamKind::PosOnly | ParamKind::PosOrKw | ParamKind::VarArgs))
     {
-        crate::analysis::_order_check_ext::check_hof_callable(kw_val, elem, kw_val, call_desc, ctx);
+        crate::analysis::expr::runtime_checks::check_hof_callable(kw_val, elem, kw_val, call_desc, ctx);
         let (mut map, mut locked) = (HashMap::new(), HashSet::new());
         if !f.type_params.is_empty() { unify_tv(&p0.ty, elem, &mut map, &mut locked, false, &ctx.type_env); }
         let ep = substitute_type_vars(&p0.ty, &map);

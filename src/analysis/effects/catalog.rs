@@ -188,7 +188,7 @@ pub(crate) fn visit_stmt_implicit_dunders(stmt: &Stmt, hit: &mut impl FnMut(&Exp
         StmtKind::Del { targets } => targets.iter().any(|t| matches!(&t.kind, ExprKind::Subscript { value, slice } if
             hit(value, &["__delitem__"], false) || matches!(slice.as_ref(), SubscriptSlice::Index(i) if hit(i, &["__hash__", "__eq__"], true)))),
         StmtKind::Assign { target, op: Some(op_s), .. } =>
-            crate::analysis::_assign_sub::aug_binop(op_s).and_then(binop_dunders).is_some_and(|(f, _)| { let ip = format!("__i{}", &f[2..]); hit(target, &[ip.as_str(), f], false) }),
+            crate::analysis::stmt::assign_sub::aug_binop(op_s).and_then(binop_dunders).is_some_and(|(f, _)| { let ip = format!("__i{}", &f[2..]); hit(target, &[ip.as_str(), f], false) }),
         _ => false,
     }
 }

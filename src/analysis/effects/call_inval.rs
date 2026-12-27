@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::analysis::_order_check::{find_dep_key, ModuleDeps};
-use crate::analysis::_order_extra::is_fully_local_class;
+use crate::analysis::dep_order::{find_dep_key, ModuleDeps};
+use crate::analysis::dep_order::global_writes::is_fully_local_class;
 use crate::analysis::effects::catalog::{builtin_effect, container_method_effect, CallEffect};
 use crate::analysis::effects::invalidate::{apply_writes, dep_may_mutate_any, EffectEnv};
 use crate::analysis::effects::summary::{merge_write_kind, reachable_deps, WriteValKind};

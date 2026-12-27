@@ -2,9 +2,9 @@
 
 use std::collections::HashSet;
 
-use crate::analysis::_order_check::ModuleDeps;
-use crate::analysis::_scope_checks::collect_fn_local_decls;
-use crate::analysis::_order_extra::is_fully_local_class;
+use crate::analysis::dep_order::ModuleDeps;
+use crate::analysis::scope::checks::collect_fn_local_decls;
+use crate::analysis::dep_order::global_writes::is_fully_local_class;
 use crate::analysis::ast_walk::{for_each_expr_child, for_each_stmt_block, for_each_stmt_expr, target_has_subscript};
 use crate::analysis::builtins::BUILTIN_DECORATORS;
 use crate::analysis::effects::catalog::{

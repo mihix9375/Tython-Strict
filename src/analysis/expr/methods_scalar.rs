@@ -1,6 +1,6 @@
 //! Built-in method signatures for scalar types (`int`, `bool`, `float`, `str`, `bytes`) and unbound lookups.
 
-use crate::analysis::_stdlib_stubs_io::file_io_class;
+use crate::analysis::modules::stdlib::builder::file_io_class;
 use crate::analysis::expr::methods_map::container_method;
 use crate::types::typesys::{make_union, FuncType, ParamKind, ParamType, TType};
 

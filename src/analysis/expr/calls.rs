@@ -40,7 +40,7 @@ pub(crate) fn check_call_expr(
         }
         if let Some(special) = check_special_builtin(name, call, args, keywords, ctx, expected) { return special; }
         if ctx.is_dc_field(name) { return check_dataclass_field(call, args, keywords, ctx, expected); }
-        if ctx.dc_aliases.is_dc_replace(name) { return crate::analysis::_dc_extra::check_dataclass_replace(call, args, keywords, ctx); }
+        if ctx.dc_aliases.is_dc_replace(name) { return crate::analysis::decls::dataclass::check_dataclass_replace(call, args, keywords, ctx); }
     }
     let raw_callee = if let ExprKind::Attribute { value, attr } = &func.kind
     {
@@ -51,7 +51,7 @@ pub(crate) fn check_call_expr(
                 if ctx.is_dc_mod(m)
                 {
                     if attr == "field" { return check_dataclass_field(call, args, keywords, ctx, expected); }
-                    return crate::analysis::_dc_extra::check_dataclass_replace(call, args, keywords, ctx);
+                    return crate::analysis::decls::dataclass::check_dataclass_replace(call, args, keywords, ctx);
                 }
             }
         }
@@ -63,7 +63,7 @@ pub(crate) fn check_call_expr(
                 {
                     ctx.expr_types.insert(func.id, m.clone());
                     let ret = dispatch_callee(&m, call, args, keywords, ctx, expected);
-                    crate::analysis::_order_check_ext::check_direct_call_extras(func, args, call, ctx);
+                    crate::analysis::expr::runtime_checks::check_direct_call_extras(func, args, call, ctx);
                     return ret;
                 }
             }
@@ -93,10 +93,10 @@ pub(crate) fn check_call_expr(
     };
     let callee_t = resolve_type(&raw_callee, &ctx.type_env);
     let ret = dispatch_callee(&callee_t, call, args, keywords, ctx, expected);
-    crate::analysis::_order_check_ext::check_direct_call_extras(func, args, call, ctx);
+    crate::analysis::expr::runtime_checks::check_direct_call_extras(func, args, call, ctx);
     if !ctx.in_func && ctx.checking_top_level
     {
-        crate::analysis::_order_check::check_call_order(func, args, keywords, &callee_t, call.span, ctx);
+        crate::analysis::dep_order::check_call_order(func, args, keywords, &callee_t, call.span, ctx);
     }
     ret
 }

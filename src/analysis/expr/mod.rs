@@ -23,5 +23,6 @@ pub(crate) mod methods_map;
 pub(crate) mod methods_scalar;
 pub(crate) mod methods_seq;
 pub(crate) mod ops;
+pub(crate) mod runtime_checks;
 pub mod subscript;
 pub(crate) mod union_lit;

@@ -2,8 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_dc_extra::collect_compared_dc_fields;
-use crate::analysis::_order_check_ext::refresh_cls_for_order;
+use crate::analysis::decls::dataclass::{collect_compared_dc_fields, refresh_cls_for_order};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::expr::dunders::{check_order_dunder, dunder_arity_ok};
@@ -105,8 +104,8 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
                     can_order_op(Some(*op), lm, rm, &ctx.type_env)
                 ));
                 if !ok { ctx.expr_error(expr, "TY204", format!("Cannot compare '{}' and '{}'", format_type(&lr), format_type(&rr))); }
-                crate::analysis::_order_check::check_member_order(&lr, fwd, expr.span, ctx);
-                crate::analysis::_order_check::check_member_order(&rr, rev, expr.span, ctx);
+                crate::analysis::dep_order::check_member_order(&lr, fwd, expr.span, ctx);
+                crate::analysis::dep_order::check_member_order(&rr, rev, expr.span, ctx);
                 crate::analysis::effects::invalidate_dunders(&lr, &[fwd], ctx);
                 crate::analysis::effects::invalidate_dunders(&rr, &[rev], ctx);
             }
@@ -114,12 +113,12 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
         else if matches!(op, CmpOp::In | CmpOp::NotIn) { check_membership(&prev_t, &comp_t, comp, expr, ctx); }
         else if matches!(op, CmpOp::Eq | CmpOp::NotEq)
         {
-            crate::analysis::_order_check::check_member_order(&prev_t, "__eq__", expr.span, ctx);
-            crate::analysis::_order_check::check_member_order(&comp_t, "__eq__", expr.span, ctx);
+            crate::analysis::dep_order::check_member_order(&prev_t, "__eq__", expr.span, ctx);
+            crate::analysis::dep_order::check_member_order(&comp_t, "__eq__", expr.span, ctx);
             if *op == CmpOp::NotEq
             {
-                crate::analysis::_order_check::check_member_order(&prev_t, "__ne__", expr.span, ctx);
-                crate::analysis::_order_check::check_member_order(&comp_t, "__ne__", expr.span, ctx);
+                crate::analysis::dep_order::check_member_order(&prev_t, "__ne__", expr.span, ctx);
+                crate::analysis::dep_order::check_member_order(&comp_t, "__ne__", expr.span, ctx);
             }
             let eq_ds: &[&str] = if *op == CmpOp::Eq { &["__eq__"] } else { &["__ne__", "__eq__"] };
             crate::analysis::effects::invalidate_nested_dunders(&prev_t, eq_ds, ctx);
@@ -165,7 +164,7 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                 let b = collect_class_bundle(&nom, &ctx.type_env);
                 if let Some(m) = b.methods.get("__contains__")
                 {
-                    crate::analysis::_order_check::check_member_order(&nom, "__contains__", expr.span, ctx);
+                    crate::analysis::dep_order::check_member_order(&nom, "__contains__", expr.span, ctx);
                     crate::analysis::effects::invalidate_member(&nom, "__contains__", ctx);
                     let s = strip_self_for(m, b.static_methods.contains("__contains__"));
                     if !dunder_arity_ok(&s, 1) { ctx.expr_error(expr, "TY204", format!("'{}' __contains__ must accept 1 argument", format_type(&nom))); }

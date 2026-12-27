@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_import_bind::resolve_module_type;
+use crate::analysis::modules::import_bind::resolve_module_type;
 use crate::analysis::builtins::{exception_class_type, is_hashable, EXCEPTION_NAMES};
 use crate::analysis::type_subst::instantiate_generic;
 use crate::diagnostics::Diagnostic;

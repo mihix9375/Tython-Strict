@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::analysis::_dataclass::DcAliases;
-use crate::analysis::_order_check::ModuleDeps;
+use crate::analysis::decls::dataclass::DcAliases;
+use crate::analysis::dep_order::ModuleDeps;
 use crate::analysis::flow::{narrow_assigned_type, FlowState};
 use crate::analysis::scope::{ScopeId, ScopeTable};
 use crate::diagnostics::Diagnostic;

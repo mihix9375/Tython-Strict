@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::analysis::_order_check::{find_dep_key, ModuleDeps};
-use crate::analysis::_order_extra::is_fully_local_class;
+use crate::analysis::dep_order::{find_dep_key, ModuleDeps};
+use crate::analysis::dep_order::global_writes::is_fully_local_class;
 use crate::analysis::check_ctx::{CheckContext, LoopFrame};
 use crate::analysis::effects::call_inval::{
     apply_gl_inval, apply_nl_inval, call_may_mutate_dict_env, invalidate_call_vars,

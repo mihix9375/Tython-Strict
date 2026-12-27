@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::expr::methods_map::container_method;
+use crate::analysis::modules::stdlib::builder::cache_info_class;
 use crate::analysis::expr::ops::widen_literal;
 use crate::analysis::type_subst::{
     collect_base_bundle, collect_class_bundle, find_private_owner, find_private_owner_in_bases,
@@ -79,7 +80,7 @@ pub(crate) fn check_super_call(call: &Expr, args: &[Expr], keywords: &[(Option<S
 
 fn lru_wrapper_attr(attr: &str, res: &TType, err_node: &Expr, ctx: &mut CheckContext) -> TType
 {
-    let ret = match attr { "cache_clear" => TType::none(), "cache_info" => crate::analysis::_stdlib_stubs_io::cache_info_class(), "cache_parameters" => TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)), _ => { ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(res))); return TType::Unknown; } };
+    let ret = match attr { "cache_clear" => TType::none(), "cache_info" => cache_info_class(), "cache_parameters" => TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)), _ => { ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(res))); return TType::Unknown; } };
     TType::Func(FuncType { params: Vec::new(), ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
@@ -142,7 +143,7 @@ fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::type
 {
     if cls.is_some() && check_priv(find_private_owner(res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(res, &ctx.type_env);
-    if bundle.properties.contains_key(attr) { crate::analysis::_order_check::check_member_order(res, attr, err_node.span, ctx); crate::analysis::effects::invalidate_member(res, attr, ctx); }
+    if bundle.properties.contains_key(attr) { crate::analysis::dep_order::check_member_order(res, attr, err_node.span, ctx); crate::analysis::effects::invalidate_member(res, attr, ctx); }
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return if let Some(c) = cls { unfold_self_ref(ty, res, &c.name) } else { ty }; }
     ctx.expr_error(err_node, "TY204", format!("Type '{name}' has no attribute '{attr}'"));
     TType::Unknown

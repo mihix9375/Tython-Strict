@@ -144,7 +144,7 @@ fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext, expecte
     {
         let step_start = ctx.flow.facts.clone();
         let vt = check_expr(val, ctx, expected);
-        if idx + 1 < values.len() { crate::analysis::_order_check_ext::check_truthy(&vt, val, ctx); }
+        if idx + 1 < values.len() { crate::analysis::expr::runtime_checks::check_truthy(&vt, val, ctx); }
         vts.push(vt);
         surviving.retain_unmutated(&step_start, &ctx.flow.facts);
         surviving_un.extend(ctx.flow.unassigned.iter().cloned());
@@ -178,7 +178,7 @@ fn check_attr(value: &Expr, attr: &str, expr: &Expr, ctx: &mut CheckContext) -> 
 fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let tt = check_expr(test, ctx, None);
-    crate::analysis::_order_check_ext::check_truthy(&tt, test, ctx);
+    crate::analysis::expr::runtime_checks::check_truthy(&tt, test, ctx);
     let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
     let (mut prev, base_un) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
     let start_a = combine_facts(&prev, &tf);

@@ -96,7 +96,7 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
         "chr" => fn_t(vec![p("i", TType::int(), false)], TType::str()),
         "id" | "hash" => fn_t(vec![p("obj", TType::Unknown, false)], TType::int()),
         "repr" => fn_t(vec![p("obj", TType::Unknown, false)], TType::str()),
-        "print" => fn_t(vec![va("args", TType::Unknown), ko("sep", TType::Union(vec![TType::str(), TType::none()])), ko("end", TType::Union(vec![TType::str(), TType::none()])), ko("file", make_union(vec![crate::analysis::_stdlib_stubs_io::supports_write_iface(), TType::none()])), ko("flush", TType::bool())], TType::none()),
+        "print" => fn_t(vec![va("args", TType::Unknown), ko("sep", TType::Union(vec![TType::str(), TType::none()])), ko("end", TType::Union(vec![TType::str(), TType::none()])), ko("file", make_union(vec![crate::analysis::modules::stdlib::builder::supports_write_iface(), TType::none()])), ko("flush", TType::bool())], TType::none()),
         "input" => fn_t(vec![p("prompt", TType::str(), true)], TType::str()),
         "int" => fn_t(vec![p("x", make_union(vec![TType::int(), TType::float(), TType::str(), TType::bool(), TType::bytes()]), true)], TType::int()),
         "float" => fn_t(vec![p("x", make_union(vec![TType::int(), TType::float(), TType::str(), TType::bool(), TType::bytes()]), true)], TType::float()),
@@ -112,7 +112,7 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
 /// Return `true` if values of `ty` are hashable (valid as `dict` keys or `set` elements).
 pub(crate) fn is_hashable(ty: &TType, env: &TypeEnv) -> bool
 {
-    crate::analysis::_order_check_ext::is_hashable_inner(ty, env, &mut BTreeSet::new())
+    crate::analysis::expr::runtime_checks::is_hashable_inner(ty, env, &mut BTreeSet::new())
 }
 
 /// Resolve a runtime type expression (used in `isinstance` or `match`) into a `TType`.

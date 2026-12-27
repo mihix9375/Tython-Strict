@@ -17,7 +17,7 @@ pub(super) fn is_num(ty: &TType) -> bool { query::is_numeric(ty) }
 /// Type-check unary operator `op` given the already-checked `op_t` (`#21`, `#55`).
 pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    if op == UnaryOp::Not { crate::analysis::_order_check_ext::check_truthy(op_t, expr, ctx); return TType::bool(); }
+    if op == UnaryOp::Not { crate::analysis::expr::runtime_checks::check_truthy(op_t, expr, ctx); return TType::bool(); }
     let Some(res) = require_usable(op_t, expr, "apply unary operator to", ctx) else { return TType::Never; };
     let mut out = Vec::new();
     for m in flatten_members(&res)
