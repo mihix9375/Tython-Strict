@@ -40,7 +40,7 @@ pub(crate) fn check_call_expr(
     }
     if let ExprKind::Attribute { value, attr } = &func.kind
     {
-        if attr == "get" { if let Some(got) = check_dict_get(call, value, args, keywords, ctx) { return got; } }
+        if matches!(attr.as_str(), "get" | "pop") { if let Some(got) = check_dict_get(call, value, args, keywords, attr == "pop", ctx) { return got; } }
         if attr == "sort" { if let Some(r) = check_list_sort(call, value, args, keywords, ctx) { return r; } }
         if matches!(attr.as_str(), "field" | "replace")
         {

@@ -1,0 +1,18 @@
+from typing import Literal
+
+type OrderPayload = {
+    "order_id": int,
+    "customer": str,
+    "amount": float,
+    "coupon"?: str,
+}
+
+type ServiceResult = (
+    {"kind": Literal["ok"], "total": float, "receipt": str}
+    | {"kind": Literal["err"], "reason": str}
+)
+
+
+interface Notifier:
+    def notify(self, msg: str) -> None:
+        ...

@@ -1,0 +1,101 @@
+from dataclasses import dataclass
+import time
+
+
+interface Summarizable:
+    def summary(self) -> str:
+        ...
+
+
+@dataclass(frozen=True, order=True)
+class Priority:
+    level: int
+    label: str
+
+    def summary(self) -> str:
+        return f"P{self.level}({self.label})"
+
+
+class Account:
+    private _balance: int
+    public owner: str
+
+    def __init__(self, owner: str, balance: int) -> None:
+        self.owner = owner
+        self._balance = balance
+
+    @property
+    def balance(self) -> int:
+        return self._balance
+
+    @balance.setter
+    def balance(self, value: int) -> None:
+        if value < 0:
+            raise ValueError("balance cannot be negative")
+        self._balance = value
+
+    public def summary(self) -> str:
+        return f"{self.owner}: {self._balance}"
+
+
+class Stack[T]:
+    private _items: list[T]
+
+    def __init__(self) -> None:
+        self._items = []
+
+    public def push(self, item: T) -> None:
+        self._items.append(item)
+
+    public def pop(self) -> T | None:
+        if len(self._items) == 0:
+            return None
+        return self._items.pop()
+
+    @property
+    def size(self) -> int:
+        return len(self._items)
+
+
+class TimerScope:
+    private _label: str
+    private _start: float
+
+    def __init__(self, label: str) -> None:
+        self._label = label
+        self._start = 0.0
+
+    def __enter__(self) -> TimerScope:
+        self._start = time.perf_counter()
+        return self
+
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> bool:
+        const elapsed_ms = (time.perf_counter() - self._start) * 1000.0
+        print(f"[{self._label}] finished in {round(elapsed_ms, 2)} ms")
+        return False
+
+
+def print_summary(item: Summarizable) -> str:
+    return item.summary()
+
+
+def main() -> None:
+    with TimerScope("demo"):
+        const acc = Account("Alice", 100)
+        acc.balance = 250
+        assert acc.balance == 250
+
+        const ps: list[Priority] = [Priority(3, "low"), Priority(1, "high"), Priority(2, "med")]
+        ps.sort()
+        assert ps[0].label == "high"
+
+        const st: Stack[str] = Stack()
+        st.push("first")
+        st.push("second")
+        assert st.size == 2 and st.pop() == "second"
+
+        print(print_summary(acc))
+        print(print_summary(ps[0]))
+
+
+main()

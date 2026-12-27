@@ -97,11 +97,11 @@ pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut
         TType::Union(ms) => ms.iter().flat_map(|m| invalidate_member_on_facts(m, attr, facts, ctx)).collect(),
         TType::Class(c) => match find_dep_key(&format!("{}.{attr}", c.name), &ctx.module_deps)
         {
-            Some(k) => { facts.dict_keys.retain(|d, _| !dep_reaches_dict_mut_or_name(&k, d, ctx)); apply_gl_inval_on_facts(&[k], false, &mut facts.var_types, ctx) }
+            Some(k) => { facts.dict_keys.retain(|d, _| !dep_reaches_dict_mut_or_name(&k, d, ctx)); facts.excluded_int.clear(); apply_gl_inval_on_facts(&[k], false, &mut facts.var_types, ctx) }
             None if is_fully_local_class(&c.name, &ctx.module_deps) => Vec::new(),
-            None => { facts.dict_keys.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
+            None => { facts.dict_keys.clear(); facts.excluded_int.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
         },
-        TType::Interface(_) => { facts.dict_keys.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
+        TType::Interface(_) => { facts.dict_keys.clear(); facts.excluded_int.clear(); apply_gl_inval_on_facts(&[], true, &mut facts.var_types, ctx) }
         _ => Vec::new(),
     }
 }

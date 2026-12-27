@@ -83,12 +83,12 @@ pub(crate) fn invalidate_call_vars_on_facts(
 /// Conservatively drop all dict keys and incompatible `nonlocal`/global vars (e.g. lazy iterator consumption).
 pub(crate) fn invalidate_all_nl_gl(ctx: &mut CheckContext)
 {
-    ctx.facts.dict_keys.clear();
+    ctx.facts.dict_keys.clear(); ctx.facts.excluded_int.clear();
     let mut vt = std::mem::take(&mut ctx.facts.var_types);
     let mut dropped = apply_nl_inval(&[], &mut Vec::new(), &mut true, true, &mut vt, ctx);
     dropped.extend(apply_gl_inval_on_facts(&[], true, &mut vt, ctx));
     ctx.facts.var_types = vt;
-    for v in dropped { ctx.record_loop_write(&v); }
+    for v in dropped { ctx.facts.excluded_int.remove(&v); ctx.record_loop_write(&v); }
 }
 
 /// Apply precise `nonlocal`/global invalidation and closure unbound checks at a call site (`#224`, `#225`, `#227`, `#252`).
@@ -98,7 +98,7 @@ pub(crate) fn invalidate_call_vars_full(func: &Expr, args: &[Expr], keywords: &[
     let mut vt = std::mem::take(&mut ctx.facts.var_types);
     let dropped = invalidate_call_vars_on_facts(func, args, keywords, &mut vt, ctx);
     ctx.facts.var_types = vt;
-    for v in dropped { ctx.record_loop_write(&v); }
+    for v in dropped { ctx.facts.excluded_int.remove(&v); ctx.record_loop_write(&v); }
 }
 
 fn apply_nl_inval(entries: &[String], gl: &mut Vec<String>, all: &mut bool, has_cls_gl: bool, var_types: &mut HashMap<String, TType>, ctx: &CheckContext) -> Vec<String>
@@ -162,7 +162,7 @@ fn drop_incompatible_writes(writes: HashMap<String, WriteValKind>, var_types: &m
     {
         let keep = match wk
         {
-            WriteValKind::Prim(p) => var_types.get(&v).is_some_and(|cur| is_assignable(&TType::Primitive(p), cur, &ctx.type_env)),
+            WriteValKind::Prim(p) => var_types.get(&v).is_some_and(|cur| is_assignable(&TType::Primitive(p), cur, &ctx.type_env)) && !(p == crate::types::typesys::Primitive::Int && ctx.facts.excluded_int.contains(&v)),
             WriteValKind::Any => false,
         };
         if !keep { var_types.remove(&v); dropped.push(v); }

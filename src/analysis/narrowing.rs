@@ -15,6 +15,7 @@ pub struct NarrowFacts
 {
     pub var_types: HashMap<String, TType>,
     pub dict_keys: HashMap<String, BTreeSet<String>>,
+    pub excluded_int: BTreeSet<String>,
 }
 
 /// Return an empty `NarrowFacts` instance.
@@ -23,12 +24,14 @@ pub fn empty_facts() -> NarrowFacts { NarrowFacts::default() }
 /// Merge `extra` narrowing facts on top of `base` facts.
 pub fn combine_facts(base: &NarrowFacts, extra: &NarrowFacts) -> NarrowFacts
 {
-    if extra.var_types.is_empty() && extra.dict_keys.is_empty() { return base.clone(); }
+    if extra.var_types.is_empty() && extra.dict_keys.is_empty() && extra.excluded_int.is_empty() { return base.clone(); }
     let mut vt = base.var_types.clone();
     for (k, v) in &extra.var_types { vt.insert(k.clone(), v.clone()); }
     let mut dk = base.dict_keys.clone();
     for (k, keys) in &extra.dict_keys { dk.entry(k.clone()).or_default().extend(keys.iter().cloned()); }
-    NarrowFacts { var_types: vt, dict_keys: dk }
+    let mut ex = base.excluded_int.clone();
+    ex.extend(extra.excluded_int.iter().cloned());
+    NarrowFacts { var_types: vt, dict_keys: dk, excluded_int: ex }
 }
 
 /// Invalidate narrowed type and key facts mentioning variable `name`.
@@ -43,29 +46,30 @@ pub fn drop_var_facts(facts: &NarrowFacts, name: &str) -> NarrowFacts
         let filtered: BTreeSet<String> = keys.iter().filter(|k| *k != &key_token).cloned().collect();
         if !filtered.is_empty() { dk.insert(d_name.clone(), filtered); }
     }
-    NarrowFacts { var_types: vt, dict_keys: dk }
+    let ex = facts.excluded_int.iter().filter(|k| k.as_str() != name).cloned().collect();
+    NarrowFacts { var_types: vt, dict_keys: dk, excluded_int: ex }
 }
 
 /// Compute `(then_facts, else_facts)` using full `CheckContext` invalidation precision (`#222`, `#251`, `#252`).
 pub(crate) fn extract_narrowing_ctx(test: &Expr, ctx: &crate::analysis::check_ctx::CheckContext) -> (NarrowFacts, NarrowFacts)
 {
-    extract_narrowing_impl(test, &|n| ctx.lookup_var(n), &|e| crate::analysis::builtins::resolve_type_expr(e, ctx), &ctx.type_env, Some(ctx))
+    extract_narrowing_impl(test, &|n| ctx.lookup_var(n), &|n| ctx.facts.excluded_int.contains(n), &|e| crate::analysis::builtins::resolve_type_expr(e, ctx), &ctx.type_env, Some(ctx))
 }
 
 /// Compute `(then_facts, else_facts)` implied by a boolean condition expression.
 pub fn extract_narrowing(test: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv) -> (NarrowFacts, NarrowFacts)
 {
-    extract_narrowing_impl(test, lookup_var, resolve_cls, type_env, None)
+    extract_narrowing_impl(test, lookup_var, &|_| false, resolve_cls, type_env, None)
 }
 
-fn extract_narrowing_impl(test: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv, ctx_opt: Option<&crate::analysis::check_ctx::CheckContext>) -> (NarrowFacts, NarrowFacts)
+fn extract_narrowing_impl(test: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, not_int: &dyn Fn(&str) -> bool, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv, ctx_opt: Option<&crate::analysis::check_ctx::CheckContext>) -> (NarrowFacts, NarrowFacts)
 {
     let mut invert = false;
     let mut cur = test;
     while let ExprKind::Unary { op: UnaryOp::Not, operand } = &cur.kind { invert = !invert; cur = operand; }
     let (t_f, e_f) = match &cur.kind
     {
-        ExprKind::BoolOp { op, values } => narrow_boolop(*op, values, lookup_var, resolve_cls, type_env, ctx_opt),
+        ExprKind::BoolOp { op, values } => narrow_boolop(*op, values, lookup_var, not_int, resolve_cls, type_env, ctx_opt),
         ExprKind::Name(id) | ExprKind::NamedExpr { target: id, .. } =>
         {
             let mut tf = empty_facts();
@@ -79,25 +83,25 @@ fn extract_narrowing_impl(test: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType
         }
         ExprKind::Call { .. } =>
         {
-            let (pos, neg) = narrow_isinstance(cur, lookup_var, resolve_cls, type_env);
-            (NarrowFacts { var_types: pos, dict_keys: HashMap::new() }, NarrowFacts { var_types: neg, dict_keys: HashMap::new() })
+            let (pos, neg, neg_ni) = narrow_isinstance(cur, lookup_var, not_int, resolve_cls, type_env);
+            (NarrowFacts { var_types: pos, dict_keys: HashMap::new(), excluded_int: BTreeSet::new() }, NarrowFacts { var_types: neg, dict_keys: HashMap::new(), excluded_int: neg_ni })
         }
         ExprKind::Compare { .. } =>
         {
             let (tv, ev, td, ed) = narrow_compare_parts(cur, lookup_var, type_env);
-            (NarrowFacts { var_types: tv, dict_keys: td }, NarrowFacts { var_types: ev, dict_keys: ed })
+            (NarrowFacts { var_types: tv, dict_keys: td, excluded_int: BTreeSet::new() }, NarrowFacts { var_types: ev, dict_keys: ed, excluded_int: BTreeSet::new() })
         }
         _ => (empty_facts(), empty_facts()),
     };
     if invert { (e_f, t_f) } else { (t_f, e_f) }
 }
 
-fn narrow_boolop(op: BoolOpKind, values: &[Expr], lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv, ctx_opt: Option<&crate::analysis::check_ctx::CheckContext>) -> (NarrowFacts, NarrowFacts)
+fn narrow_boolop(op: BoolOpKind, values: &[Expr], lookup_var: &dyn Fn(&str) -> Option<TType>, not_int: &dyn Fn(&str) -> bool, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv, ctx_opt: Option<&crate::analysis::check_ctx::CheckContext>) -> (NarrowFacts, NarrowFacts)
 {
     let (mut acc, is_and, mut or_thens) = (empty_facts(), op == BoolOpKind::And, Vec::new());
     for val in values
     {
-        let (t_f, e_f) = extract_narrowing_impl(val, &|name| acc.var_types.get(name).cloned().or_else(|| lookup_var(name)), resolve_cls, type_env, ctx_opt);
+        let (t_f, e_f) = extract_narrowing_impl(val, &|name| acc.var_types.get(name).cloned().or_else(|| lookup_var(name)), &|name| acc.excluded_int.contains(name) || not_int(name), resolve_cls, type_env, ctx_opt);
         if !is_and { or_thens.push(t_f.clone()); }
         acc = combine_facts(&acc, if is_and { &t_f } else { &e_f });
         crate::analysis::_narrow_cmp::invalidate_expr_facts_opt(val, &mut acc, ctx_opt);
@@ -115,7 +119,8 @@ fn join_or_then(branches: &[NarrowFacts]) -> NarrowFacts
         let c: BTreeSet<String> = fk.iter().filter(|k| branches.iter().all(|b| b.dict_keys.get(d).is_some_and(|ks| ks.contains(*k)))).cloned().collect();
         if c.is_empty() { None } else { Some((d.clone(), c)) }
     }).collect();
-    NarrowFacts { var_types: vt, dict_keys: dk }
+    let ex = first.excluded_int.iter().filter(|k| branches.iter().all(|b| b.excluded_int.contains(*k))).cloned().collect();
+    NarrowFacts { var_types: vt, dict_keys: dk, excluded_int: ex }
 }
 
 pub(crate) fn contains_break(stmts: &[Stmt]) -> bool

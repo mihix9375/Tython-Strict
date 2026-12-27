@@ -33,7 +33,7 @@ fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
 {
     if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr))
     {
-        let fact = NarrowFacts { var_types: HashMap::new(), dict_keys: HashMap::from([(dname.clone(), BTreeSet::from([canon]))]) };
+        let fact = NarrowFacts { var_types: HashMap::new(), dict_keys: HashMap::from([(dname.clone(), BTreeSet::from([canon]))]), excluded_int: BTreeSet::new() };
         ctx.facts = combine_facts(&ctx.facts, &fact);
     }
 }

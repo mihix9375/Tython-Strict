@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::codegen::_collision::collect_user_collisions;
+use crate::codegen::_collision::{collect_in_scope_names, collect_user_collisions};
 use crate::codegen::_py_repr::py_repr_literal;
 use crate::codegen::_ttype_emit::{abc_direct, builtin_alias, emit_ttype_inner, typing_direct};
 use crate::codegen::shape_collect::collect_module_shapes;
@@ -27,6 +27,8 @@ pub struct TypeEmitContext<'a>
     pub is_stub: bool,
     pub shape_map: HashMap<Vec<ShapeField>, String>,
     pub shape_defs: Vec<(String, Vec<ShapeField>)>,
+    pub in_scope_names: BTreeSet<String>, pub has_star_import: bool,
+    pub scope_tracked: bool, pub active_type_params: Vec<String>,
 }
 
 impl<'a> TypeEmitContext<'a>
@@ -39,6 +41,7 @@ impl<'a> TypeEmitContext<'a>
             var_types, type_env, needed_abc: BTreeSet::new(), needed_typing: BTreeSet::new(),
             needed_dataclasses: false, collisions: BTreeSet::new(), is_stub: false,
             shape_map: HashMap::new(), shape_defs: Vec::new(),
+            in_scope_names: BTreeSet::new(), has_star_import: false, scope_tracked: false, active_type_params: Vec::new(),
         }
     }
 
@@ -65,6 +68,8 @@ impl<'a> TypeEmitContext<'a>
     pub fn collect_module(&mut self, module: &ModuleNode)
     {
         self.collisions = collect_user_collisions(module);
+        let (names, has_star) = collect_in_scope_names(module);
+        self.in_scope_names = names; self.has_star_import = has_star; self.scope_tracked = true;
         self.needed_dataclasses = collect_module_shapes(module, &mut |fields| self.hoist_shape(fields));
     }
 

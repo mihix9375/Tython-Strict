@@ -1,0 +1,37 @@
+from models import Notifier, OrderPayload, ServiceResult
+
+
+class OrderService:
+    private _tax_rate: float
+    private _orders: dict[int, float]
+
+    def __init__(self, tax_rate: float = 0.1) -> None:
+        self._tax_rate = tax_rate
+        self._orders = {}
+
+    public def count(self) -> int:
+        return len(self._orders)
+
+    public def submit(self, payload: OrderPayload, notifier: Notifier) -> ServiceResult:
+        const oid = payload["order_id"]
+        if oid in self._orders:
+            return {"kind": "err", "reason": f"duplicate order #{oid}"}
+        const amount = payload["amount"]
+        if amount <= 0.0:
+            return {"kind": "err", "reason": "amount must be positive"}
+
+        let discount: float = 0.0
+        const coupon = payload.get("coupon")
+        if coupon == "SAVE10":
+            discount = amount * 0.1
+
+        const total = round((amount - discount) * (1.0 + self._tax_rate), 2)
+        self._orders[oid] = total
+        const receipt = f"Order #{oid} for {payload['customer']}: ${total}"
+        notifier.notify(receipt)
+        return {"kind": "ok", "total": total, "receipt": receipt}
+
+
+@boundary
+def place_order(svc: OrderService, payload: OrderPayload, notifier: Notifier) -> ServiceResult:
+    return svc.submit(payload, notifier)
