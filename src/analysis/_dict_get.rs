@@ -1,6 +1,6 @@
 //! Iterable element extraction and `dict.get()` checking for Tython.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::analysis::_call_inval_ext::is_key_preserving_call;
 
@@ -10,51 +10,11 @@ use crate::analysis::call_check::check_call_expr;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
 use crate::analysis::narrowing::filter_type;
-use crate::analysis::type_subst::collect_class_members;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
-use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
-use crate::types::typesys::{make_union, FieldSpec, Primitive, TType};
-
-fn single_iter_elem(ty: &TType, env: &TypeEnv, seen: &mut HashSet<String>) -> Option<TType>
-{
-    if let TType::TypeRef(r) = ty { if !seen.insert(r.clone()) { return None; } }
-    match widen_literal(&resolve_type(ty, env))
-    {
-        TType::Never => Some(TType::Never),
-        TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
-        | TType::Iterator(e) | TType::DictView(e) => Some(*e),
-        TType::Dict(k, _) => Some(*k),
-        TType::Mapping(kv) => Some(kv.0),
-        TType::Range | TType::Primitive(Primitive::Bytes) => Some(TType::int()),
-        TType::TypedDict(_) | TType::Primitive(Primitive::Str) => Some(TType::str()),
-        TType::Tuple { elems, .. } => Some(if elems.is_empty() { TType::Never } else { make_union(elems) }),
-        TType::Union(ms) =>
-        {
-            let mut out = Vec::with_capacity(ms.len());
-            for m in ms { out.push(single_iter_elem(&m, env, seen)?); }
-            Some(make_union(out))
-        }
-        other @ (TType::Class(_) | TType::Interface(_)) =>
-        {
-            let (_, methods) = collect_class_members(&other, env);
-            let iter_fn = methods.get("__iter__")?;
-            let ret = resolve_type(&iter_fn.ret, env);
-            match ret
-            {
-                TType::Iterator(e) | TType::Iterable(e) | TType::List(e)
-                | TType::Set(e) | TType::DictView(e) => Some(*e),
-                it_cls @ (TType::Class(_) | TType::Interface(_)) =>
-                {
-                    let (_, im) = collect_class_members(&it_cls, env);
-                    Some((*im.get("__next__")?.ret).clone())
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
+use crate::types::protocols::iterable_elem;
+use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::typesys::{make_union, FieldSpec, TType};
 
 /// Extract element type of an iterable or emit `TY205`/`TY206`/`TY204`.
 pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
@@ -73,7 +33,7 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
         ctx.expr_error(expr, "TY206", format!("Cannot iterate over possibly None '{}'", format_type(&res)));
         return TType::Unknown;
     }
-    if let Some(elem) = single_iter_elem(&res, &ctx.type_env, &mut HashSet::new()) { crate::analysis::_implicit_inval::invalidate_iter_access(&res, expr, false, ctx); return elem; }
+    if let Some(elem) = iterable_elem(&res, &ctx.type_env) { crate::analysis::_implicit_inval::invalidate_iter_access(&res, expr, false, ctx); return elem; }
     ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
     TType::Unknown
 }

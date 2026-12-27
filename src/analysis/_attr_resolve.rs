@@ -165,21 +165,22 @@ fn resolve_super_attr(cls_name: &str, attr: &str, err_node: &Expr, ctx: &mut Che
     TType::Unknown
 }
 
-/// Inspect a `ClassType` (or union/hierarchy) for `is_frozen` and `@property` descriptor.
-pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, seen: &mut BTreeSet<String>) -> (bool, Option<(String, PropertySpec)>)
+/// Inspect a `ClassType` (or union/C3 hierarchy) for `is_frozen` and `@property` descriptor.
+pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, _seen: &mut BTreeSet<String>) -> (bool, Option<(String, PropertySpec)>)
 {
     let res = resolve_type(ty, env);
     if let TType::Union(ms) = res
     {
         let (mut frozen, mut prop) = (false, None);
-        for m in &ms { let (f, p) = inspect_class_attr(m, attr, env, seen); frozen |= f; if prop.is_none() { prop = p; } }
+        for m in &ms { let (f, p) = inspect_class_attr(m, attr, env, _seen); frozen |= f; if prop.is_none() { prop = p; } }
         return (frozen, prop);
     }
-    let TType::Class(c) = res else { return (false, None); };
-    if !seen.insert(c.name.clone()) { return (false, None); }
-    let mut frozen = c.is_frozen;
-    if let Some(p) = c.properties.iter().find(|p| p.name == attr) { return (frozen, Some((c.name.clone(), p.clone()))); }
-    for bt in &c.base_types { let (bf, bp) = inspect_class_attr(bt, attr, env, seen); frozen |= bf; if bp.is_some() { return (frozen, bp); } }
-    for bn in &c.bases { let (bf, bp) = inspect_class_attr(&TType::TypeRef(bn.clone()), attr, env, seen); frozen |= bf; if bp.is_some() { return (frozen, bp); } }
-    (frozen, None)
+    let mro = crate::types::mro::c3_mro_nodes(&res, env, true);
+    let frozen = mro.iter().any(|n| matches!(n, TType::Class(c) if c.is_frozen));
+    let prop = mro.into_iter().find_map(|n|
+    {
+        let TType::Class(c) = n else { return None; };
+        c.properties.into_iter().find(|p| p.name == attr).map(|p| (c.name, p))
+    });
+    (frozen, prop)
 }

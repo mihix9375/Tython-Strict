@@ -1,9 +1,10 @@
-//! Composite, structural, and nominal subtyping helpers.
+//! Composite, structural, and nominal subtyping helpers (C3 MRO-backed).
 
 use std::collections::{BTreeSet, HashMap};
 
 pub use crate::types::_collection_sub::tuple_assignable;
 pub use crate::types::_func_sub::func_assignable;
+use crate::types::mro::{c3_mro_nodes, collect_members_c3};
 use crate::types::subtyping::{is_assignable_inner, resolve_type, TypeEnv, VisitedSet};
 use crate::types::typesys::{ClassType, FieldSpec, FuncType, InterfaceType, ParamKind, TType};
 
@@ -60,64 +61,15 @@ pub fn strip_self_for(fn_t: &FuncType, is_static: bool) -> FuncType
 
 type MemberBundle = (HashMap<String, FieldSpec>, HashMap<String, FuncType>, BTreeSet<String>);
 
-fn merge_base(base: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, acc: &mut MemberBundle)
+pub(crate) fn collect_public_members_full(ty: &TType, env: &TypeEnv, _seen: &mut BTreeSet<String>) -> MemberBundle
 {
-    let resolved = resolve_type(base, env);
-    let (ba, bm, bs) = collect_public_members_full(&resolved, env, seen);
-    for (name, f) in ba { acc.0.insert(name, f); }
-    for (mn, mf) in bm
+    let b = collect_members_c3(ty, env, true, true, false);
+    let mut attrs = b.attrs;
+    for (name, p) in b.properties
     {
-        if bs.contains(&mn) { acc.2.insert(mn.clone()); }
-        else { acc.2.remove(&mn); }
-        acc.1.insert(mn, mf);
+        attrs.insert(name.clone(), FieldSpec::new(name, p.ty, true, false));
     }
-}
-
-pub(crate) fn collect_public_members_full(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> MemberBundle
-{
-    let mut acc: MemberBundle = (HashMap::new(), HashMap::new(), BTreeSet::new());
-    match ty
-    {
-        TType::Class(c) =>
-        {
-            if !seen.insert(c.name.clone()) { return acc; }
-            if !c.base_types.is_empty()
-            {
-                for bt in c.base_types.iter().rev() { merge_base(bt, env, seen, &mut acc); }
-            }
-            else
-            {
-                for bn in c.bases.iter().rev() { merge_base(&TType::TypeRef(bn.clone()), env, seen, &mut acc); }
-            }
-            for f in &c.attrs
-            {
-                if f.is_private { acc.0.remove(&f.name); }
-                else { acc.0.insert(f.name.clone(), f.clone()); }
-            }
-            for p in &c.properties
-            {
-                if p.is_private { acc.0.remove(&p.name); }
-                else { acc.0.insert(p.name.clone(), FieldSpec::new(&p.name, p.ty.clone(), true, false)); }
-            }
-            for (mn, mf) in &c.methods
-            {
-                if c.private_methods.contains(mn) { acc.1.remove(mn); acc.2.remove(mn); }
-                else
-                {
-                    if c.static_methods.contains(mn) { acc.2.insert(mn.clone()); }
-                    else { acc.2.remove(mn); }
-                    acc.1.insert(mn.clone(), mf.clone());
-                }
-            }
-        }
-        TType::Interface(i) =>
-        {
-            for f in &i.attrs { acc.0.insert(f.name.clone(), f.clone()); }
-            for (mn, mf) in &i.methods { acc.1.insert(mn.clone(), mf.clone()); }
-        }
-        _ => {}
-    }
-    acc
+    (attrs, b.methods, b.static_methods)
 }
 
 /// Collect public/inherited fields (including `@property`) and methods from a `ClassType` or `InterfaceType`.
@@ -131,15 +83,20 @@ pub fn collect_public_members(
     (attrs_map.into_values().collect(), methods)
 }
 
-fn field_unwritable(ty: &TType, df: &FieldSpec, frozen_inh: bool, env: &TypeEnv, seen: &mut BTreeSet<String>, visited: &mut VisitedSet) -> Option<bool>
+fn field_unwritable(ty: &TType, df: &FieldSpec, env: &TypeEnv, visited: &mut VisitedSet) -> Option<bool>
 {
-    let TType::Class(c) = resolve_type(ty, env) else { return None; };
-    if !seen.insert(c.name.clone()) { return None; }
-    let frz = frozen_inh || c.is_frozen;
-    if let Some(p) = c.properties.iter().find(|p| !p.is_private && p.name == df.name) { return Some(!p.has_setter || !is_assignable_inner(&df.ty, p.setter_ty.as_ref().unwrap_or(&p.ty), env, visited)); }
-    if c.attrs.iter().any(|f| !f.is_private && f.name == df.name) { return Some(frz); }
-    let bases = if !c.base_types.is_empty() { c.base_types } else { c.bases.into_iter().map(TType::TypeRef).collect() };
-    bases.iter().find_map(|bt| field_unwritable(bt, df, frz, env, seen, visited))
+    let mro = c3_mro_nodes(ty, env, true);
+    let any_frozen = mro.iter().any(|n| matches!(n, TType::Class(c) if c.is_frozen));
+    for node in mro
+    {
+        let TType::Class(c) = node else { continue; };
+        if let Some(p) = c.properties.iter().find(|p| !p.is_private && p.name == df.name)
+        {
+            return Some(!p.has_setter || !is_assignable_inner(&df.ty, p.setter_ty.as_ref().unwrap_or(&p.ty), env, visited));
+        }
+        if c.attrs.iter().any(|f| !f.is_private && f.name == df.name) { return Some(any_frozen); }
+    }
+    None
 }
 
 /// Check structural conformance of a `ClassType` or `InterfaceType` to an `InterfaceType`.
@@ -150,11 +107,10 @@ pub fn interface_assignable(
     visited: &mut VisitedSet,
 ) -> bool
 {
-    let mut seen = BTreeSet::new();
-    let (src_attrs_map, src_methods, src_statics) = collect_public_members_full(src, env, &mut seen);
+    let (src_attrs_map, src_methods, src_statics) = collect_public_members_full(src, env, &mut BTreeSet::new());
     let src_attrs: Vec<FieldSpec> = src_attrs_map.into_values().collect();
     if !fields_assignable(&src_attrs, &dst.attrs, false, env, visited) { return false; }
-    if dst.attrs.iter().any(|df| field_unwritable(src, df, false, env, &mut BTreeSet::new(), visited) == Some(true)) { return false; }
+    if dst.attrs.iter().any(|df| field_unwritable(src, df, env, visited) == Some(true)) { return false; }
     for (m_name, dm_fn) in &dst.methods
     {
         let Some(sm_fn) = src_methods.get(m_name) else { return false; };
@@ -165,7 +121,7 @@ pub fn interface_assignable(
     true
 }
 
-/// Check nominal subclass relationship via `base_types` (or fallback `bases`).
+/// Check nominal subclass relationship across C3 MRO (including fallback `bases`).
 pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>, visited: &mut VisitedSet) -> bool
 {
     if src == dst { return true; }
@@ -175,16 +131,21 @@ pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut B
         return src.type_args.iter().zip(&dst.type_args).all(|(s, d)| is_assignable_inner(s, d, env, visited) && is_assignable_inner(d, s, env, visited));
     }
     if !seen.insert(src.name.clone()) { return false; }
-    if !src.base_types.is_empty()
+    let src_t = TType::Class(src.clone());
+    for node in c3_mro_nodes(&src_t, env, false)
     {
-        for bt in &src.base_types
+        if let TType::Class(bc) = node
         {
-            if let TType::Class(bc) = resolve_type(bt, env)
+            if bc.name == dst.name
             {
-                if is_subclass(&bc, dst, env, seen, visited) { return true; }
+                if dst.type_args.is_empty() { return true; }
+                if bc.type_args.len() == dst.type_args.len()
+                    && bc.type_args.iter().zip(&dst.type_args).all(|(s, d)| is_assignable_inner(s, d, env, visited) && is_assignable_inner(d, s, env, visited))
+                {
+                    return true;
+                }
             }
         }
-        return false;
     }
     for base_name in &src.bases
     {

@@ -132,17 +132,18 @@ fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckContext)
     if !is_assignable(&val_t, &ret, &ctx.type_env) { ctx.expr_error(val_expr, "TY204", format!("Return type '{}' incompatible with '{}'", format_type(&val_t), format_type(&ret))); }
 }
 
-fn class_derives_base_exc(cls: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
+fn class_derives_base_exc(cls: &ClassType, env: &TypeEnv, _seen: &mut BTreeSet<String>) -> bool
 {
     if cls.name == "BaseException" || cls.name == "Exception" || EXCEPTION_NAMES.contains(&cls.name.as_str()) { return true; }
-    if !seen.insert(cls.name.clone()) { return false; }
-    for bt in &cls.base_types { if let TType::Class(bc) = resolve_type(bt, env) { if class_derives_base_exc(&bc, env, seen) { return true; } } }
-    for bn in &cls.bases
+    for node in crate::types::mro::c3_mro_nodes(&TType::Class(cls.clone()), env, false)
     {
-        if bn == "BaseException" || bn == "Exception" || EXCEPTION_NAMES.contains(&bn.as_str()) { return true; }
-        if let TType::Class(bc) = resolve_type(&TType::TypeRef(bn.clone()), env) { if class_derives_base_exc(&bc, env, seen) { return true; } }
+        if let TType::Class(bc) = node
+        {
+            if bc.name == "BaseException" || bc.name == "Exception" || EXCEPTION_NAMES.contains(&bc.name.as_str()) { return true; }
+            if bc.bases.iter().any(|bn| bn == "BaseException" || bn == "Exception" || EXCEPTION_NAMES.contains(&bn.as_str())) { return true; }
+        }
     }
-    false
+    cls.bases.iter().any(|bn| bn == "BaseException" || bn == "Exception" || EXCEPTION_NAMES.contains(&bn.as_str()))
 }
 
 fn derives_base_exception(ty: &TType, allow_none: bool, env: &TypeEnv) -> bool

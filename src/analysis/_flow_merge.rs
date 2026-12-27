@@ -98,18 +98,7 @@ pub(crate) fn join_flow(a: &FlowState, b: &FlowState, ctx: &CheckContext) -> Flo
     }
 }
 
-fn contains_never(ty: &TType) -> bool
-{
-    match ty
-    {
-        TType::Never => true,
-        TType::List(e) | TType::Set(e) | TType::Iterable(e) | TType::Iterator(e)
-        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_never(e),
-        TType::Dict(k, v) => contains_never(k) || contains_never(v),
-        TType::Tuple { elems, .. } | TType::Union(elems) => elems.iter().any(contains_never),
-        _ => false,
-    }
-}
+use crate::types::query::contains_never;
 
 /// Compute a narrower type override when assigning `val_t` to a `Union` or `Unknown` binding.
 pub(crate) fn narrow_assigned_type(declared: &TType, val_t: &TType, env: &TypeEnv) -> Option<TType>

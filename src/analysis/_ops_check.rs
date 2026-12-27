@@ -5,31 +5,13 @@ use crate::analysis::check_ctx::CheckContext;
 use crate::syntax::ast::{BinOp, Expr, ExprKind, UnaryOp};
 use crate::types::format::format_type;
 use crate::types::subtyping::resolve_type;
-use crate::types::typesys::{make_union, FieldSpec, LiteralVal, Primitive, TType, TypedDictShape};
+use crate::types::query;
+use crate::types::typesys::{make_union, FieldSpec, Primitive, TType, TypedDictShape};
 
 pub(crate) use crate::analysis::_cmp_check::check_compare;
+pub(crate) use crate::types::query::widen_literal;
 
-/// Widen `TType::Literal` to its underlying primitive type for operator checks.
-pub(crate) fn widen_literal(ty: &TType) -> TType
-{
-    match ty
-    {
-        TType::Literal(LiteralVal::Bool(_)) => TType::bool(),
-        TType::Literal(LiteralVal::Int(_)) => TType::int(),
-        TType::Literal(LiteralVal::Str(_)) => TType::str(),
-        TType::Literal(LiteralVal::Bytes(_)) => TType::bytes(),
-        other => other.clone(),
-    }
-}
-
-pub(super) fn flatten_members(ty: &TType) -> Vec<TType>
-{
-    match ty
-    {
-        TType::Union(ms) => ms.iter().flat_map(flatten_members).collect(),
-        other => vec![other.clone()],
-    }
-}
+pub(super) fn flatten_members(ty: &TType) -> Vec<TType> { query::flatten_union(ty) }
 
 pub(super) fn check_usable(ty: &TType, expr: &Expr, ctx: &mut CheckContext, op_desc: &str) -> Option<TType>
 {
@@ -73,7 +55,7 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     make_union(out)
 }
 
-pub(super) fn is_num(ty: &TType) -> bool { matches!(ty, TType::Primitive(Primitive::Int | Primitive::Float)) }
+pub(super) fn is_num(ty: &TType) -> bool { query::is_numeric(ty) }
 
 fn is_nonneg_int_literal(mut expr: &Expr) -> bool
 {

@@ -30,16 +30,9 @@ pub(crate) fn unify_tv(
         }
         (TType::List(pe), TType::List(ae)) | (TType::Set(pe), TType::Set(ae)) => unify_tv(pe, ae, mapping, locked, true, env),
         (TType::Dict(pk, pv), TType::Dict(ak, av)) => { unify_tv(pk, ak, mapping, locked, true, env); unify_tv(pv, av, mapping, locked, true, env); }
-        (TType::Sequence(pe), TType::Sequence(ae) | TType::List(ae)) => unify_tv(pe, ae, mapping, locked, false, env),
-        (TType::Sequence(pe), TType::Tuple { elems, .. }) =>
-        {
-            let elem_u = if elems.is_empty() { TType::Never } else { crate::types::typesys::make_union(elems.clone()) };
-            unify_tv(pe, &elem_u, mapping, locked, false, env);
-        }
-        (TType::Sequence(pe), TType::Primitive(crate::types::typesys::Primitive::Str)) => unify_tv(pe, &TType::str(), mapping, locked, false, env),
-        (TType::Sequence(pe), TType::Primitive(crate::types::typesys::Primitive::Bytes) | TType::Range) => unify_tv(pe, &TType::int(), mapping, locked, false, env),
-        (TType::Mapping(pkv), TType::Mapping(akv)) => { unify_tv(&pkv.0, &akv.0, mapping, locked, false, env); unify_tv(&pkv.1, &akv.1, mapping, locked, false, env); }
-        (TType::Mapping(pkv), TType::Dict(ak, av)) => { unify_tv(&pkv.0, ak, mapping, locked, false, env); unify_tv(&pkv.1, av, mapping, locked, false, env); }
+        (TType::Sequence(pe), ae) => if let Some(se) = crate::types::protocols::sequence_elem(ae, env) { unify_tv(pe, &se, mapping, locked, false, env); },
+        (TType::Mapping(pkv), ae) => if let Some((ak, av)) = crate::types::protocols::mapping_kv(ae, env) { unify_tv(&pkv.0, &ak, mapping, locked, false, env); unify_tv(&pkv.1, &av, mapping, locked, false, env); },
+        (TType::Iterable(pe), ae) => if let Some(ie) = crate::types::protocols::iterable_elem(ae, env) { unify_tv(pe, &ie, mapping, locked, in_invariant, env); },
         (TType::GenericRef(pb), TType::Class(ac)) if pb.0 == ac.name && pb.1.len() == ac.type_args.len() =>
         {
             for (p, a) in pb.1.iter().zip(ac.type_args.iter()) { unify_tv(p, a, mapping, locked, true, env); }
@@ -56,7 +49,7 @@ pub(crate) fn unify_tv(
         {
             for (p, a) in pb.1.iter().zip(ab.1.iter()) { unify_tv(p, a, mapping, locked, true, env); }
         }
-        (TType::Iterable(pe), TType::Iterable(ae)) | (TType::Iterator(pe), TType::Iterator(ae))
+        (TType::Iterator(pe), TType::Iterator(ae))
         | (TType::Awaitable(pe), TType::Awaitable(ae)) | (TType::Type(pe), TType::Type(ae)) => unify_tv(pe, ae, mapping, locked, in_invariant, env),
         (TType::Tuple { elems: pe, .. }, TType::Tuple { elems: ae, .. }) if pe.len() == ae.len() =>
         {

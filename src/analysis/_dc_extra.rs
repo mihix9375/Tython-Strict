@@ -161,26 +161,14 @@ pub(crate) fn check_dataclass_replace(
     obj_t
 }
 
-/// Collect compared dataclass field types (excluding `compare=False` and `InitVar`) for `#181`.
-pub(crate) fn collect_compared_dc_fields(cls: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
+/// Collect compared dataclass field types (excluding `compare=False` and `InitVar`) in C3 base-first order (`#181`).
+pub(crate) fn collect_compared_dc_fields(cls: &ClassType, env: &TypeEnv, _seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
 {
-    if !seen.insert(cls.name.clone()) { return; }
-    if !cls.base_types.is_empty()
+    for node in crate::types::mro::c3_mro_nodes(&TType::Class(cls.clone()), env, true).into_iter().rev()
     {
-        for bt in &cls.base_types
+        if let TType::Class(mc) = node
         {
-            if let TType::Class(bc) = resolve_type(bt, env) { collect_compared_dc_fields(&bc, env, seen, out); }
+            for f in mc.attrs { if f.dc_compare && !f.dc_init_only { out.push(f.ty); } }
         }
-    }
-    else
-    {
-        for bn in &cls.bases
-        {
-            if let TType::Class(bc) = resolve_type(&TType::TypeRef(bn.clone()), env) { collect_compared_dc_fields(&bc, env, seen, out); }
-        }
-    }
-    for f in &cls.attrs
-    {
-        if f.dc_compare && !f.dc_init_only { out.push(f.ty.clone()); }
     }
 }

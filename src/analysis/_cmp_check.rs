@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::analysis::_dc_extra::collect_compared_dc_fields;
 use crate::analysis::_dunder_ops::{check_order_dunder, dunder_arity_ok};
-use crate::analysis::_ops_check::{check_usable, flatten_members, is_num, widen_literal};
+use crate::analysis::_ops_check::{check_usable, flatten_members, widen_literal};
 use crate::analysis::_order_check_ext::refresh_cls_for_order;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr_check::check_expr;
@@ -15,7 +15,7 @@ use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{Primitive, TType};
 
-fn is_ord_num(t: &TType) -> bool { is_num(t) || matches!(t, TType::Primitive(Primitive::Bool)) }
+fn is_ord_num(t: &TType) -> bool { crate::types::query::is_orderable_numeric(t) }
 
 /// Return `true` if two widened types support ordering (`#127`, `#128`, `#129`, `#181`).
 pub(crate) fn can_order_pair(lt: &TType, rt: &TType, env: &TypeEnv) -> bool

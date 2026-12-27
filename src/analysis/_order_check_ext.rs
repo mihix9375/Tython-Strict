@@ -172,14 +172,5 @@ pub(crate) fn check_direct_call_extras(func: &Expr, args: &[Expr], call: &Expr, 
 
 pub(crate) fn type_has_len(ty: &TType, env: &TypeEnv) -> bool
 {
-    match widen_literal(&resolve_type(ty, env))
-    {
-        TType::Never | TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _) | TType::Mapping(_)
-        | TType::Tuple { .. } | TType::TypedDict(_) | TType::Range | TType::DictView(_)
-        | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
-        TType::Union(ms) => !ms.is_empty() && ms.iter().all(|m| type_has_len(m, env)),
-        c @ (TType::Class(_) | TType::Interface(_)) =>
-            lookup_dunder(&c, "__len__", env).is_some_and(|m| dunder_arity_ok(&m, 0) && is_assignable(&m.ret, &TType::int(), env)),
-        _ => false,
-    }
+    crate::types::protocols::has_len_protocol(ty, env)
 }

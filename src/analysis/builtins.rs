@@ -8,7 +8,7 @@ use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{BinOp, Expr, ExprKind};
 use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{resolve_type, TypeEnv};
-use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, Primitive, TType};
+use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, TType};
 
 pub use crate::analysis::_attr_resolve::resolve_attribute;
 
@@ -179,9 +179,4 @@ fn resolve_named_runtime_type(id: &str, ctx: &CheckContext) -> Option<TType>
 /// Strip leading `'self'` or `'cls'` parameter from a bound method signature.
 pub fn strip_self(fn_t: &FuncType) -> FuncType { strip_self_for(fn_t, false) }
 
-/// Return `true` if `ty` is `None` or a `Union` containing `None`.
-pub(crate) fn is_possibly_none(ty: &TType) -> bool
-{
-    matches!(ty, TType::Primitive(Primitive::None))
-        || matches!(ty, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Primitive(Primitive::None))))
-}
+pub(crate) use crate::types::query::is_possibly_none;

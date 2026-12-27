@@ -5,7 +5,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
-use crate::cli::_fs_run::find_python_command;
+use crate::util::python_cmd::find_python_command;
 
 static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
 

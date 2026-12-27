@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::analysis::_module_fs::{collect_extra_search_roots, real_file_path};
-use crate::codegen::_stdlib::is_stdlib_module;
+use crate::util::stdlib_names::is_stdlib_module;
 use crate::diagnostics::Diagnostic;
 use crate::types::subtyping::TypeEnv;
 use crate::types::TType;
@@ -28,7 +28,7 @@ fn probe_stdlib_submodule(module: &str) -> bool
     static SUB_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
     let cache = SUB_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Ok(g) = cache.lock() { if let Some(&v) = g.get(module) { return v; } }
-    let ok = crate::cli::_fs_run::find_python_command().and_then(|py|
+    let ok = crate::util::python_cmd::find_python_command().and_then(|py|
     {
         let script = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) is not None else 1)";
         std::process::Command::new(&py.program).args(&py.prefix_args).arg("-c").arg(script).arg(module).output().ok()
@@ -93,7 +93,7 @@ pub(super) fn interpreter_site_roots() -> &'static [PathBuf]
     static CACHE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
     CACHE.get_or_init(||
     {
-        let Some(py) = crate::cli::_fs_run::find_python_command() else { return Vec::new(); };
+        let Some(py) = crate::util::python_cmd::find_python_command() else { return Vec::new(); };
         let script = "import site, sysconfig; ps = list(site.getsitepackages()) + [site.getusersitepackages(), sysconfig.get_path('purelib') or '', sysconfig.get_path('platlib') or '']; print('\\n'.join(dict.fromkeys(p for p in ps if p)))";
         let Ok(out) = std::process::Command::new(&py.program).args(&py.prefix_args).arg("-c").arg(script).output() else { return Vec::new(); };
         if !out.status.success() { return Vec::new(); }
