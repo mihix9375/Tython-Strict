@@ -94,9 +94,10 @@ pub(crate) fn check_seq(kind: SeqKind, elts: &[Expr], expr: &Expr, ctx: &mut Che
     for e in elts
     {
         let et = check_seq_elem(e, elem_exp.as_ref(), ctx);
-        if !is_list && !matches!(et, TType::Never) && !is_hashable(&et, &ctx.type_env)
+        if !is_list && !matches!(et, TType::Never)
         {
-            ctx.expr_error(e, "TY204", format!("Unhashable set element type '{}'", format_type(&et)));
+            if !is_hashable(&et, &ctx.type_env) { ctx.expr_error(e, "TY204", format!("Unhashable set element type '{}'", format_type(&et))); }
+            crate::analysis::_implicit_inval::invalidate_nested_dunders(&et, &["__hash__", "__eq__"], ctx);
         }
         elt_types.push(et);
     }
@@ -119,9 +120,10 @@ fn collect_dict_entries(entries: &[(Option<Expr>, Expr)], dk: Option<&TType>, dv
         if let Some(ke) = k_opt
         {
             let k = check_expr(ke, ctx, dk);
-            if !matches!(k, TType::Never) && !is_hashable(&k, &ctx.type_env)
+            if !matches!(k, TType::Never)
             {
-                ctx.expr_error(ke, "TY204", format!("Unhashable dict key type '{}'", format_type(&k)));
+                if !is_hashable(&k, &ctx.type_env) { ctx.expr_error(ke, "TY204", format!("Unhashable dict key type '{}'", format_type(&k))); }
+                crate::analysis::_implicit_inval::invalidate_nested_dunders(&k, &["__hash__", "__eq__"], ctx);
             }
             kt.push(k);
             vt.push(check_expr(v, ctx, dv));

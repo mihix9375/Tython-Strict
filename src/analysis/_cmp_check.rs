@@ -109,8 +109,8 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
                 crate::analysis::_order_check::check_member_order(&comp_t, "__ne__", expr.span, ctx);
             }
             let eq_ds: &[&str] = if *op == CmpOp::Eq { &["__eq__"] } else { &["__ne__", "__eq__"] };
-            crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&prev_t, eq_ds, ctx);
-            crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&comp_t, eq_ds, ctx);
+            crate::analysis::_implicit_inval::invalidate_nested_dunders(&prev_t, eq_ds, ctx);
+            crate::analysis::_implicit_inval::invalidate_nested_dunders(&comp_t, eq_ds, ctx);
         }
         prev_t = comp_t;
     }
@@ -142,9 +142,11 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                     ctx.expr_error(expr, "TY204", format!("'in <bytes>' requires int or bytes left operand, got '{}'", format_type(&lr)));
                 }
             }
-            TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _) | TType::Mapping(_) | TType::Tuple { .. }
-            | TType::TypedDict(_) | TType::Range | TType::Iterable(_)
-            | TType::Iterator(_) | TType::DictView(_) => {}
+            TType::Set(_) | TType::Dict(_, _) | TType::Mapping(_) | TType::TypedDict(_) =>
+                crate::analysis::_implicit_inval::invalidate_nested_dunders(&lr, &["__hash__", "__eq__"], ctx),
+            TType::List(_) | TType::Sequence(_) | TType::Tuple { .. } =>
+                { crate::analysis::_implicit_inval::invalidate_nested_dunders(&lr, &["__eq__"], ctx); crate::analysis::_implicit_inval::invalidate_nested_dunders(&m, &["__eq__"], ctx); }
+            TType::Range | TType::Iterable(_) | TType::Iterator(_) | TType::DictView(_) => {}
             nom @ (TType::Class(_) | TType::Interface(_)) =>
             {
                 let b = collect_class_bundle(&nom, &ctx.type_env);

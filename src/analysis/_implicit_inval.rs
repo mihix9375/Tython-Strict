@@ -90,14 +90,37 @@ pub(crate) fn invalidate_dunders_if_defined(ty: &TType, dunders: &[&str], ctx: &
     let mut facts = std::mem::take(&mut ctx.facts);
     let dropped = invalidate_dunders_on_facts(ty, dunders, &mut facts, ctx);
     ctx.facts = facts;
-    for v in dropped { ctx.record_loop_write(&v); }
+    for v in dropped { ctx.facts.excluded_int.remove(&v); ctx.record_loop_write(&v); }
+}
+
+/// Recursively invalidate `dunders` for `ty` and nested container element/key/value types (`#262`).
+pub(crate) fn invalidate_nested_dunders_on_facts(ty: &TType, dunders: &[&str], facts: &mut NarrowFacts, ctx: &CheckContext, depth: usize) -> Vec<String>
+{
+    if depth > 16 { return Vec::new(); }
+    match resolve_type(ty, &ctx.type_env)
+    {
+        TType::Class(_) | TType::Interface(_) => invalidate_dunders_on_facts(ty, dunders, facts, ctx),
+        TType::Union(ms) => ms.iter().flat_map(|m| invalidate_nested_dunders_on_facts(m, dunders, facts, ctx, depth + 1)).collect(),
+        TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::DictView(e) => invalidate_nested_dunders_on_facts(&e, dunders, facts, ctx, depth + 1),
+        TType::Tuple { elems, .. } => elems.iter().flat_map(|e| invalidate_nested_dunders_on_facts(e, dunders, facts, ctx, depth + 1)).collect(),
+        TType::Dict(k, v) => { let mut d = invalidate_nested_dunders_on_facts(&k, dunders, facts, ctx, depth + 1); d.extend(invalidate_nested_dunders_on_facts(&v, dunders, facts, ctx, depth + 1)); d }
+        TType::Mapping(kv) => { let mut d = invalidate_nested_dunders_on_facts(&kv.0, dunders, facts, ctx, depth + 1); d.extend(invalidate_nested_dunders_on_facts(&kv.1, dunders, facts, ctx, depth + 1)); d }
+        TType::TypedDict(s) => s.fields.iter().flat_map(|f| invalidate_nested_dunders_on_facts(&f.ty, dunders, facts, ctx, depth + 1)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Apply `invalidate_nested_dunders_on_facts` directly onto `ctx.facts` (`#262`).
+pub(crate) fn invalidate_nested_dunders(ty: &TType, dunders: &[&str], ctx: &mut CheckContext)
+{
+    let mut facts = std::mem::take(&mut ctx.facts);
+    let dropped = invalidate_nested_dunders_on_facts(ty, dunders, &mut facts, ctx, 0);
+    ctx.facts = facts;
+    for v in dropped { ctx.facts.excluded_int.remove(&v); ctx.record_loop_write(&v); }
 }
 
 /// Invalidate narrowing when formatting an f-string interpolation (`__format__`/`__str__`/`__repr__`).
-pub(crate) fn invalidate_fstring_interp(ty: &TType, ctx: &mut CheckContext)
-{
-    invalidate_dunders_if_defined(ty, &["__format__", "__str__", "__repr__"], ctx);
-}
+pub(crate) fn invalidate_fstring_interp(ty: &TType, ctx: &mut CheckContext) { invalidate_nested_dunders(ty, &["__format__", "__str__", "__repr__"], ctx); }
 
 /// Invalidate narrowing when iterating `iter_expr: ty` in `for`, `async for`, or `in` (`#257`).
 pub(crate) fn invalidate_iter_access(ty: &TType, iter_expr: &Expr, is_async: bool, ctx: &mut CheckContext)
@@ -157,19 +180,18 @@ pub(crate) fn invalidate_implicit_expr_op(cur: &Expr, facts: &mut NarrowFacts, c
                     CmpOp::LtE => { if let Some(t) = pt { invalidate_dunders_on_facts(t, &["__le__"], facts, ctx); } if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__ge__"], facts, ctx); } }
                     CmpOp::Gt => { if let Some(t) = pt { invalidate_dunders_on_facts(t, &["__gt__"], facts, ctx); } if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__lt__"], facts, ctx); } }
                     CmpOp::GtE => { if let Some(t) = pt { invalidate_dunders_on_facts(t, &["__ge__"], facts, ctx); } if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__le__"], facts, ctx); } }
-                    CmpOp::Eq => { if let Some(t) = pt { invalidate_dunders_on_facts(t, &["__eq__"], facts, ctx); } if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__eq__"], facts, ctx); } }
-                    CmpOp::NotEq => { if let Some(t) = pt { invalidate_dunders_on_facts(t, &["__ne__", "__eq__"], facts, ctx); } if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__ne__", "__eq__"], facts, ctx); } }
-                    CmpOp::In | CmpOp::NotIn => if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__contains__", "__iter__"], facts, ctx); },
+                    CmpOp::Eq => { if let Some(t) = pt { invalidate_nested_dunders_on_facts(t, &["__eq__"], facts, ctx, 0); } if let Some(t) = ct { invalidate_nested_dunders_on_facts(t, &["__eq__"], facts, ctx, 0); } }
+                    CmpOp::NotEq => { if let Some(t) = pt { invalidate_nested_dunders_on_facts(t, &["__ne__", "__eq__"], facts, ctx, 0); } if let Some(t) = ct { invalidate_nested_dunders_on_facts(t, &["__ne__", "__eq__"], facts, ctx, 0); } }
+                    CmpOp::In | CmpOp::NotIn => { if let Some(t) = pt { invalidate_nested_dunders_on_facts(t, &["__hash__", "__eq__"], facts, ctx, 0); } if let Some(t) = ct { invalidate_dunders_on_facts(t, &["__contains__", "__iter__"], facts, ctx); } },
                     _ => {}
                 }
                 prev = comp;
             }
         }
+        ExprKind::Set(es) => for e in es { if let Some(t) = ctx.expr_types.get(&e.id) { invalidate_nested_dunders_on_facts(t, &["__hash__", "__eq__"], facts, ctx, 0); } },
+        ExprKind::Dict(es) => for (k, _) in es { if let Some(ke) = k { if let Some(t) = ctx.expr_types.get(&ke.id) { invalidate_nested_dunders_on_facts(t, &["__hash__", "__eq__"], facts, ctx, 0); } } },
         ExprKind::Subscript { value, .. } => if let Some(vt) = ctx.expr_types.get(&value.id) { invalidate_dunders_on_facts(vt, &["__getitem__"], facts, ctx); },
-        ExprKind::FString { parts } => for p in parts
-        {
-            if let FStringPart::Interp { expr: sub, .. } = p { if let Some(st) = ctx.expr_types.get(&sub.id) { invalidate_dunders_on_facts(st, &["__format__", "__str__", "__repr__"], facts, ctx); } }
-        },
+        ExprKind::FString { parts } => for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { if let Some(st) = ctx.expr_types.get(&sub.id) { invalidate_nested_dunders_on_facts(st, &["__format__", "__str__", "__repr__"], facts, ctx, 0); } } },
         _ => {}
     }
 }

@@ -183,13 +183,13 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
             {
                 ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct)));
             }
-            check_del_typed_dict(&ct, slice, target, ctx);
+            check_del_typed_dict(&ct, slice, target, ctx); crate::analysis::_implicit_inval::invalidate_dunders_if_defined(&ct, &["__delitem__"], ctx);
+            if matches!(ct, TType::Dict(_, _)) { if let SubscriptSlice::Index(idx) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&idx.id).cloned() { crate::analysis::_implicit_inval::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } } }
             let mut dk = std::mem::take(&mut ctx.facts.dict_keys); dk.retain(|d, _| !crate::analysis::_implicit_inval::dict_var_may_alias(&ct, cont, d, ctx)); ctx.facts.dict_keys = dk;
         }
         ExprKind::Attribute { value: obj, attr } =>
         {
-            let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env);
-            let (frz, prop) = inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new());
+            let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env); let (frz, prop) = inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new());
             if frz { ctx.expr_error(target, "TY204", format!("Cannot delete field '{attr}' of frozen dataclass")); }
             else { resolve_attribute(&ot, attr, target, ctx); if prop.is_some() { crate::analysis::_call_inval_ext::invalidate_property_access(&ot, attr, ctx); } }
         }

@@ -78,6 +78,22 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
     TType::Unknown
 }
 
+fn check_dict_default(def_expr: &Expr, val_t: &TType, ctx: &mut CheckContext) -> TType
+{
+    let (prev_d, prev_et, prev_f, prev_u) = (std::mem::take(&mut ctx.diagnostics), std::mem::take(&mut ctx.expr_types), ctx.facts.clone(), ctx.unassigned.clone());
+    let probed = check_expr(def_expr, ctx, Some(val_t));
+    if ctx.diagnostics.is_empty() && is_assignable(&probed, val_t, &ctx.type_env)
+    {
+        ctx.diagnostics = prev_d;
+        let new_et = std::mem::replace(&mut ctx.expr_types, prev_et);
+        ctx.expr_types.extend(new_et);
+        return val_t.clone();
+    }
+    ctx.diagnostics = prev_d; ctx.expr_types = prev_et; ctx.facts = prev_f; ctx.unassigned = prev_u;
+    let dt = check_expr(def_expr, ctx, None);
+    make_union(vec![val_t.clone(), dt])
+}
+
 /// Special-case `dict.get()`, `dict.pop()`, and `TypedDictShape.get()` for accurate optional/default return types.
 pub(crate) fn check_dict_get(
     call: &Expr, recv_expr: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
@@ -99,28 +115,30 @@ pub(crate) fn check_dict_get(
     }
     let key_t = check_expr(&args[0], ctx, None);
     let has_def = args.len() == 2;
-    let def_t = if has_def { check_expr(&args[1], ctx, None) } else { TType::none() };
-    match recv
+    let out = match recv
     {
         TType::Dict(k, v) =>
         {
             if !is_assignable(&key_t, &k, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", format!("Invalid dict key type '{}'", format_type(&key_t))); }
-            if is_pop && !has_def { Some(*v) } else { Some(make_union(vec![*v, def_t])) }
+            if has_def { check_dict_default(&args[1], &v, ctx) } else if is_pop { *v } else { make_union(vec![*v, TType::none()]) }
         }
         TType::Mapping(kv) =>
         {
             if !is_assignable(&key_t, &kv.0, &ctx.type_env) { ctx.expr_error(&args[0], "TY204", format!("Invalid mapping key type '{}'", format_type(&key_t))); }
-            Some(make_union(vec![kv.1, def_t]))
+            if has_def { check_dict_default(&args[1], &kv.1, ctx) } else { make_union(vec![kv.1, TType::none()]) }
         }
         TType::TypedDict(shape) =>
         {
+            let def_t = if has_def { check_expr(&args[1], ctx, None) } else { TType::none() };
             let ExprKind::Str(key_s) = &args[0].kind else { ctx.expr_error(&args[0], "TY207", "TypedDict .get() key must be a string literal"); return Some(TType::Never); };
             let f_map: HashMap<&str, &FieldSpec> = shape.fields.iter().map(|f| (f.name.as_str(), f)).collect();
             let Some(spec) = f_map.get(key_s.as_str()) else { ctx.expr_error(&args[0], "TY207", format!("Unknown key '{key_s}' on {}", shape.name.as_deref().unwrap_or("dict shape"))); return Some(TType::Never); };
-            Some(make_union(vec![spec.ty.clone(), def_t]))
+            make_union(vec![spec.ty.clone(), def_t])
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    crate::analysis::_implicit_inval::invalidate_nested_dunders(&key_t, &["__hash__", "__eq__"], ctx);
+    Some(out)
 }
 
 /// Check `await expr`: require `ctx.in_async` and unwrap `Awaitable[T]` (`#35`).

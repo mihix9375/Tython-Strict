@@ -77,6 +77,7 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<S
                 locals.extend(collect_fn_local_decls(body));
                 let mut nl = HashSet::new();
                 collect_nl_decls(body, &mut nl);
+                for o in outer { if !locals.contains(o) { nl.insert(o.clone()); } }
                 for g in globals { if !locals.contains(g) && !outer.contains(g) { nl.insert(g.clone()); } }
                 let (mut writes, mut calls, mut reads) = (HashMap::new(), HashSet::new(), HashSet::new());
                 scan_fn_body(body, &nl, &locals, outer, &mut writes, &mut calls, &mut reads);
