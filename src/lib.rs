@@ -7,3 +7,4 @@ pub mod diagnostics;
 pub mod lsp;
 pub mod syntax;
 pub mod types;
+pub(crate) mod util;

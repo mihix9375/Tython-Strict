@@ -2,15 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use crate::analysis::_container_methods::lookup_extra_builtin;
+use crate::analysis::expr::methods_scalar::lookup_extra_builtin;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{BinOp, Expr, ExprKind};
 use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{resolve_type, TypeEnv};
-use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, Primitive, TType};
+use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, TType};
 
-pub use crate::analysis::_attr_resolve::resolve_attribute;
+pub use crate::analysis::expr::attr::resolve_attribute;
 
 /// Dynamic builtins forbidden in Tython Strict (`TY301`).
 pub const FORBIDDEN_CALLS: &[&str] = &[
@@ -96,7 +96,7 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
         "chr" => fn_t(vec![p("i", TType::int(), false)], TType::str()),
         "id" | "hash" => fn_t(vec![p("obj", TType::Unknown, false)], TType::int()),
         "repr" => fn_t(vec![p("obj", TType::Unknown, false)], TType::str()),
-        "print" => fn_t(vec![va("args", TType::Unknown), ko("sep", TType::Union(vec![TType::str(), TType::none()])), ko("end", TType::Union(vec![TType::str(), TType::none()])), ko("file", make_union(vec![crate::analysis::_stdlib_stubs_io::supports_write_iface(), TType::none()])), ko("flush", TType::bool())], TType::none()),
+        "print" => fn_t(vec![va("args", TType::Unknown), ko("sep", TType::Union(vec![TType::str(), TType::none()])), ko("end", TType::Union(vec![TType::str(), TType::none()])), ko("file", make_union(vec![crate::analysis::modules::stdlib::builder::supports_write_iface(), TType::none()])), ko("flush", TType::bool())], TType::none()),
         "input" => fn_t(vec![p("prompt", TType::str(), true)], TType::str()),
         "int" => fn_t(vec![p("x", make_union(vec![TType::int(), TType::float(), TType::str(), TType::bool(), TType::bytes()]), true)], TType::int()),
         "float" => fn_t(vec![p("x", make_union(vec![TType::int(), TType::float(), TType::str(), TType::bool(), TType::bytes()]), true)], TType::float()),
@@ -112,7 +112,7 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
 /// Return `true` if values of `ty` are hashable (valid as `dict` keys or `set` elements).
 pub(crate) fn is_hashable(ty: &TType, env: &TypeEnv) -> bool
 {
-    crate::analysis::_order_check_ext::is_hashable_inner(ty, env, &mut BTreeSet::new())
+    crate::analysis::expr::runtime_checks::is_hashable_inner(ty, env, &mut BTreeSet::new())
 }
 
 /// Resolve a runtime type expression (used in `isinstance` or `match`) into a `TType`.
@@ -179,9 +179,4 @@ fn resolve_named_runtime_type(id: &str, ctx: &CheckContext) -> Option<TType>
 /// Strip leading `'self'` or `'cls'` parameter from a bound method signature.
 pub fn strip_self(fn_t: &FuncType) -> FuncType { strip_self_for(fn_t, false) }
 
-/// Return `true` if `ty` is `None` or a `Union` containing `None`.
-pub(crate) fn is_possibly_none(ty: &TType) -> bool
-{
-    matches!(ty, TType::Primitive(Primitive::None))
-        || matches!(ty, TType::Union(ms) if ms.iter().any(|m| matches!(m, TType::Primitive(Primitive::None))))
-}
+pub(crate) use crate::types::query::is_possibly_none;

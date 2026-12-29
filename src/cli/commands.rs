@@ -10,8 +10,10 @@ use crate::analysis::module_loader::ModuleLoader;
 use crate::codegen::emit_python;
 use crate::diagnostics::{Diagnostic, Severity};
 
+use crate::util::python_cmd::find_python_command;
+
 use super::_build_plan::plan_build;
-use super::_fs_run::{build_pythonpath, collect_typy_files, emit_run_deps, find_python_command, TempDirGuard};
+use super::_fs_run::{build_pythonpath, collect_typy_files, emit_run_deps, TempDirGuard};
 use super::_run_pkg::{emit_as_package, uses_relative_imports};
 
 /// Type-check all files with a shared `ModuleLoader` and print deduplicated errors to stderr.

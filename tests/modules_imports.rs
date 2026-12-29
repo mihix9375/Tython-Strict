@@ -1,0 +1,9 @@
+//! Mechanism test suite: multi-module imports, packages, .pyi stubs, and stdlib stub invariants.
+
+mod common;
+#[path = "modules_imports/core.rs"]
+mod core;
+#[path = "modules_imports/packages_pyi.rs"]
+mod packages_pyi;
+#[path = "modules_imports/stdlib_stubs.rs"]
+mod stdlib_stubs;

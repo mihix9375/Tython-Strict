@@ -1,0 +1,196 @@
+//! Declaration checking (`FuncDef`, `ClassDef`, `InterfaceDef`) split into Pass 1 header and Pass 2 body.
+
+use std::collections::BTreeSet;
+
+use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::constraints::infer_orderable_tps;
+use crate::analysis::decls::dataclass::{is_dc_dec, refresh_class_bases};
+use crate::analysis::decls::dec_apply::{apply_decorators, update_decorated_method};
+use crate::analysis::decls::decl_bind::{has_dec_name, prop_dec_target, resolve_func_type_full};
+use crate::analysis::decls::inherit_check::{check_class_bases, check_inheritance, check_prop_accessor};
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::init::check_class_init;
+use crate::analysis::module_loader::ModuleLoader;
+use crate::analysis::narrowing::block_terminates_with_never;
+use crate::analysis::scope::checks::collect_fn_local_decls;
+use crate::analysis::scope::{Symbol, SymbolKind};
+use crate::analysis::stmt::{check_block, check_stmt};
+use crate::analysis::type_resolve::resolve_type_node;
+use crate::syntax::ast::{Stmt, StmtKind};
+use crate::types::format::format_type;
+use crate::types::subtyping::{is_assignable, resolve_type};
+use crate::types::typesys::{FuncType, ParamKind, Primitive, TType};
+
+fn self_type_for(in_class: Option<&str>, ctx: &CheckContext) -> Option<TType>
+{
+    let cls_n = in_class?;
+    if let Some(TType::Class(mut c)) = ctx.type_env.get(cls_n).cloned()
+    {
+        if !c.type_params.is_empty() && c.type_args.is_empty()
+        {
+            c.type_args = c.type_params.iter().map(|tp| TType::TypeVar { name: tp.clone(), bound: None }).collect();
+            c.type_params.clear();
+        }
+        return Some(TType::Class(c));
+    }
+    Some(TType::TypeRef(cls_n.to_string()))
+}
+
+fn resolve_fn_sig(stmt: &Stmt, ctx: &CheckContext, in_class: Option<&str>, class_tp: &[String]) -> (FuncType, bool, bool, Option<String>, Option<String>)
+{
+    let StmtKind::FuncDef { name, type_params, params, ret, decorators, is_async, .. } = &stmt.kind else { unreachable!() };
+    let (is_st, is_cl) = (has_dec_name(decorators, "staticmethod"), has_dec_name(decorators, "classmethod"));
+    let (setter_t, deleter_t) = (prop_dec_target(decorators, "setter"), prop_dec_target(decorators, "deleter"));
+    let self_t = self_type_for(in_class, ctx);
+    let mut cls_env = ctx.type_env.clone();
+    if let Some(ref st) = self_t { cls_env.insert("Self".to_string(), st.clone()); }
+    let extra_tp: BTreeSet<String> = class_tp.iter().cloned().collect();
+    let mut ignored = Vec::new();
+    let mut fn_type = resolve_func_type_full(name, type_params, params, ret.as_ref(), *is_async, is_st, is_cl, &cls_env, &mut ignored, &ctx.filename, self_t.as_ref(), &extra_tp);
+    if let StmtKind::FuncDef { body, .. } = &stmt.kind { fn_type.orderable_tps = infer_orderable_tps(params, body, type_params); }
+    (fn_type, is_st, is_cl, setter_t, deleter_t)
+}
+
+/// Pass 1: validate function signature, defaults, `__init__` return rule (`#85`), and decorators.
+pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: Option<&str>, class_tp: &[String])
+{
+    let StmtKind::FuncDef { name, params, ret, decorators, is_async, is_private, .. } = &stmt.kind else { return; };
+    let (fn_type, is_st, is_cl, setter_t, deleter_t) = resolve_fn_sig(stmt, ctx, in_class, class_tp);
+    let is_prop = has_dec_name(decorators, "property");
+    if in_class.is_none() && (is_st || is_cl || is_prop || setter_t.is_some() || deleter_t.is_some())
+    {
+        ctx.span_error(stmt.span, "TY204", format!("Decorator on '{name}' is only valid on class methods"));
+    }
+    if in_class.is_some() && !is_st && params.is_empty() { ctx.span_error(stmt.span, "TY204", format!("Instance method '{name}' must declare 'self'")); }
+    if in_class.is_some() && name == "__init__"
+    {
+        if *is_async { ctx.span_error(stmt.span, "TY204", "'__init__' cannot be async"); }
+        if ret.is_some() && !matches!(resolve_type(&fn_type.ret, &ctx.type_env), TType::Primitive(Primitive::None)) { ctx.span_error(stmt.span, "TY204", format!("'__init__' must return None, got '{}'", format_type(&fn_type.ret))); }
+    }
+    check_prop_accessor(stmt, in_class, setter_t.as_deref(), deleter_t.as_deref(), params.len(), &fn_type.params, ctx);
+    for (idx, p) in params.iter().enumerate()
+    {
+        if idx == 0 && in_class.is_some() && !is_st && (p.name == "self" || p.name == "cls") { continue; }
+        if p.type_ann.is_none() { ctx.span_error(p.span, "TY201", format!("Parameter '{}' requires a type annotation", p.name)); }
+        if let Some(def_expr) = &p.default { let pt = &fn_type.params[idx].ty; let dt = check_expr(def_expr, ctx, Some(pt)); if !is_assignable(&dt, pt, &ctx.type_env) { ctx.expr_error(def_expr, "TY204", format!("Default value '{}' incompatible with '{}'", format_type(&dt), format_type(pt))); } }
+    }
+    let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
+    if ret.is_none() && !omit_ret_ok { ctx.span_error(stmt.span, "TY201", format!("Function '{name}' requires a return annotation")); }
+    let (final_ty, used_user) = apply_decorators(decorators, TType::Func(fn_type), ctx);
+    if used_user
+    {
+        if let Some(cls_n) = in_class { update_decorated_method(cls_n, name, is_st, is_cl, &final_ty, ctx); }
+        else { ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private)); }
+    }
+    else if in_class.is_none() && *is_async { ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private)); }
+}
+
+/// Pass 2: check a function or method body with full module-level visibility (`#103`).
+pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader, in_class: Option<&str>, class_tp: &[String])
+{
+    let StmtKind::FuncDef { name, type_params, params, ret, body, is_async, .. } = &stmt.kind else { return; };
+    let (fn_type, is_st, _is_cl, setter_t, deleter_t) = resolve_fn_sig(stmt, ctx, in_class, class_tp);
+    let self_t = self_type_for(in_class, ctx);
+    let mut cls_env = ctx.type_env.clone();
+    if let Some(st) = self_t { cls_env.insert("Self".to_string(), st); }
+    let fn_scope = ctx.child_scope();
+    for tp_name in class_tp.iter().chain(type_params.iter()) { cls_env.insert(tp_name.clone(), TType::TypeVar { name: tp_name.clone(), bound: None }); }
+    for (p_node, p_type) in params.iter().zip(fn_type.params.iter())
+    {
+        let bound_t = match p_type.kind
+        {
+            ParamKind::VarArgs => TType::Tuple { elems: vec![p_type.ty.clone()], variadic: true },
+            ParamKind::KwArgs => TType::Dict(Box::new(TType::str()), Box::new(p_type.ty.clone())),
+            _ => p_type.ty.clone(),
+        };
+        if !ctx.scopes.define(fn_scope, Symbol::new(&p_node.name, bound_t, SymbolKind::Param, p_node.span.line, p_node.span.col, false))
+        {
+            ctx.span_error(p_node.span, "TY101", format!("Duplicate parameter '{}'", p_node.name));
+        }
+    }
+    let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
+    let ret_t = if ret.is_none() && omit_ret_ok { TType::none() } else if ret.is_some() { (*fn_type.ret).clone() } else { TType::Unknown };
+
+    let saved = ctx.enter_func(fn_scope, ret_t.clone(), in_class.map(str::to_string), cls_env);
+    ctx.in_func = true; ctx.in_async = *is_async; ctx.in_staticmethod = is_st; ctx.fn_scope = fn_scope;
+    ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.flow.unassigned.clear();
+    let mut outer_names = ctx.fn_local_decls.clone();
+    outer_names.extend(params.iter().map(|p| p.name.clone()));
+    ctx.closure_flow = crate::analysis::effects::ClosureFlow::from_body(body, &outer_names, &ctx.module_deps.global_mutated);
+    check_block(body, ctx, loader);
+    if ret.is_some()
+    {
+        let res_ret = resolve_type(&ret_t, &ctx.type_env);
+        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never)
+            && !block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types)
+        {
+            ctx.span_error(stmt.span, "TY208", format!("Function '{name}' does not return on all paths"));
+        }
+    }
+    ctx.exit_func(saved);
+}
+
+/// Pass 1: validate bases, decorators, method headers, and refresh class metadata.
+pub(crate) fn check_class_header(stmt: &Stmt, ctx: &mut CheckContext)
+{
+    let StmtKind::ClassDef { name, type_params, bases, body, decorators, is_private, .. } = &stmt.kind else { return; };
+    check_class_bases(name, bases, type_params, ctx);
+    for s in body { if matches!(&s.kind, StmtKind::FuncDef { .. }) { check_func_header(s, ctx, Some(name), type_params); } }
+    if let Some(TType::Class(mut cls_t)) = ctx.type_env.get(name).cloned()
+    {
+        refresh_class_bases(&mut cls_t, &ctx.type_env);
+        let ct = TType::Class(cls_t.clone());
+        ctx.type_env.insert(name.clone(), ct.clone());
+        ctx.scopes.redefine(ctx.scope, Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));
+        check_inheritance(stmt, &cls_t, ctx);
+    }
+    let init_val = ctx.scopes.lookup(ctx.scope, name).map(|s| s.ty.clone()).unwrap_or(TType::Unknown);
+    let (final_ty, used_user) = apply_decorators(decorators, init_val, ctx);
+    if used_user { ctx.scopes.redefine(ctx.scope, Symbol::new(name, final_ty, SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private)); }
+}
+
+/// Pass 1: check class-body field defaults and non-method statements in top-level order (`#114`, `#189`).
+pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
+{
+    let StmtKind::ClassDef { name, type_params, body, .. } = &stmt.kind else { return; };
+    let tp: BTreeSet<String> = type_params.iter().cloned().collect();
+    let mut cls_env = ctx.type_env.clone();
+    if let Some(st) = self_type_for(Some(name), ctx) { cls_env.insert("Self".to_string(), st); }
+    let cls_scope = ctx.child_scope();
+    let prev_scope = std::mem::replace(&mut ctx.scope, cls_scope);
+    for s in body
+    {
+        match &s.kind
+        {
+            StmtKind::VarDecl { name: fname, type_ann, value, is_private, .. } =>
+            {
+                let mut ignored = Vec::new();
+                let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &cls_env, &mut ignored, &ctx.filename, &tp, None));
+                let vt = value.as_ref().map(|val| check_expr(val, ctx, ann_t.as_ref()));
+                if let (Some(ref at), Some(ref vt), Some(val)) = (&ann_t, &vt, value)
+                {
+                    if !is_assignable(vt, at, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{}', got '{}'", format_type(at), format_type(vt))); }
+                }
+                let f_ty = ann_t.or(vt).unwrap_or(TType::Unknown);
+                ctx.scopes.redefine(cls_scope, Symbol::new(fname, f_ty, SymbolKind::Let, s.span.line, s.span.col, *is_private));
+            }
+            StmtKind::FuncDef { .. } | StmtKind::Pass | StmtKind::ClassDef { .. } | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
+            _ =>
+            {
+                let (pl, pf, pr) = (std::mem::replace(&mut ctx.loop_depth, 0), std::mem::replace(&mut ctx.in_func, false), ctx.ret_type.take());
+                check_stmt(s, ctx, loader);
+                ctx.loop_depth = pl; ctx.in_func = pf; ctx.ret_type = pr;
+            }
+        }
+    }
+    ctx.scope = prev_scope;
+}
+
+/// Pass 2: check method bodies and `__init__` (`#65`, `#76`, `#99`, `#185`).
+pub(crate) fn check_class_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader)
+{
+    let StmtKind::ClassDef { name, type_params, body, decorators, .. } = &stmt.kind else { return; };
+    for s in body { if matches!(&s.kind, StmtKind::FuncDef { .. }) { check_func_body(s, ctx, loader, Some(name), type_params); } }
+    let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
+    if let Some(TType::Class(cls_t)) = ctx.type_env.get(name).cloned() { check_class_init(stmt, &cls_t, has_dc, ctx); }
+}

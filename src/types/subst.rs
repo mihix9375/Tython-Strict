@@ -12,7 +12,24 @@ pub fn collect_type_vars(ty: &TType, out: &mut Vec<String>)
 {
     match ty
     {
-        TType::TypeVar { name, .. } => if !out.contains(name) { out.push(name.clone()); },
+        TType::TypeVar { name, bound } =>
+        {
+            if !out.contains(name) { out.push(name.clone()); }
+            if let Some(b) = bound { collect_type_vars(b, out); }
+        }
+        TType::Class(c) =>
+        {
+            for a in &c.type_args { collect_type_vars(a, out); }
+            for bt in &c.base_types { collect_type_vars(bt, out); }
+            for f in &c.attrs { collect_type_vars(&f.ty, out); }
+            for p in &c.properties { collect_type_vars(&p.ty, out); if let Some(st) = &p.setter_ty { collect_type_vars(st, out); } }
+            for (_, f) in &c.methods { collect_func_type_vars(f, out); }
+        }
+        TType::Interface(i) =>
+        {
+            for f in &i.attrs { collect_type_vars(&f.ty, out); }
+            for (_, f) in &i.methods { collect_func_type_vars(f, out); }
+        }
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
         | TType::Iterator(e) | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) =>
             collect_type_vars(e, out),
@@ -21,11 +38,7 @@ pub fn collect_type_vars(ty: &TType, out: &mut Vec<String>)
         TType::GenericRef(b) => for a in &b.1 { collect_type_vars(a, out); },
         TType::Tuple { elems, .. } | TType::Union(elems) => for e in elems { collect_type_vars(e, out); },
         TType::TypedDict(s) => for f in &s.fields { collect_type_vars(&f.ty, out); },
-        TType::Func(fn_t) =>
-        {
-            for p in &fn_t.params { collect_type_vars(&p.ty, out); }
-            collect_type_vars(&fn_t.ret, out);
-        }
+        TType::Func(fn_t) => collect_func_type_vars(fn_t, out),
         _ => {}
     }
 }
@@ -153,15 +166,30 @@ fn subst_fields(fields: &[FieldSpec], mapping: &HashMap<String, TType>) -> Vec<F
     }).collect()
 }
 
+fn collect_func_type_vars(fn_t: &FuncType, out: &mut Vec<String>)
+{
+    let mut inner = Vec::new();
+    for p in &fn_t.params { collect_type_vars(&p.ty, &mut inner); }
+    collect_type_vars(&fn_t.ret, &mut inner);
+    for tv in inner { if !fn_t.type_params.contains(&tv) && !out.contains(&tv) { out.push(tv); } }
+}
+
 fn subst_func(fn_t: &FuncType, mapping: &HashMap<String, TType>) -> FuncType
 {
+    let owned: HashMap<String, TType>;
+    let eff = if fn_t.type_params.is_empty() { mapping }
+    else
+    {
+        owned = mapping.iter().filter(|(k, _)| !fn_t.type_params.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        &owned
+    };
     let params = fn_t.params.iter().map(|p| ParamType::with_kind(
-        p.name.clone(), substitute_type_vars(&p.ty, mapping), p.has_default, p.kind,
+        p.name.clone(), substitute_type_vars(&p.ty, eff), p.has_default, p.kind,
     )).collect();
     FuncType
     {
         params,
-        ret: Box::new(substitute_type_vars(&fn_t.ret, mapping)),
+        ret: Box::new(substitute_type_vars(&fn_t.ret, eff)),
         type_params: fn_t.type_params.clone(),
         is_async: fn_t.is_async,
         any_params: fn_t.any_params,

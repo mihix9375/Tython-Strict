@@ -1,0 +1,88 @@
+//! Class constructor and instance `__call__` dispatch helpers.
+
+use crate::analysis::check_ctx::CheckContext;
+use crate::analysis::expr::call_args::check_func_args;
+use crate::analysis::expr::check::check_expr;
+use crate::analysis::type_subst::{collect_class_bundle, collect_class_members, find_private_owner};
+use crate::syntax::ast::Expr;
+use crate::types::format::format_type;
+use crate::types::query::flatten_union;
+use crate::types::struct_sub::strip_self_for;
+use crate::types::subtyping::{resolve_type, TypeEnv};
+use crate::types::typesys::{ClassType, FuncType, TType};
+
+pub(super) fn check_instance_call(
+    inst_t: &TType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext,
+) -> TType
+{
+    if let TType::Class(_) = inst_t
+    {
+        if let Some(owner) = find_private_owner(inst_t, "__call__", &ctx.type_env)
+        {
+            if ctx.in_class.as_deref() != Some(owner.as_str())
+            {
+                ctx.expr_error(call, "TY211", format!("Member '__call__' is private to class '{owner}'"));
+            }
+        }
+    }
+    let b = collect_class_bundle(inst_t, &ctx.type_env);
+    if let Some(c_fn) = b.methods.get("__call__")
+    {
+        let stripped = strip_self_for(c_fn, b.static_methods.contains("__call__"));
+        return check_func_args(&stripped, call, args, keywords, ctx);
+    }
+    for a in args { check_expr(a, ctx, None); }
+    for (_, kv) in keywords { check_expr(kv, ctx, None); }
+    ctx.expr_error(call, "TY204", format!("Type '{}' is not callable", format_type(inst_t)));
+    TType::Unknown
+}
+
+pub(super) fn check_class_call(
+    cls: &ClassType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    ctx: &mut CheckContext, expected: Option<&TType>,
+) -> TType
+{
+    let cls_t = TType::Class(cls.clone());
+    if let Some(owner) = find_private_owner(&cls_t, "__init__", &ctx.type_env)
+    {
+        if ctx.in_class.as_deref() != Some(owner.as_str())
+        {
+            ctx.expr_error(call, "TY211", format!("Member '__init__' is private to class '{owner}'"));
+        }
+    }
+    let (_, methods) = collect_class_members(&cls_t, &ctx.type_env);
+    let ret_t = if let Some(init) = methods.get("__init__")
+    {
+        let stripped = strip_self_for(init, cls.static_methods.contains("__init__"));
+        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() };
+        check_func_args(&init_fn, call, args, keywords, ctx)
+    }
+    else
+    {
+        if !args.is_empty() || !keywords.is_empty()
+        {
+            for a in args { check_expr(a, ctx, None); }
+            for (_, kv) in keywords { check_expr(kv, ctx, None); }
+            ctx.expr_error(call, "TY204", format!("{}() takes no arguments", cls.name));
+        }
+        cls_t
+    };
+    finalize_class_type_args(ret_t, cls, expected, &ctx.type_env)
+}
+
+fn finalize_class_type_args(ret_t: TType, cls: &ClassType, expected: Option<&TType>, env: &TypeEnv) -> TType
+{
+    let TType::Class(mut rc) = ret_t else { return ret_t; };
+    if rc.type_params.is_empty() { return TType::Class(rc); }
+    let exp_args = expected.and_then(|e|
+    {
+        flatten_union(&resolve_type(e, env)).into_iter().find_map(|m| match resolve_type(&m, env)
+        {
+            TType::Class(ec) if ec.name == cls.name && ec.type_args.len() == cls.type_params.len() => Some(ec.type_args),
+            _ => None,
+        })
+    });
+    rc.type_args = exp_args.unwrap_or_else(|| vec![TType::Unknown; rc.type_params.len()]);
+    rc.type_params.clear();
+    TType::Class(rc)
+}
