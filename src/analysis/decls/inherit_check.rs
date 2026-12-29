@@ -58,6 +58,14 @@ fn has_cycle(target_id: &str, ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<Str
 /// Enforce inheritance soundness (`#13` overrides, `#14` field invariance, `#15` privacy, `#33` interfaces, `#110` field/method).
 pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckContext)
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, &ctx.type_env)
+    {
+        let start_len = ctx.diagnostics.len();
+        for v in &vars { check_inheritance(stmt, v, ctx); }
+        let tail = ctx.diagnostics.split_off(start_len);
+        for d in tail { if !ctx.diagnostics[start_len..].contains(&d) { ctx.diagnostics.push(d); } }
+        return;
+    }
     let StmtKind::ClassDef { methods, fields, .. } = &stmt.kind else { return; };
     let mut seen = BTreeSet::new();
     let cyclic = if !cls.base_types.is_empty() { cls.base_types.iter().any(|bt| has_cycle(&cls.def_id, bt, &ctx.type_env, &mut seen)) }

@@ -10,7 +10,7 @@ use crate::analysis::expr::guard::require_usable;
 use crate::analysis::expr::ops::{flatten_members, widen_literal};
 use crate::analysis::type_subst::collect_class_bundle;
 use crate::syntax::ast::{CmpOp, Expr};
-use crate::types::format::format_type;
+use crate::types::format::{format_type, format_type_pair};
 use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{Primitive, TType};
@@ -77,7 +77,7 @@ fn can_order_op_inner(op: Option<CmpOp>, lt: &TType, rt: &TType, env: &TypeEnv, 
 pub(crate) fn is_self_orderable(ty: &TType, env: &TypeEnv) -> bool
 {
     let res = resolve_type(ty, env);
-    if matches!(res, TType::Never) { return true; }
+    if matches!(res, TType::Never | TType::Error) { return true; }
     let mems = flatten_members(&res);
     if mems.iter().any(|m| matches!(resolve_type(m, env), TType::Unknown | TType::Primitive(Primitive::None))) { return false; }
     let mut seen = BTreeSet::new();
@@ -103,7 +103,7 @@ pub(crate) fn check_compare(left: &Expr, ops: &[CmpOp], comparators: &[Expr], ex
                 let ok = flatten_members(&lr).iter().all(|lm| flatten_members(&rr).iter().all(|rm|
                     can_order_op(Some(*op), lm, rm, &ctx.type_env)
                 ));
-                if !ok { ctx.expr_error(expr, "TY204", format!("Cannot compare '{}' and '{}'", format_type(&lr), format_type(&rr))); }
+                if !ok { let (sa, sb) = format_type_pair(&lr, &rr, &ctx.type_env, &ctx.filename); ctx.expr_error(expr, "TY204", format!("Cannot compare '{sa}' and '{sb}'")); }
                 crate::analysis::dep_order::check_member_order(&lr, fwd, expr.span, ctx);
                 crate::analysis::dep_order::check_member_order(&rr, rev, expr.span, ctx);
                 crate::analysis::effects::invalidate_dunders(&lr, &[fwd], ctx);
@@ -137,10 +137,10 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
     {
         match widen_literal(&m)
         {
-            TType::Never => {}
+            TType::Never | TType::Error => {}
             TType::Primitive(Primitive::Str) =>
             {
-                if !matches!(lr, TType::Never | TType::Unknown)
+                if !matches!(lr, TType::Never | TType::Error | TType::Unknown)
                     && !flatten_members(&lr).iter().all(|x| matches!(widen_literal(x), TType::Primitive(Primitive::Str)))
                 {
                     ctx.expr_error(expr, "TY204", format!("'in <str>' requires str left operand, got '{}'", format_type(&lr)));
@@ -148,7 +148,7 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
             }
             TType::Primitive(Primitive::Bytes) =>
             {
-                if !matches!(lr, TType::Never | TType::Unknown)
+                if !matches!(lr, TType::Never | TType::Error | TType::Unknown)
                     && !flatten_members(&lr).iter().all(|x| matches!(widen_literal(x), TType::Primitive(Primitive::Int | Primitive::Bytes)))
                 {
                     ctx.expr_error(expr, "TY204", format!("'in <bytes>' requires int or bytes left operand, got '{}'", format_type(&lr)));
@@ -168,7 +168,7 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                     crate::analysis::effects::invalidate_member(&nom, "__contains__", ctx);
                     let s = strip_self_for(m, b.static_methods.contains("__contains__"));
                     if !dunder_arity_ok(&s, 1) { ctx.expr_error(expr, "TY204", format!("'{}' __contains__ must accept 1 argument", format_type(&nom))); }
-                    else if !s.any_params && !matches!(lr, TType::Never | TType::Unknown)
+                    else if !s.any_params && !matches!(lr, TType::Never | TType::Error | TType::Unknown)
                     {
                         if let Some(p0) = s.params.first()
                         {

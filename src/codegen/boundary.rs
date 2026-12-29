@@ -60,7 +60,7 @@ pub(super) fn ttype_to_spec_rec(
     {
         TType::Primitive(p) => prim_name(*p).to_string(),
         TType::Range => "range".to_string(),
-        TType::Unknown | TType::Never | TType::TypeVar { .. } | TType::Func(_)
+        TType::Unknown | TType::Never | TType::Error | TType::TypeVar { .. } | TType::Func(_)
         | TType::Module(_) | TType::Iterable(_) | TType::Iterator(_)
         | TType::DictView(_) | TType::Awaitable(_) | TType::Super(_)
         | TType::GenericRef(_) | TType::Sequence(_) | TType::Mapping(_) => "object".to_string(),
@@ -103,8 +103,9 @@ pub(super) fn ttype_to_spec_rec(
                     .collect();
                 return format!("('literal', {})", vals.join(", "));
             }
-            let parts: Vec<String> = members.iter()
-                .map(|m| ttype_to_spec_rec(m, type_env, seen, thunks, hints)).collect();
+            let mut parts: Vec<String> = Vec::new();
+            for m in members { let s = ttype_to_spec_rec(m, type_env, seen, thunks, hints); if !parts.contains(&s) { parts.push(s); } }
+            if parts.len() == 1 { return parts.remove(0); }
             format!("('union', {})", parts.join(", "))
         }
         TType::TypedDict(shape) =>

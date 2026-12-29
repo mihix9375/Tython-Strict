@@ -7,7 +7,7 @@ use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::expr::attr::inspect_class_attr;
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::expr::dunders::check_aug_dunder;
-use crate::analysis::expr::guard::{check_sub_usable, require_usable};
+use crate::analysis::expr::guard::{check_sub_usable, report_type_mismatch, require_usable};
 use crate::analysis::expr::ops::check_bin_op;
 use crate::analysis::flow::narrow_assigned_type;
 use crate::analysis::scope::checks::check_not_const_rebind;
@@ -16,7 +16,7 @@ use crate::analysis::stmt::assign_sub::{assign_subscript_val, assign_unpack, aug
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind, SubscriptSlice, VarKind};
 use crate::syntax::token::Span;
-use crate::types::format::format_type;
+use crate::types::format::{format_type, format_type_pair};
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{Primitive, TType};
 
@@ -27,7 +27,7 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
     let empty_tp = BTreeSet::new();
     let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None));
     let mut narrowed_t = None;
-    let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{}'", format_type(&vt), format_type(ann))); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
+    let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { let (sa, sb) = format_type_pair(&vt, ann, &ctx.type_env, &ctx.filename); report_type_mismatch(val, &vt, ann, format!("Cannot assign '{sa}' to '{sb}'"), ctx); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
 
     if !ctx.in_func && *kind == VarKind::Const { if let Some(Expr { kind: ExprKind::Str(s), .. }) = value { ctx.const_str_values.insert(name.clone(), s.clone()); } }
     let alias_src = if ctx.in_func { match value { Some(Expr { kind: ExprKind::Name(src), .. }) if ctx.closure_flow.knows_nested(ctx.resolve_fn_alias(src)) => Some(src.clone()), _ => None } } else { None };
@@ -107,12 +107,12 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
         (None, Ok(val)) =>
         {
             let vt = check_expr(val, ctx, Some(&sym.ty));
-            if !is_assignable(&vt, &sym.ty, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(&vt), format_type(&sym.ty))); }
+            if !is_assignable(&vt, &sym.ty, &ctx.type_env) { let (sa, sb) = format_type_pair(&vt, &sym.ty, &ctx.type_env, &ctx.filename); report_type_mismatch(val, &vt, &sym.ty, format!("Cannot assign '{sa}' to '{id}' ({sb})"), ctx); }
             vt
         }
         (_, Err((vt, ve))) =>
         {
-            if !is_assignable(vt, &sym.ty, &ctx.type_env) { ctx.expr_error(ve, "TY204", format!("Cannot assign '{}' to '{id}' ({})", format_type(vt), format_type(&sym.ty))); }
+            if !is_assignable(vt, &sym.ty, &ctx.type_env) { let (sa, sb) = format_type_pair(vt, &sym.ty, &ctx.type_env, &ctx.filename); report_type_mismatch(ve, vt, &sym.ty, format!("Cannot assign '{sa}' to '{id}' ({sb})"), ctx); }
             vt.clone()
         }
     };
@@ -127,7 +127,7 @@ fn check_rhs_assign(rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, read_
         (None, Ok(v)) => (check_expr(v, ctx, Some(dst_t)), v),
         (_, Err((t, e))) => (t.clone(), e),
     };
-    if !is_assignable(&vt, dst_t, &ctx.type_env) { ctx.expr_error(span_e, "TY204", format!("{label} expects '{}'", format_type(dst_t))); }
+    if !is_assignable(&vt, dst_t, &ctx.type_env) { let (_, sb) = format_type_pair(&vt, dst_t, &ctx.type_env, &ctx.filename); report_type_mismatch(span_e, &vt, dst_t, format!("{label} expects '{sb}'"), ctx); }
 }
 
 pub(super) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, ctx: &mut CheckContext)

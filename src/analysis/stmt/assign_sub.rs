@@ -13,7 +13,7 @@ use crate::analysis::narrowing::canonical_key;
 use crate::analysis::stmt::assign::assign_target_val;
 use crate::syntax::ast::{BinOp, Expr, ExprKind, SubscriptSlice};
 use crate::syntax::token::Span;
-use crate::types::format::format_type;
+use crate::types::format::{format_type, format_type_pair};
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
@@ -94,7 +94,8 @@ fn check_write_val(cont_t: &TType, container: &Expr, idx_expr: &Expr, vt: &TType
 {
     if !is_assignable(vt, ev, &ctx.type_env)
     {
-        ctx.expr_error(err_expr, "TY204", format!("Subscript expects '{}', got '{}'", format_type(ev), format_type(vt)));
+        let (sa, sb) = format_type_pair(vt, ev, &ctx.type_env, &ctx.filename);
+        crate::analysis::expr::guard::report_type_mismatch(err_expr, vt, ev, format!("Subscript expects '{sb}', got '{sa}'"), ctx);
     }
     if matches!(cont_t, TType::Dict(_, _) | TType::TypedDict(_))
     {

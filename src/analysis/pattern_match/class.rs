@@ -41,7 +41,8 @@ pub(crate) fn match_class(
 {
     let Some(cls_t) = resolve_type_expr(cls_expr, ctx) else
     {
-        if !is_untyped_import(cls_expr, ctx)
+        let is_err = matches!(&cls_expr.kind, ExprKind::Name(id) if ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| matches!(s.ty, TType::Error)));
+        if !is_untyped_import(cls_expr, ctx) && !is_err
         {
             ctx.expr_error(cls_expr, "TY204", "Invalid class pattern; expected a runtime class");
         }
@@ -51,6 +52,7 @@ pub(crate) fn match_class(
     let checkable = match &cls_t
     {
         TType::Class(_) => true,
+        t if crate::types::_union_base::is_class_union(t, &ctx.type_env) => true,
         TType::Unknown if is_obj_pat => true,
         TType::Primitive(p) => *p != Primitive::None,
         TType::List(e) | TType::Set(e) => matches!(**e, TType::Unknown),
@@ -70,19 +72,30 @@ pub(crate) fn match_class(
     }
     let mut all_exh = true;
     let mut bind_list = Vec::new();
-    if let TType::Class(ref cls) = cls_t
+    let is_cls_like = matches!(&cls_t, TType::Class(_)) || crate::types::_union_base::is_class_union(&cls_t, &ctx.type_env);
+    if is_cls_like
     {
-        let match_args: Option<Vec<String>> = mro_order(&cls_t, &ctx.type_env, true).into_iter().rev().find_map(|n| match n { TType::Class(c) => c.match_args, _ => None });
+        let cls_name = match &cls_t { TType::Class(c) => c.name.as_str(), TType::Union(ms) => match &ms[0] { TType::Class(c) => c.name.as_str(), _ => "" }, _ => "" };
+        let match_args_of = |t: &TType| mro_order(t, &ctx.type_env, true).into_iter().rev().find_map(|n| match n { TType::Class(c) => c.match_args, _ => None });
+        let match_args: Option<Vec<String>> = match &cls_t
+        {
+            TType::Union(ms) =>
+            {
+                let first = match_args_of(&ms[0]);
+                if first.is_some() && ms[1..].iter().all(|m| match_args_of(m) == first) { first } else { None }
+            }
+            _ => match_args_of(&cls_t),
+        };
         let (attrs, methods) = collect_class_members(&cls_t, &ctx.type_env);
         if !patterns.is_empty() && match_args.is_none()
         {
-            ctx.expr_error(cls_expr, "TY204", format!("Class '{}' defines no '__match_args__' for positional patterns", cls.name));
+            ctx.expr_error(cls_expr, "TY204", format!("Class '{cls_name}' defines no '__match_args__' for positional patterns"));
             all_exh = false;
         }
         let pos_names = match_args.unwrap_or_default();
         if !patterns.is_empty() && patterns.len() > pos_names.len()
         {
-            ctx.expr_error(cls_expr, "TY204", format!("Class '{}' accepts at most {} positional pattern(s), got {}", cls.name, pos_names.len(), patterns.len()));
+            ctx.expr_error(cls_expr, "TY204", format!("Class '{cls_name}' accepts at most {} positional pattern(s), got {}", pos_names.len(), patterns.len()));
             all_exh = false;
         }
         for (idx, sub_p) in patterns.iter().enumerate()
@@ -107,7 +120,7 @@ pub(crate) fn match_class(
             }
             else if let Some(pt) = prop_ty { pt }
             else if let Some(m) = methods.get(attr) { TType::Func(strip_self(m)) }
-            else { ctx.span_error(sub_p.span, "TY204", format!("Class '{}' has no attribute '{attr}'", cls.name)); all_exh = false; TType::Never };
+            else { ctx.span_error(sub_p.span, "TY204", format!("Class '{cls_name}' has no attribute '{attr}'")); all_exh = false; TType::Never };
             let sr = analyze(sub_p, &ft, ctx);
             bind_list.push(sr.bindings);
             all_exh = all_exh && matches!(sr.remaining, TType::Never);

@@ -27,6 +27,11 @@ pub fn emit_pyi(result: &CheckResult) -> String
     let mut body_sections: Vec<Vec<String>> = Vec::new();
     for stmt in rest_body
     {
+        if matches!(&stmt.kind, StmtKind::If { .. })
+        {
+            body_sections.extend(crate::codegen::_pyi_if::emit_stub_if(stmt, result, &mut ctx, ""));
+            continue;
+        }
         let sec = emit_stub_stmt(stmt, &mut ctx, "", false);
         if !sec.is_empty() { body_sections.push(sec); }
     }

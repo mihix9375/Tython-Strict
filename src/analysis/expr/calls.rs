@@ -106,11 +106,11 @@ fn dispatch_callee(
     ctx: &mut CheckContext, expected: Option<&TType>,
 ) -> TType
 {
-    if matches!(callee_t, TType::Never)
+    if matches!(callee_t, TType::Never | TType::Error)
     {
         for a in args { check_expr(a, ctx, None); }
         for (_, kv) in keywords { check_expr(kv, ctx, None); }
-        return TType::Never;
+        return callee_t.clone();
     }
     if contains_unknown(callee_t, &ctx.type_env)
     {
@@ -121,7 +121,9 @@ fn dispatch_callee(
     }
     if is_possibly_none(callee_t)
     {
-        ctx.expr_error(call, "TY206", format!("Cannot call possibly None value of type '{}'", format_type(callee_t)));
+        let msg = format!("Cannot call possibly None value of type '{}'", format_type(callee_t));
+        if let Some(h) = crate::analysis::expr::guard::nullable_attr_hint(call, ctx) { ctx.span_error_hint(call.span, "TY206", msg, h); }
+        else { ctx.expr_error(call, "TY206", msg); }
         return TType::Never;
     }
     match callee_t
@@ -129,7 +131,10 @@ fn dispatch_callee(
         TType::Type(inner) => match resolve_type(inner, &ctx.type_env)
         {
             TType::Class(cls) => check_class_call(&cls, call, args, keywords, ctx, expected),
+            TType::Union(ms) if crate::types::_union_base::is_class_union(&TType::Union(ms.clone()), &ctx.type_env) =>
+                make_union(ms.iter().map(|m| dispatch_callee(&TType::Type(Box::new(m.clone())), call, args, keywords, ctx, expected)).collect()),
             TType::Unknown => { for a in args { check_expr(a, ctx, None); } for (_, kv) in keywords { check_expr(kv, ctx, None); } TType::Unknown }
+            TType::Error => { for a in args { check_expr(a, ctx, None); } for (_, kv) in keywords { check_expr(kv, ctx, None); } TType::Error }
             other => { ctx.expr_error(call, "TY204", format!("Type 'type[{}]' is not callable", format_type(&other))); TType::Never }
         },
         TType::Class(_) | TType::Interface(_) => check_instance_call(callee_t, call, args, keywords, ctx),
@@ -154,6 +159,7 @@ pub(crate) fn check_typed_val(
     let exp = if mapping.is_empty() { param_t.clone() } else { substitute_type_vars(param_t, mapping) };
     if !is_assignable(arg_t, &exp, &ctx.type_env)
     {
-        ctx.expr_error(err_node, "TY204", format!("Argument type '{}' incompatible with '{}'", format_type(arg_t), format_type(&exp)));
+        let (sa, sb) = crate::types::format::format_type_pair(arg_t, &exp, &ctx.type_env, &ctx.filename);
+        crate::analysis::expr::guard::report_type_mismatch(err_node, arg_t, &exp, format!("Argument type '{sa}' incompatible with '{sb}'"), ctx);
     }
 }

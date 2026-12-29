@@ -63,11 +63,9 @@ fn c3_merge_keyed<T: Clone>(mut seqs: Vec<Vec<(String, T)>>) -> Option<Vec<(Stri
 /// Validate C3 MRO linearization for `cls`, returning `Err(msg)` if inconsistent (`#168`, `#202`).
 pub fn compute_c3_mro_names(cls: &ClassType, env: &TypeEnv) -> Result<Vec<String>, String>
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, env) { for v in &vars { compute_c3_mro_names(v, env)?; } return compute_c3_mro_names(&vars[0], env); }
     let mut seen_direct = BTreeSet::new();
-    for (bid, bname, _) in direct_base_entries(cls, env)
-    {
-        if !seen_direct.insert(bid) { return Err(format!("Duplicate base class '{bname}' in class '{}'", cls.name)); }
-    }
+    for (bid, bname, _) in direct_base_entries(cls, env) { if !seen_direct.insert(bid) { return Err(format!("Duplicate base class '{bname}' in class '{}'", cls.name)); } }
     c3_lin_names(cls, env, &mut BTreeSet::new()).map(|v| v.into_iter().map(|(_, n)| n).collect())
 }
 
@@ -150,6 +148,9 @@ pub fn c3_mro_nodes(ty: &TType, env: &TypeEnv, include_self: bool) -> Vec<TType>
 /// Collect class/interface members across C3 MRO (derived overrides base).
 pub fn collect_members_c3(ty: &TType, env: &TypeEnv, include_self: bool, include_ifaces: bool, include_private: bool) -> MemberBundle
 {
+    let res = resolve_type(ty, env);
+    if let TType::Union(ms) = &res { if crate::types::_union_base::is_class_union(&res, env) { return crate::types::_union_base::intersect_member_bundles(ms.iter().map(|m| collect_members_c3(m, env, include_self, include_ifaces, include_private)).collect()); } }
+    if let TType::Class(c) = &res { if let Some(vars) = crate::types::_union_base::expand_union_base_classes(c, env) { return crate::types::_union_base::intersect_member_bundles(vars.into_iter().map(|v| collect_members_c3(&TType::Class(v), env, include_self, include_ifaces, include_private)).collect()); } }
     let mut b = MemberBundle::default();
     for node in c3_mro_nodes(ty, env, include_self).into_iter().rev()
     {

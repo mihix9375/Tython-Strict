@@ -92,8 +92,15 @@ pub(crate) fn is_assignable_inner(raw_src: &TType, raw_dst: &TType, env: &TypeEn
 
 fn is_assignable_body(src: &TType, dst: &TType, env: &TypeEnv, visited: &mut VisitedSet) -> bool
 {
-    if matches!(src, TType::Never) || matches!(dst, TType::Unknown) { return true; }
+    if matches!(src, TType::Never | TType::Error) || matches!(dst, TType::Unknown | TType::Error) { return true; }
     if let TType::Union(members) = src { return members.iter().all(|m| is_assignable_inner(m, dst, env, visited)); }
+    if let TType::Class(sc) = src
+    {
+        if let Some(vars) = crate::types::_union_base::expand_union_base_classes(sc, env)
+        {
+            return vars.iter().all(|v| is_assignable_inner(&TType::Class(v.clone()), dst, env, visited));
+        }
+    }
     if let TType::Union(members) = dst { return members.iter().any(|m| is_assignable_inner(src, m, env, visited)); }
     if matches!(src, TType::Unknown) { return false; }
 

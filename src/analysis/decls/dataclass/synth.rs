@@ -51,18 +51,21 @@ pub(crate) fn refresh_cls_for_order(cls: &ClassType, env: &TypeEnv) -> ClassType
     out
 }
 
+fn refresh_one_base(bt: &mut TType, env: &TypeEnv)
+{
+    if let TType::Union(ms) = bt { for m in ms { refresh_one_base(m, env); } return; }
+    let (did, name, args, is_gen_inst) = match bt { TType::Class(bc) => (bc.def_id.clone(), bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()), _ => return };
+    if is_gen_inst || !args.is_empty() { return; }
+    if let Some(TType::Class(latest)) = env.get(&did).or_else(|| env.get(&name).filter(|t| matches!(t, TType::Class(c) if c.def_id == did)))
+    {
+        if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); }
+    }
+}
+
 /// Refresh `cls.base_types` from the latest `env` while keeping instantiated generic `type_args` (`#90`, `#112`).
 pub(crate) fn refresh_class_bases(cls: &mut ClassType, env: &TypeEnv)
 {
-    for bt in &mut cls.base_types
-    {
-        let (did, name, args, is_gen_inst) = match bt { TType::Class(bc) => (bc.def_id.clone(), bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()), _ => continue };
-        if is_gen_inst || !args.is_empty() { continue; }
-        if let Some(TType::Class(latest)) = env.get(&did).or_else(|| env.get(&name).filter(|t| matches!(t, TType::Class(c) if c.def_id == did)))
-        {
-            if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); }
-        }
-    }
+    for bt in &mut cls.base_types { refresh_one_base(bt, env); }
 }
 
 /// Validate `#86`/`#131`/`#167`: ordering (ignoring `kw_only`) and no mutable literal defaults.

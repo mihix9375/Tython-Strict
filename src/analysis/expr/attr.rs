@@ -37,7 +37,7 @@ pub fn resolve_attribute(obj_t: &TType, attr: &str, err_node: &Expr, ctx: &mut C
     let res = resolve_type(obj_t, &ctx.type_env);
     match &res
     {
-        TType::Never => TType::Never,
+        TType::Never | TType::Error => res,
         TType::Union(members) => make_union(members.iter().map(|m| resolve_attribute(m, attr, err_node, ctx)).collect()),
         TType::Module(m) =>
         {

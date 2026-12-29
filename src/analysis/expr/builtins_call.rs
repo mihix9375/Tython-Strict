@@ -33,7 +33,7 @@ pub(crate) fn check_special_builtin(
                 return Some(TType::bool());
             }
             check_expr(&args[0], ctx, None);
-            if resolve_type_expr(&args[1], ctx).is_none() && !is_untyped_import(&args[1], ctx)
+            if resolve_type_expr(&args[1], ctx).is_none() && !is_untyped_import(&args[1], ctx) && !is_error_sym(&args[1], ctx)
             {
                 ctx.expr_error(&args[1], "TY204", "Invalid type argument to isinstance()");
             }
@@ -48,10 +48,10 @@ pub(crate) fn check_special_builtin(
             }
             let t0 = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env);
             let ok0 = (resolve_type_expr(&args[0], ctx).is_some() && !matches!(&args[0].kind, ExprKind::Tuple(_) | ExprKind::Binary { .. }))
-                || matches!(t0, TType::Type(_) | TType::Never) || is_untyped_import(&args[0], ctx);
+                || matches!(t0, TType::Type(_) | TType::Never | TType::Error) || is_untyped_import(&args[0], ctx) || is_error_sym(&args[0], ctx);
             if !ok0 { ctx.expr_error(&args[0], "TY204", "issubclass() arg 1 must be a class"); }
             let t1 = resolve_type(&check_expr(&args[1], ctx, None), &ctx.type_env);
-            let ok1 = resolve_type_expr(&args[1], ctx).is_some() || matches!(t1, TType::Type(_) | TType::Never) || is_untyped_import(&args[1], ctx);
+            let ok1 = resolve_type_expr(&args[1], ctx).is_some() || matches!(t1, TType::Type(_) | TType::Never | TType::Error) || is_untyped_import(&args[1], ctx) || is_error_sym(&args[1], ctx);
             if !ok1 { ctx.expr_error(&args[1], "TY204", "issubclass() arg 2 must be a class or tuple of classes"); }
             Some(TType::bool())
         }
@@ -121,4 +121,10 @@ pub(crate) fn is_untyped_import(expr: &Expr, ctx: &CheckContext) -> bool
 {
     let ExprKind::Name(id) = &expr.kind else { return false; };
     ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import && matches!(s.ty, TType::Unknown))
+}
+
+fn is_error_sym(expr: &Expr, ctx: &CheckContext) -> bool
+{
+    let ExprKind::Name(id) = &expr.kind else { return false; };
+    ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| matches!(s.ty, TType::Error)) || matches!(ctx.type_env.get(id), Some(TType::Error))
 }

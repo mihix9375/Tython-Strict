@@ -97,13 +97,14 @@ pub fn bind_import_stmt(
                 }
             }
             let emitted_cycle = diagnostics[before..].iter().any(|d| d.code == "TY103");
+            let had_err = emitted_cycle || (*level > 0 && !module.is_empty());
             if *level > 0 && !module.is_empty() && !emitted_cycle { diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{}{module}'", ".".repeat(*level)))); }
             else if *level == 0 && !module.is_empty() && !emitted_cycle { warn_if_missing_module(module, filename, &loader.search_paths, line, col, diagnostics); }
             for (name, alias) in names
             {
                 if name == "*" { continue; }
                 let bound = alias.clone().unwrap_or_else(|| name.split('.').next().unwrap_or(name).to_string());
-                let mut sym_t = TType::Unknown;
+                let mut sym_t = if had_err { TType::Error } else { TType::Unknown };
                 if module.is_empty() && *level > 0
                 {
                     let sub_before = diagnostics.len();
@@ -116,11 +117,16 @@ pub fn bind_import_stmt(
                         type_env.insert(bound.clone(), mod_t.clone());
                         sym_t = mod_t;
                     }
-                    else if !emitted_cycle && !diagnostics[sub_before..].iter().any(|d| d.code == "TY103")
+                    else
                     {
-                        diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{}{name}'", ".".repeat(*level))));
+                        if !emitted_cycle && !diagnostics[sub_before..].iter().any(|d| d.code == "TY103")
+                        {
+                            diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Cannot resolve relative module '{}{name}'", ".".repeat(*level))));
+                        }
+                        sym_t = TType::Error;
                     }
                 }
+                if matches!(sym_t, TType::Error) { type_env.insert(bound.clone(), TType::Error); }
                 define_import(scopes, scope, type_env, bound, sym_t, line, col, diagnostics, filename);
             }
         }
@@ -155,7 +161,8 @@ fn bind_from_exports(
         let sym_t = if exp.private_names.contains(name)
         {
             diagnostics.push(Diagnostic::error(filename, line, col, "TY211", format!("Cannot import private symbol '{name}' from '{module}'")));
-            TType::Unknown
+            type_env.insert(bound.clone(), TType::Error);
+            TType::Error
         }
         else if !exp.symbols.contains_key(name) && !exp.type_env.contains_key(name)
         {
@@ -169,7 +176,7 @@ fn bind_from_exports(
                 type_env.insert(bound.clone(), mod_t.clone());
                 mod_t
             }
-            else { diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Module '{module}' has no exported member '{name}'"))); TType::Unknown }
+            else { diagnostics.push(Diagnostic::error(filename, line, col, "TY104", format!("Module '{module}' has no exported member '{name}'"))); type_env.insert(bound.clone(), TType::Error); TType::Error }
         }
         else
         {

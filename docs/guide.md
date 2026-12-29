@@ -21,6 +21,7 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
   * Inheritance verifies method/field soundness (including interface base conformance), `super()` calls, `@property` / `@<prop>.setter`, and `@dataclass(frozen=True)`.
 * **Control-Flow Narrowing & Exhaustive `match` / `case`**
   * `if x is None: return` and `if isinstance(x, T):` automatically narrow subsequent code.
+  * Object attributes (such as `n.v`) are not narrowed across separate reads because intervening calls, properties, or aliases could mutate them. Bind a local variable first (e.g., `const v = n.v` then `if v is not None: ...`).
   * `match` checks all tagged-union variants, `Literal`s, `bool`, and `None`, reporting `TY210` if incomplete.
 * **Safe Indexing, Unsupported Syntax & Forbidden Dynamic Calls**
   * Generic `dict[K, V]` indexing and optional `TypedDict` keys require `key in d` narrowing or `.get()`. Active `key in d` facts are cleared on `del` and on any mutating or unknown call (because an alias or callee may delete the key).
@@ -33,6 +34,7 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
 
 ```bash
 tython check src/
+tython check --format short src/
 tython build src/ -o dist/ --emit-pyi
 tython build src/ -o dist/ --force
 tython run app.typy -- arg1
