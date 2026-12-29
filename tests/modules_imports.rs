@@ -3,6 +3,8 @@
 mod common;
 #[path = "modules_imports/core.rs"]
 mod core;
+#[path = "modules_imports/nominal_265_266.rs"]
+mod nominal_265_266;
 #[path = "modules_imports/packages_pyi.rs"]
 mod packages_pyi;
 #[path = "modules_imports/stdlib_stubs.rs"]

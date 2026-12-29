@@ -34,8 +34,8 @@ pub(super) fn check_prop_accessor(stmt: &Stmt, in_class: Option<&str>, setter_t:
 {
     let Some(prop_n) = setter_t.or(deleter_t) else { return; };
     let Some(cls_n) = in_class else { return; };
-    let Some(TType::Class(cls_t)) = ctx.type_env.get(cls_n) else { return; };
-    let Some(prop) = cls_t.properties.iter().find(|p| p.name == prop_n) else { ctx.span_error(stmt.span, "TY204", format!("No @property '{prop_n}' defined on class '{cls_n}'")); return; };
+    let Some(cls_t) = ctx.type_env.get(cls_n).and_then(|t| match t { TType::Class(c) => Some(c), _ => None }) else { return; };
+    let Some(prop) = cls_t.properties.iter().find(|p| p.name == prop_n) else { ctx.span_error(stmt.span, "TY204", format!("No @property '{prop_n}' defined on class '{}'", cls_t.name)); return; };
     if setter_t.is_some()
     {
         if plen != 2 { ctx.span_error(stmt.span, "TY204", format!("Property setter '{prop_n}' must take (self, value)")); }
@@ -46,13 +46,13 @@ pub(super) fn check_prop_accessor(stmt: &Stmt, in_class: Option<&str>, setter_t:
     }
 }
 
-fn has_cycle(target: &str, ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
+fn has_cycle(target_id: &str, ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
 {
     let TType::Class(c) = resolve_type(ty, env) else { return false; };
-    if c.name == target { return true; }
-    if !seen.insert(c.name.clone()) { return false; }
-    if !c.base_types.is_empty() { return c.base_types.iter().any(|bt| has_cycle(target, bt, env, seen)); }
-    c.bases.iter().any(|bn| has_cycle(target, &TType::TypeRef(bn.clone()), env, seen))
+    if c.def_id == target_id { return true; }
+    if !seen.insert(c.def_id.clone()) { return false; }
+    if !c.base_types.is_empty() { return c.base_types.iter().any(|bt| has_cycle(target_id, bt, env, seen)); }
+    c.bases.iter().any(|bn| has_cycle(target_id, &TType::TypeRef(bn.clone()), env, seen))
 }
 
 /// Enforce inheritance soundness (`#13` overrides, `#14` field invariance, `#15` privacy, `#33` interfaces, `#110` field/method).
@@ -60,8 +60,8 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
 {
     let StmtKind::ClassDef { methods, fields, .. } = &stmt.kind else { return; };
     let mut seen = BTreeSet::new();
-    let cyclic = if !cls.base_types.is_empty() { cls.base_types.iter().any(|bt| has_cycle(&cls.name, bt, &ctx.type_env, &mut seen)) }
-    else { cls.bases.iter().any(|bn| has_cycle(&cls.name, &TType::TypeRef(bn.clone()), &ctx.type_env, &mut seen)) };
+    let cyclic = if !cls.base_types.is_empty() { cls.base_types.iter().any(|bt| has_cycle(&cls.def_id, bt, &ctx.type_env, &mut seen)) }
+    else { cls.bases.iter().any(|bn| has_cycle(&cls.def_id, &TType::TypeRef(bn.clone()), &ctx.type_env, &mut seen)) };
     if cyclic { ctx.span_error(stmt.span, "TY204", format!("Circular inheritance involving class '{}'", cls.name)); return; }
     if let Err(mro_err) = compute_c3_mro_names(cls, &ctx.type_env)
     {

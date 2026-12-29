@@ -10,6 +10,7 @@ use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{
     Expr, ExprKind, InterfaceField, InterfaceMethod, ParamNode, Stmt, StmtKind, TypeNode,
 };
+use crate::syntax::token::Span;
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{
     ClassType, FieldSpec, FuncType, InterfaceType, ParamType, PropertySpec, TType,
@@ -86,6 +87,15 @@ pub fn resolve_interface(
     InterfaceType { name: name.to_string(), attrs, methods: ms, type_params: type_params.to_vec() }
 }
 
+/// Build a canonical class definition identity unique across modules and lexical scopes.
+pub(crate) fn make_class_def_id(filename: &str, span: Span, name: &str) -> String
+{
+    let canon = crate::analysis::module_loader::real_file_path(Some(filename))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| filename.to_string());
+    format!("{canon}#{}:{}:{name}", span.line, span.col)
+}
+
 /// Resolve a `StmtKind::ClassDef` into a `ClassType` (8-arg signature).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_class(
@@ -93,19 +103,23 @@ pub fn resolve_class(
     methods: &[Stmt], type_env: &TypeEnv, diagnostics: &mut Vec<Diagnostic>, filename: &str,
 ) -> ClassType
 {
-    resolve_class_full(name, type_params, bases, fields, methods, &[], &[], type_env, diagnostics, filename, None)
+    resolve_class_full(name, type_params, bases, fields, methods, &[], &[], type_env, diagnostics, filename, Span::point(1, 1), None)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_class_full(
     name: &str, tp_list: &[String], bases: &[Expr], fields: &[InterfaceField], methods: &[Stmt],
     body: &[Stmt], decorators: &[Expr], type_env: &TypeEnv, diags: &mut Vec<Diagnostic>, filename: &str,
-    aliases: Option<&DcAliases>,
+    span: Span, aliases: Option<&DcAliases>,
 ) -> ClassType
 {
     let tp: BTreeSet<String> = tp_list.iter().cloned().collect();
-    let self_ref = TType::TypeRef(name.to_string());
-    let mut cls_env = type_env.clone(); cls_env.insert("Self".to_string(), self_ref.clone());
+    let def_id = make_class_def_id(filename, span, name);
+    let self_ref = TType::TypeRef(def_id.clone());
+    let (base_names, base_types) = resolve_class_bases(bases, type_env, diags, filename, &tp);
+    let mut cls_env = type_env.clone();
+    cls_env.insert("Self".to_string(), self_ref.clone());
+    cls_env.insert(name.to_string(), self_ref.clone());
     let mut var_defs: HashMap<&str, bool> = HashMap::new();
     let (mut dc_flags, mut match_args) = (HashMap::<&str, (bool, Option<bool>, bool)>::new(), None);
     for s in body
@@ -152,13 +166,12 @@ pub(crate) fn resolve_class_full(
         if *is_private { priv_ms.insert(mn.clone()); } if is_st { stat_ms.insert(mn.clone()); } if is_cl { cls_ms.insert(mn.clone()); }
         res_ms.push((mn.clone(), fn_t));
     }
-    let (base_names, base_types) = resolve_class_bases(bases, type_env, diags, filename, &tp);
     let default_dc = DcAliases::default();
     let own_frozen = is_frozen_dc(decorators, aliases.unwrap_or(&default_dc));
     let is_frozen = own_frozen || base_types.iter().any(|bt| matches!(resolve_type(bt, type_env), TType::Class(bc) if bc.is_frozen));
     ClassType
     {
-        name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
+        def_id, name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
         type_args: Vec::new(), private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms,
         is_frozen, is_dataclass: false, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true,
     }

@@ -73,10 +73,10 @@ pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut Ch
     (cur, used_user)
 }
 
-/// Persist a user-decorator-transformed method signature or non-callable attribute on `cls_name` (`#112`, `#142`).
-pub(crate) fn update_decorated_method(cls_name: &str, method_name: &str, is_st: bool, is_cl: bool, new_ty: &TType, ctx: &mut CheckContext)
+/// Persist a user-decorator-transformed method signature or non-callable attribute on `cls_id` (`#112`, `#142`).
+pub(crate) fn update_decorated_method(cls_id: &str, method_name: &str, is_st: bool, is_cl: bool, new_ty: &TType, ctx: &mut CheckContext)
 {
-    let Some(TType::Class(mut cls_t)) = ctx.type_env.get(cls_name).cloned() else { return; };
+    let Some(TType::Class(mut cls_t)) = ctx.type_env.get(cls_id).cloned() else { return; };
     if let TType::Func(mut ft) = resolve_type(new_ty, &ctx.type_env)
     {
         if !is_st
@@ -99,9 +99,11 @@ pub(crate) fn update_decorated_method(cls_name: &str, method_name: &str, is_st: 
         cls_t.attrs.retain(|a| a.name != method_name);
         cls_t.attrs.push(FieldSpec::with_default(method_name.to_string(), new_ty.clone(), true, is_priv, true));
     }
+    let cls_name = cls_t.name.clone();
     let ct = TType::Class(cls_t);
-    ctx.type_env.insert(cls_name.to_string(), ct.clone());
-    if let Some(existing) = ctx.scopes.lookup(ctx.scope, cls_name).cloned()
+    ctx.type_env.insert(cls_id.to_string(), ct.clone());
+    if ctx.type_env.get(&cls_name).is_none_or(|t| matches!(t, TType::Class(c) if c.def_id == cls_id)) { ctx.type_env.insert(cls_name.clone(), ct.clone()); }
+    if let Some(existing) = ctx.scopes.lookup(ctx.scope, &cls_name).cloned()
     {
         ctx.scopes.redefine(ctx.scope, Symbol::new(cls_name, TType::Type(Box::new(ct)), SymbolKind::Class, existing.line, existing.col, existing.is_private));
     }

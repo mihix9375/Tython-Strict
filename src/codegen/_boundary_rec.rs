@@ -12,11 +12,15 @@ use crate::types::typesys::{InterfaceType, TType};
 /// Sanitize an alias name into a valid Python thunk function identifier.
 pub(super) fn thunk_fn_name(alias: &str) -> String
 {
-    let clean: String = alias
+    let disp = crate::types::display_type_ref(alias);
+    let clean: String = disp
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
         .collect();
-    format!("_tython_spec_{clean}")
+    if !crate::types::is_internal_type_key(alias) { return format!("_tython_spec_{clean}"); }
+    let mut h: u32 = 0x811c_9dc5;
+    for b in alias.bytes() { h ^= u32::from(b); h = h.wrapping_mul(0x0100_0193); }
+    format!("_tython_spec_{clean}_{h:08x}")
 }
 
 /// If `name` is already in `seen`, return its thunk reference (or `"object"` if unresolvable).
@@ -75,9 +79,10 @@ pub(super) fn resolve_boundary_thunks(
             continue;
         }
         let mut seen = BTreeSet::new();
-        let is_self_named = matches!(target, TType::TypedDict(s) if s.name.as_deref() == Some(alias.as_str()))
-            || matches!(target, TType::Interface(i) if i.name == alias)
-            || matches!(target, TType::Class(c) if c.name == alias);
+        let disp = crate::types::display_type_ref(&alias);
+        let is_self_named = matches!(target, TType::TypedDict(s) if s.name.as_deref() == Some(disp))
+            || matches!(target, TType::Interface(i) if i.name == disp)
+            || matches!(target, TType::Class(c) if c.def_id == alias || c.name == alias);
         if !is_self_named { seen.insert(alias.clone()); }
         let mut extra = BTreeSet::new();
         let body_spec = ttype_to_spec_rec(target, type_env, &seen, &mut extra, &BTreeMap::new());

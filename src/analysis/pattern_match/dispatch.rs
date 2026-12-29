@@ -122,6 +122,8 @@ fn match_value(expr: &Expr, target: &TType, ctx: &mut CheckContext) -> MatchResu
     {
         let raw = check_expr(expr, ctx, None);
         let val_t = resolve_type(&raw, &ctx.type_env);
+        crate::analysis::effects::invalidate_nested_dunders(target, &["__eq__"], ctx);
+        crate::analysis::effects::invalidate_nested_dunders(&val_t, &["__eq__"], ctx);
         return MatchResult
         {
             matched: filter_type(target, &val_t, &ctx.type_env, true),

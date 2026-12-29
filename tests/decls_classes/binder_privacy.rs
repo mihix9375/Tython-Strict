@@ -25,7 +25,7 @@ fn test_bind_forward_recursive_and_duplicates()
     assert!(matches!(res.type_env.get("NodeList"), Some(TType::List(_))));
     assert!(matches!(res.type_env.get("Linkable"), Some(TType::Interface(_))));
     let node_ty = res.type_env.get("Node").unwrap();
-    assert_eq!(find_private_owner(node_ty, "secret", &res.type_env).as_deref(), Some("Node"));
+    assert_eq!(find_private_owner(node_ty, "secret", &res.type_env).map(|(_, n)| n).as_deref(), Some("Node"));
     assert_eq!(find_private_owner(node_ty, "val", &res.type_env), None);
     let (attrs, methods) = collect_class_members(node_ty, &res.type_env);
     assert!(attrs.contains_key("val") && methods.contains_key("__init__"));

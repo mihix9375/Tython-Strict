@@ -44,13 +44,13 @@ pub fn collect_class_members(ty: &TType, env: &TypeEnv) -> (HashMap<String, Fiel
     (b.attrs, b.methods)
 }
 
-/// Return the owning class name if `member` is private on `ty` or an ancestor, else `None`.
-pub fn find_private_owner(ty: &TType, member: &str, env: &TypeEnv) -> Option<String>
+/// Return `(owner_def_id, owner_name)` if `member` is private on `ty` or an ancestor, else `None`.
+pub fn find_private_owner(ty: &TType, member: &str, env: &TypeEnv) -> Option<(String, String)>
 {
     find_private_owner_c3(ty, member, env, true)
 }
 
-pub(crate) fn find_private_owner_in_bases(cls: &ClassType, member: &str, env: &TypeEnv) -> Option<String>
+pub(crate) fn find_private_owner_in_bases(cls: &ClassType, member: &str, env: &TypeEnv) -> Option<(String, String)>
 {
     find_private_owner_c3(&TType::Class(cls.clone()), member, env, false)
 }

@@ -13,7 +13,7 @@ fn collect_dc_rec(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, fields
 {
     let res = match ty { TType::TypeRef(_) | TType::GenericRef(_) => resolve_type(ty, env), _ => ty.clone() };
     let TType::Class(c) = res else { return; };
-    if !seen.insert(c.name.clone()) { return; }
+    if !seen.insert(c.def_id.clone()) { return; }
     if c.is_frozen { *frozen = true; }
     if !c.base_types.is_empty() { for bt in &c.base_types { collect_dc_rec(bt, env, seen, fields, frozen); } }
     else { for bn in &c.bases { collect_dc_rec(&TType::TypeRef(bn.clone()), env, seen, fields, frozen); } }
@@ -40,7 +40,7 @@ pub(crate) fn collect_dataclass_info(cls: &ClassType, env: &TypeEnv) -> (Vec<Par
 /// Refresh dataclass metadata flags from `env` while preserving generic `type_args` (`#235`).
 pub(crate) fn refresh_cls_for_order(cls: &ClassType, env: &TypeEnv) -> ClassType
 {
-    let Some(TType::Class(latest)) = env.get(&cls.name) else { return cls.clone(); };
+    let Some(TType::Class(latest)) = env.get(&cls.def_id).or_else(|| env.get(&cls.name).filter(|t| matches!(t, TType::Class(c) if c.def_id == cls.def_id))) else { return cls.clone(); };
     if cls.type_args.is_empty() && latest.type_params.is_empty() { return latest.clone(); }
     let mut out = cls.clone();
     out.is_dataclass = latest.is_dataclass;
@@ -56,9 +56,12 @@ pub(crate) fn refresh_class_bases(cls: &mut ClassType, env: &TypeEnv)
 {
     for bt in &mut cls.base_types
     {
-        let (name, args, is_gen_inst) = match bt { TType::Class(bc) => (bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()), _ => continue };
+        let (did, name, args, is_gen_inst) = match bt { TType::Class(bc) => (bc.def_id.clone(), bc.name.clone(), bc.type_args.clone(), !bc.type_args.is_empty()), _ => continue };
         if is_gen_inst || !args.is_empty() { continue; }
-        if let Some(TType::Class(latest)) = env.get(&name) { if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); } }
+        if let Some(TType::Class(latest)) = env.get(&did).or_else(|| env.get(&name).filter(|t| matches!(t, TType::Class(c) if c.def_id == did)))
+        {
+            if latest.type_params.is_empty() { *bt = TType::Class(latest.clone()); }
+        }
     }
 }
 
@@ -119,7 +122,7 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
     {
         check_dataclass_fields(stmt, &params, ctx);
         let mut init_params = Vec::with_capacity(params.len() + 1);
-        init_params.push(ParamType::new("self", TType::TypeRef(cls_t.name.clone()), false));
+        init_params.push(ParamType::new("self", TType::TypeRef(cls_t.def_id.clone()), false));
         init_params.extend(params);
         let init_fn = FuncType
         {

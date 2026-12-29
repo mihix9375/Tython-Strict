@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::analysis::decls::decl_bind::make_class_def_id;
 use crate::analysis::decls::sig::{has_dec_name, map_param_kind, prop_dec_target};
 use crate::analysis::modules::pyi::types::{expr_chain, resolve_pyi_type_node, strip_typing_prefix, type_node_base_name};
 use crate::analysis::scope::SymbolKind;
 use crate::syntax::ast::{Expr, ExprKind, InterfaceField, ParamNode, Stmt, StmtKind, SubscriptSlice, TypeNode};
+use crate::syntax::token::Span;
 use crate::types::subtyping::TypeEnv;
 use crate::types::typesys::{ClassType, FieldSpec, FuncType, InterfaceType, ParamType, PropertySpec, TType, TypedDictShape};
 
@@ -40,6 +42,7 @@ pub(super) fn resolve_pyi_func(
 pub(super) fn resolve_pyi_class(
     name: &str, type_params: &[String], bases: &[Expr], fields: &[InterfaceField],
     methods: &[Stmt], body: &[Stmt], decorators: &[Expr], type_env: &TypeEnv, known_tv: &BTreeSet<String>,
+    filename: &str, span: Span,
 ) -> (TType, SymbolKind)
 {
     let base_names: Vec<String> = bases.iter().map(base_expr_head).collect();
@@ -47,7 +50,8 @@ pub(super) fn resolve_pyi_class(
     let eff_tp = if !type_params.is_empty() { type_params.to_vec() } else { gen_tp };
     let mut tp_set = known_tv.clone();
     tp_set.extend(eff_tp.iter().cloned());
-    let self_ref = TType::TypeRef(name.to_string());
+    let def_id = make_class_def_id(filename, span, name);
+    let self_ref = TType::TypeRef(def_id.clone());
 
     if base_names.iter().any(|b| b == "TypedDict")
     {
@@ -94,7 +98,7 @@ pub(super) fn resolve_pyi_class(
     (
         TType::Class(ClassType
         {
-            name: name.to_string(), attrs, methods: resolved_methods, bases: kept, base_types,
+            def_id, name: name.to_string(), attrs, methods: resolved_methods, bases: kept, base_types,
             type_params: eff_tp, type_args: Vec::new(), private_methods: BTreeSet::new(), properties, static_methods,
             class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true,
         }),

@@ -121,24 +121,24 @@ fn unwrap_base(ty: &TType, env: &TypeEnv) -> TType
 }
 
 /// Validate every base expression of a `ClassDef` (`#7`).
-pub(crate) fn check_class_bases(cls_name: &str, bases: &[Expr], tp: &[String], ctx: &mut CheckContext)
+pub(crate) fn check_class_bases(cls_name: &str, cls_def_id: &str, bases: &[Expr], tp: &[String], ctx: &mut CheckContext)
 {
     let tp_set: BTreeSet<String> = tp.iter().cloned().collect();
     for b in bases
     {
         match &b.kind
         {
-            ExprKind::Name(id) => check_base_name(cls_name, id, b.span, ctx),
+            ExprKind::Name(id) => check_base_name(cls_name, cls_def_id, id, b.span, ctx),
             ExprKind::Attribute { .. } => if let Some(chain) = expr_chain(b)
             {
-                if !matches!(chain.as_str(), "typing.Generic" | "typing.Protocol") { check_dotted_base(cls_name, &chain, b.span, ctx); }
+                if !matches!(chain.as_str(), "typing.Generic" | "typing.Protocol") { check_dotted_base(cls_name, cls_def_id, &chain, b.span, ctx); }
             }
             else { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid base class expression"); },
             ExprKind::Subscript { value, slice } =>
             {
                 let Some(head) = expr_chain(value) else { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid generic base class"); continue; };
                 if matches!(head.as_str(), "Generic" | "typing.Generic") { continue; }
-                if head.contains('.') { check_dotted_base(cls_name, &head, b.span, ctx); } else { check_base_name(cls_name, &head, value.span, ctx); }
+                if head.contains('.') { check_dotted_base(cls_name, cls_def_id, &head, b.span, ctx); } else { check_base_name(cls_name, cls_def_id, &head, value.span, ctx); }
                 if let SubscriptSlice::Index(idx) = slice.as_ref()
                 {
                     let items = match &idx.kind { ExprKind::Tuple(vs) => vs.as_slice(), _ => std::slice::from_ref(idx.as_ref()) };
@@ -157,22 +157,24 @@ pub(crate) fn check_class_bases(cls_name: &str, bases: &[Expr], tp: &[String], c
     }
 }
 
-fn check_base_name(cls_name: &str, id: &str, span: Span, ctx: &mut CheckContext)
+fn check_base_name(cls_name: &str, cls_def_id: &str, id: &str, span: Span, ctx: &mut CheckContext)
 {
     if id == cls_name { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); return; }
     if matches!(id, "Generic" | "object") || EXCEPTION_NAMES.contains(&id) { return; }
+    if ctx.in_func && ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, id).is_none() && ctx.fn_local_decls.contains(id) { ctx.span_error(span, "TY202", format!("Local name '{id}' referenced before declaration")); return; }
     if let Some(sym) = ctx.scopes.lookup(ctx.scope, id)
     {
         if !ctx.runtime_defined.contains(id) && matches!(sym.kind, SymbolKind::Class | SymbolKind::Interface | SymbolKind::Func | SymbolKind::Import) { ctx.span_error(span, "TY202", format!("Base class '{id}' referenced before definition")); return; }
         let bt = unwrap_base(&sym.ty, &ctx.type_env);
-        if !matches!(bt, TType::Class(_) | TType::Interface(_) | TType::Unknown) { ctx.span_error(span, "TY204", format!("Invalid base class '{id}' of type '{}'", format_type(&bt))); }
+        if matches!(&bt, TType::Class(c) if c.def_id == cls_def_id) { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); }
+        else if !matches!(bt, TType::Class(_) | TType::Interface(_) | TType::Unknown) { ctx.span_error(span, "TY204", format!("Invalid base class '{id}' of type '{}'", format_type(&bt))); }
         return;
     }
     if lookup_builtin_value(id).is_some() { ctx.span_error(span, "TY204", format!("Cannot inherit from built-in '{id}'")); }
     else { ctx.span_error(span, "TY202", format!("Undeclared base class '{id}'")); }
 }
 
-fn check_dotted_base(cls_name: &str, chain: &str, span: Span, ctx: &mut CheckContext)
+fn check_dotted_base(cls_name: &str, cls_def_id: &str, chain: &str, span: Span, ctx: &mut CheckContext)
 {
     let parts: Vec<&str> = chain.split('.').collect();
     let Some(root) = parts.first() else { ctx.span_error(span, "TY202", format!("Undeclared base class '{chain}'")); return; };
@@ -190,6 +192,6 @@ fn check_dotted_base(cls_name: &str, chain: &str, span: Span, ctx: &mut CheckCon
         cur = resolve_type(nt, &ctx.type_env);
     }
     let base_t = unwrap_base(&cur, &ctx.type_env);
-    if matches!(&base_t, TType::Class(c) if c.name == cls_name) { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); }
+    if matches!(&base_t, TType::Class(c) if c.def_id == cls_def_id) { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); }
     else if !matches!(base_t, TType::Class(_) | TType::Interface(_) | TType::Unknown) { ctx.span_error(span, "TY204", format!("Invalid base class '{chain}'")); }
 }

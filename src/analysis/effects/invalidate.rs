@@ -23,14 +23,9 @@ use crate::types::typesys::TType;
 #[derive(Clone, Copy)]
 pub(crate) struct EffectEnv<'a>
 {
-    pub scopes: &'a ScopeTable,
-    pub scope: ScopeId,
-    pub fn_scope: ScopeId,
-    pub in_func: bool,
-    pub type_env: &'a TypeEnv,
-    pub expr_types: &'a HashMap<NodeId, TType>,
-    pub module_deps: &'a ModuleDeps,
-    pub closure_flow: &'a ClosureFlow,
+    pub filename: &'a str, pub scopes: &'a ScopeTable, pub scope: ScopeId, pub fn_scope: ScopeId, pub in_func: bool,
+    pub type_env: &'a TypeEnv, pub expr_types: &'a HashMap<NodeId, TType>,
+    pub module_deps: &'a ModuleDeps, pub closure_flow: &'a ClosureFlow,
     pub facts_for_lookup: Option<&'a NarrowFacts>,
 }
 
@@ -40,7 +35,7 @@ impl<'a> EffectEnv<'a>
     {
         Self
         {
-            scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func,
+            filename: &ctx.filename, scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func,
             type_env: &ctx.type_env, expr_types: &ctx.expr_types, module_deps: &ctx.module_deps,
             closure_flow: &ctx.closure_flow, facts_for_lookup: Some(&ctx.flow.facts),
         }
@@ -57,7 +52,7 @@ pub(super) fn split_ctx(ctx: &mut CheckContext) -> (EffectEnv<'_>, &mut FlowStat
 {
     let env = EffectEnv
     {
-        scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func,
+        filename: &ctx.filename, scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func,
         type_env: &ctx.type_env, expr_types: &ctx.expr_types, module_deps: &ctx.module_deps,
         closure_flow: &ctx.closure_flow, facts_for_lookup: None,
     };
@@ -104,7 +99,21 @@ pub(crate) fn invalidate_all_nl_gl(ctx: &mut CheckContext)
     record_writes(frames, dropped);
 }
 
-/// Invalidate `facts` for accessing a `@property` or dunder member (handling local-class `nonlocal` too!).
+fn is_cur_mod_cls(c: &crate::types::typesys::ClassType, filename: &str) -> bool
+{
+    let canon = crate::analysis::module_loader::real_file_path(Some(filename)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| filename.to_string());
+    c.def_id == c.name || c.def_id.starts_with(&format!("{canon}#"))
+}
+
+fn inval_all_nl_gl_facts(facts: &mut NarrowFacts, env: &EffectEnv<'_>) -> Vec<String>
+{
+    facts.clear_dict_keys(); facts.clear_excluded_int();
+    let mut dropped = apply_nl_inval(&[], &mut Vec::new(), &mut true, true, facts, env, &HashMap::new());
+    dropped.extend(apply_gl_inval(&[], true, facts, env));
+    dropped
+}
+
+/// Invalidate `facts` for accessing a `@property` or dunder member (local-class `nonlocal` & globals).
 pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut NarrowFacts, env: &EffectEnv<'_>) -> Vec<String>
 {
     let mut dropped = Vec::new();
@@ -115,20 +124,26 @@ pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut
             TType::Class(c) =>
             {
                 let key = format!("{}.{attr}", c.name);
-                if let Some(ws) = env.closure_flow.local_class_writers.get(&key) { dropped.extend(apply_writes(ws.clone(), facts, env.type_env)); }
-                match find_dep_key(&key, env.module_deps)
+                if env.closure_flow.local_classes.contains(&c.name) && is_cur_mod_cls(c, env.filename)
                 {
-                    Some(k) =>
-                    {
-                        facts.retain_dicts(|d| !reachable_deps(&k, env.module_deps, &|x| env.module_deps.fn_dict_mutators.contains(x) || x == d));
-                        if dep_may_mutate_any(&k, env.module_deps) { facts.clear_excluded_int(); }
-                        dropped.extend(apply_gl_inval(&[k], false, facts, env));
-                    }
-                    None if !env.closure_flow.local_classes.contains(&c.name) && is_fully_local_class(&c.name, env.module_deps) => {}
-                    None => { facts.clear_dict_keys(); facts.clear_excluded_int(); dropped.extend(apply_gl_inval(&[], true, facts, env)); }
+                    let has_cls_gl = env.module_deps.fn_global_writes.keys().any(|k| k.contains('.'));
+                    let (mut gl, mut all) = (Vec::new(), false);
+                    dropped.extend(apply_nl_inval(&[key.clone()], &mut gl, &mut all, has_cls_gl, facts, env, &HashMap::new()));
+                    dropped.extend(apply_gl_inval(&gl, all, facts, env));
+                    if all || !gl.is_empty() || env.closure_flow.local_class_writers.contains_key(&key) { facts.clear_dict_keys(); facts.clear_excluded_int(); }
                 }
+                else if is_cur_mod_cls(c, env.filename)
+                {
+                    match find_dep_key(&key, env.module_deps)
+                    {
+                        Some(k) => { facts.retain_dicts(|d| !reachable_deps(&k, env.module_deps, &|x| env.module_deps.fn_dict_mutators.contains(x) || x == d)); if dep_may_mutate_any(&k, env.module_deps) { facts.clear_excluded_int(); } dropped.extend(apply_gl_inval(&[k], false, facts, env)); }
+                        None if is_fully_local_class(&c.name, env.module_deps) => {}
+                        None => dropped.extend(inval_all_nl_gl_facts(facts, env)),
+                    }
+                }
+                else { dropped.extend(inval_all_nl_gl_facts(facts, env)); }
             }
-            TType::Interface(_) => { facts.clear_dict_keys(); facts.clear_excluded_int(); dropped.extend(apply_gl_inval(&[], true, facts, env)); }
+            TType::Interface(_) => dropped.extend(inval_all_nl_gl_facts(facts, env)),
             _ => {}
         }
         false

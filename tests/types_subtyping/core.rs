@@ -12,7 +12,7 @@ fn make_class(name: &str) -> ClassType
 {
     ClassType
     {
-        name: name.into(), attrs: vec![], methods: vec![], bases: vec![], base_types: vec![],
+        def_id: name.into(), name: name.into(), attrs: vec![], methods: vec![], bases: vec![], base_types: vec![],
         type_params: vec![], private_methods: BTreeSet::new(), properties: vec![],
         static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         type_args: vec![], is_dataclass: false, is_ordered: false, match_args: None,

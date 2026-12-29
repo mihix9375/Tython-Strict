@@ -13,9 +13,9 @@ use crate::analysis::builtins::EXCEPTION_NAMES;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::constraints::infer_orderable_tps;
 use crate::analysis::decls::dataclass::{is_dc_dec, synthesize_dataclass};
-use crate::analysis::decls::decl_bind::resolve_class_full;
-use crate::analysis::decls::decl_check::{check_class_body, check_class_body_immediate, check_class_header, check_func_body, check_func_header};
-use crate::analysis::decls::inherit_check::check_interface_def;
+use crate::analysis::decls::decl_bind::{make_class_def_id, resolve_class_full};
+use crate::analysis::decls::decl_check::{check_class_body, check_class_body_immediate, check_class_header_with_bases, check_func_body, check_func_header};
+use crate::analysis::decls::inherit_check::{check_class_bases, check_interface_def};
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::expr::runtime_checks::check_truthy;
 use crate::analysis::module_loader::ModuleLoader;
@@ -77,18 +77,22 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
         }
         StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private } =>
         {
+            let mut need_bases = true;
             if ctx.scopes.lookup_local(ctx.scope, name).is_none()
             {
-                let mut cls_t = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, Some(&ctx.dc_aliases));
+                let def_id = make_class_def_id(&ctx.filename, stmt.span, name);
+                check_class_bases(name, &def_id, bases, type_params, ctx);
+                need_bases = false;
+                let mut cls_t = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, stmt.span, Some(&ctx.dc_aliases));
                 let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
                 let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name: mn, .. } if mn == "__init__"));
                 synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
                 let ct = TType::Class(cls_t);
-                ctx.type_env.insert(name.clone(), ct.clone());
+                ctx.type_env.insert(def_id, ct.clone()); ctx.type_env.insert(name.clone(), ct.clone());
                 ctx.scopes.define(ctx.scope, Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));
             }
             if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
-            check_class_header(stmt, ctx); check_class_body_immediate(stmt, ctx, loader); check_class_body(stmt, ctx, loader);
+            check_class_header_with_bases(stmt, ctx, need_bases); check_class_body_immediate(stmt, ctx, loader); check_class_body(stmt, ctx, loader);
         }
         StmtKind::InterfaceDef { name, .. } => { if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); } check_interface_def(stmt, ctx); }
         StmtKind::TypeAlias { name, type_params, value, is_private } =>

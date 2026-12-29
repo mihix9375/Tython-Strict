@@ -71,11 +71,12 @@ pub fn exception_class_type(name: &str) -> TType
         ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(),
     };
     let bases = exception_parent(name).map(|b| vec![b.to_string()]).unwrap_or_default();
+    let base_types = exception_parent(name).into_iter().map(exception_class_type).collect();
     let args_fld = crate::types::typesys::FieldSpec::new("args", TType::Tuple { elems: vec![TType::Unknown], variadic: true }, true, false);
     TType::Class(ClassType
     {
-        name: name.to_string(), attrs: vec![args_fld], methods: vec![("__init__".to_string(), init)],
-        bases, base_types: Vec::new(), type_params: Vec::new(), type_args: Vec::new(), private_methods: BTreeSet::new(),
+        def_id: format!("builtin::{name}"), name: name.to_string(), attrs: vec![args_fld], methods: vec![("__init__".to_string(), init)],
+        bases, base_types, type_params: Vec::new(), type_args: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         is_dataclass: false, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true,
     })

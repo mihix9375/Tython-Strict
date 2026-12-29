@@ -11,6 +11,25 @@ fn name_in_scope(ctx: &TypeEmitContext<'_>, name: &str) -> bool
         || ctx.shape_defs.iter().any(|(n, _)| n == name)
 }
 
+fn ref_name_in_scope(ctx: &TypeEmitContext<'_>, name: &str) -> Option<String>
+{
+    let short = crate::types::display_type_ref(name);
+    if !name_in_scope(ctx, short) { return None; }
+    if crate::types::is_internal_type_key(name)
+    {
+        let local_t = ctx.type_env.get(short)?;
+        let same = match (local_t, ctx.type_env.get(name))
+        {
+            (TType::Class(a), Some(TType::Class(b))) => a.def_id == b.def_id,
+            (TType::TypeRef(r), _) => r == name,
+            (_, Some(other)) => local_t == other,
+            (_, None) => false,
+        };
+        if !same { return None; }
+    }
+    Some(short.to_string())
+}
+
 fn union_eq(a: &[TType], b: &[TType]) -> bool
 {
     a.len() == b.len() && a.iter().all(|x| b.contains(x)) && b.iter().all(|x| a.contains(x))
@@ -34,17 +53,19 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
             ctx.needed_typing.insert("Literal".into());
             Some(format!("{}[{}]", ctx.typing_sym("Literal"), py_repr_literal(v)))
         }
-        TType::TypeVar { name, .. } | TType::TypeRef(name) => name_in_scope(ctx, name).then(|| name.clone()),
+        TType::TypeVar { name, .. } => name_in_scope(ctx, name).then(|| name.clone()),
+        TType::TypeRef(name) => ref_name_in_scope(ctx, name),
         TType::GenericRef(b) =>
         {
-            if !name_in_scope(ctx, &b.0) { return None; }
+            let head = ref_name_in_scope(ctx, &b.0)?;
             let args: Option<Vec<String>> = b.1.iter().map(|a| elem_checked(ctx, a)).collect();
-            Some(format!("{}[{}]", b.0, args?.join(", ")))
+            Some(format!("{head}[{}]", args?.join(", ")))
         }
         TType::Interface(i) => name_in_scope(ctx, &i.name).then(|| i.name.clone()),
         TType::Class(c) =>
         {
             if !name_in_scope(ctx, &c.name) { return None; }
+            if matches!(ctx.type_env.get(&c.name), Some(TType::Class(sc)) if sc.def_id != c.def_id) { return None; }
             if c.type_args.is_empty() { Some(c.name.clone()) }
             else
             {

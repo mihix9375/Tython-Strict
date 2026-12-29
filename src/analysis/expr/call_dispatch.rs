@@ -17,11 +17,11 @@ pub(super) fn check_instance_call(
 {
     if let TType::Class(_) = inst_t
     {
-        if let Some(owner) = find_private_owner(inst_t, "__call__", &ctx.type_env)
+        if let Some((ow_id, ow_name)) = find_private_owner(inst_t, "__call__", &ctx.type_env)
         {
-            if ctx.in_class.as_deref() != Some(owner.as_str())
+            if ctx.in_class.as_deref() != Some(ow_id.as_str())
             {
-                ctx.expr_error(call, "TY211", format!("Member '__call__' is private to class '{owner}'"));
+                ctx.expr_error(call, "TY211", format!("Member '__call__' is private to class '{ow_name}'"));
             }
         }
     }
@@ -43,11 +43,11 @@ pub(super) fn check_class_call(
 ) -> TType
 {
     let cls_t = TType::Class(cls.clone());
-    if let Some(owner) = find_private_owner(&cls_t, "__init__", &ctx.type_env)
+    if let Some((ow_id, ow_name)) = find_private_owner(&cls_t, "__init__", &ctx.type_env)
     {
-        if ctx.in_class.as_deref() != Some(owner.as_str())
+        if ctx.in_class.as_deref() != Some(ow_id.as_str())
         {
-            ctx.expr_error(call, "TY211", format!("Member '__init__' is private to class '{owner}'"));
+            ctx.expr_error(call, "TY211", format!("Member '__init__' is private to class '{ow_name}'"));
         }
     }
     let (_, methods) = collect_class_members(&cls_t, &ctx.type_env);
@@ -78,7 +78,7 @@ fn finalize_class_type_args(ret_t: TType, cls: &ClassType, expected: Option<&TTy
     {
         flatten_union(&resolve_type(e, env)).into_iter().find_map(|m| match resolve_type(&m, env)
         {
-            TType::Class(ec) if ec.name == cls.name && ec.type_args.len() == cls.type_params.len() => Some(ec.type_args),
+            TType::Class(ec) if ec.def_id == cls.def_id && ec.type_args.len() == cls.type_params.len() => Some(ec.type_args),
             _ => None,
         })
     });

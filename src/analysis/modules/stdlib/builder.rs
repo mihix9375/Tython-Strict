@@ -21,7 +21,7 @@ pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, Func
 {
     ClassType
     {
-        name: name.to_string(), attrs, type_params: Vec::new(), type_args: Vec::new(),
+        def_id: format!("stdlib::{name}"), name: name.to_string(), attrs, type_params: Vec::new(), type_args: Vec::new(),
         methods: methods.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
         bases: Vec::new(), base_types: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
@@ -56,12 +56,17 @@ impl StubMod
     pub(super) fn ty(&mut self, n: &str, t: TType) { self.type_env.insert(n.into(), t); }
     pub(super) fn cls(&mut self, c: ClassType)
     {
-        let cn = c.name.clone(); let ct = TType::Class(c);
+        let (cid, cn) = (c.def_id.clone(), c.name.clone());
+        let ct = TType::Class(c);
+        self.type_env.insert(cid, ct.clone());
         self.type_env.insert(cn.clone(), ct.clone());
         self.symbols.insert(cn.clone(), Symbol::new(cn, TType::Type(Box::new(ct)), SymbolKind::Class, 1, 1, false));
     }
-    pub(super) fn build(self) -> ModuleExports
+    pub(super) fn build(mut self) -> ModuleExports
     {
+        let mod_uid = format!("stdlib:{}", self.name);
+        let mut sym_tys: Vec<&mut TType> = self.symbols.values_mut().map(|s| &mut s.ty).collect();
+        crate::types::unfold::qualify_exports(&mut sym_tys, &mut self.type_env, &mod_uid);
         ModuleExports { name: self.name.clone(), symbols: self.symbols, type_env: self.type_env, private_names: BTreeSet::new(), source_path: PathBuf::from(format!("<stdlib:{}>", self.name)), kind: ModuleKind::Pyi, diagnostics: Vec::new() }
     }
 }

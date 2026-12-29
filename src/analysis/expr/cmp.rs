@@ -46,9 +46,9 @@ fn can_order_op_inner(op: Option<CmpOp>, lt: &TType, rt: &TType, env: &TypeEnv, 
         (TType::Class(c1), TType::Class(c2)) =>
         {
             let (c1r, c2r) = (refresh_cls_for_order(c1, env), refresh_cls_for_order(c2, env));
-            if c1r.is_ordered && c1r.name == c2r.name
+            if c1r.is_ordered && c1r.def_id == c2r.def_id
             {
-                let pair_key = format!("{}:{:?}:{:?}", c1r.name, c1r.type_args, c2r.type_args);
+                let pair_key = format!("{}:{:?}:{:?}", c1r.def_id, c1r.type_args, c2r.type_args);
                 if !seen.insert(pair_key.clone()) { return true; }
                 let (mut f1s, mut f2s) = (Vec::new(), Vec::new());
                 collect_compared_dc_fields(&c1r, env, &mut BTreeSet::new(), &mut f1s);

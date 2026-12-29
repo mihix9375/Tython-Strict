@@ -18,19 +18,28 @@ use crate::analysis::stmt::ctrl_hoist::{bind_target, hoist_if_decls};
 use crate::analysis::stmt::try_with::widen_loop_facts;
 use crate::syntax::ast::{ExprKind, Stmt, StmtKind};
 
+fn restore_branch_env(saved: crate::types::subtyping::TypeEnv, ctx: &mut CheckContext)
+{
+    let kept: Vec<_> = ctx.type_env.iter().filter(|(k, _)| crate::types::is_internal_type_key(k) && !saved.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    ctx.type_env = saved;
+    for (k, v) in kept { ctx.type_env.insert(k, v); }
+}
+
 pub(super) fn run_branch(stmts: &[Stmt], facts: NarrowFacts, init_un: &HashSet<String>, base_un: &HashSet<String>, ctx: &mut CheckContext, loader: &mut ModuleLoader) -> FlowState
 {
-    let b_scope = ctx.child_scope();
+    let (b_scope, saved_env) = (ctx.child_scope(), ctx.type_env.clone());
     ctx.flow.unassigned = init_un.clone();
     let raw = ctx.with_facts_scope(b_scope, facts, |c| { check_block(stmts, c, loader); save_flow(c) });
+    restore_branch_env(saved_env, ctx);
     filter_flow_to_scope(raw, b_scope, base_un, ctx)
 }
 
 pub(super) fn run_branch_scoped(stmts: &[Stmt], facts: NarrowFacts, init_un: &HashSet<String>, base_un: &HashSet<String>, ctx: &mut CheckContext, loader: &mut ModuleLoader) -> (FlowState, ScopeId)
 {
-    let b_scope = ctx.child_scope();
+    let (b_scope, saved_env) = (ctx.child_scope(), ctx.type_env.clone());
     ctx.flow.unassigned = init_un.clone();
     let raw = ctx.with_facts_scope(b_scope, facts, |c| { check_block(stmts, c, loader); save_flow(c) });
+    restore_branch_env(saved_env, ctx);
     (filter_flow_to_scope(raw, b_scope, base_un, ctx), b_scope)
 }
 
@@ -112,9 +121,14 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
         if !changed && !un_changed { break; }
         loop_facts = widened; loop_un = next_un;
     }
-    let test_inv = invalidate_mutations(std::slice::from_ref(stmt), &[], &base.facts);
-    let mut post_facts = join_facts(&final_body_facts, &test_inv, ctx);
-    for (k, v) in final_body_facts.var_types_iter() { if final_written.contains(k) && post_facts.var_type(k).is_none() { post_facts.set_var_type(k.clone(), v.clone()); } }
+    let (mut tvars, mut tdicts) = (HashSet::new(), HashSet::new());
+    crate::analysis::flow::state::walk_expr_mutations(test, &mut tvars, &mut tdicts, true);
+    let mut test_inv = base.facts.clone();
+    for v in &tvars { test_inv.invalidate_var(v); }
+    for d in &tdicts { test_inv.remove_dict(d); }
+    crate::analysis::effects::invalidate_expr_effects(test, &mut test_inv, ctx);
+    let post_facts = join_facts(&final_body_facts, &test_inv, ctx);
+    let _ = final_written;
     let norm_un: HashSet<String> = base.unassigned.union(&final_un).cloned().collect();
     let norm = FlowState { facts: combine_facts(&post_facts, &exit_ef), unassigned: norm_un, fn_aliases: base.fn_aliases.clone() };
     ctx.flow = merge_loop_exits(norm, &final_breaks, orelse, &base.unassigned, matches!(test.kind, ExprKind::Bool(true)), ctx, loader);

@@ -14,7 +14,7 @@ fn bare_cls(name: &str, bases: &[&str]) -> ClassType
 {
     ClassType
     {
-        name: name.into(), attrs: vec![], methods: vec![],
+        def_id: name.into(), name: name.into(), attrs: vec![], methods: vec![],
         bases: bases.iter().map(|s| s.to_string()).collect(),
         base_types: vec![], type_params: vec![], private_methods: BTreeSet::new(),
         properties: vec![], static_methods: BTreeSet::new(), class_methods: BTreeSet::new(),

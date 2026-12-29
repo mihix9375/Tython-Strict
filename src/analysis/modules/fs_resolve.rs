@@ -143,7 +143,7 @@ pub(super) fn bind_typy_fallback(loader: &mut ModuleLoader, src: &str, filename:
         Ok(m) => m,
         Err(diags) => return ModuleExports { name: mod_name, symbols: HashMap::new(), type_env: HashMap::new(), private_names: BTreeSet::new(), source_path: resolved.to_path_buf(), kind: ModuleKind::Typy, diagnostics: diags },
     };
-    let bound = bind_module(&module, filename, loader, None);
+    let mut bound = bind_module(&module, filename, loader, None);
     let mut symbols = HashMap::new();
     if let Some(root_syms) = bound.scopes.symbols(bound.root_scope)
     {
@@ -153,5 +153,8 @@ pub(super) fn bind_typy_fallback(loader: &mut ModuleLoader, src: &str, filename:
             symbols.insert(k.clone(), Symbol::new(&s.name, ty, s.kind, s.line, s.col, s.is_private));
         }
     }
+    let mod_uid = real_file_path(Some(filename)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| filename.to_string());
+    let mut sym_tys: Vec<&mut TType> = symbols.values_mut().map(|s| &mut s.ty).collect();
+    crate::types::unfold::qualify_exports(&mut sym_tys, &mut bound.type_env, &mod_uid);
     ModuleExports { name: mod_name, symbols, type_env: bound.type_env, private_names: bound.private_names, source_path: resolved.to_path_buf(), kind: ModuleKind::Typy, diagnostics: bound.diagnostics }
 }

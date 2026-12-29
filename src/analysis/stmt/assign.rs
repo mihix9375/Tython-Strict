@@ -136,9 +136,9 @@ pub(super) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
     let Some(obj_t) = require_usable(&raw_obj, obj_expr, "mutate", ctx) else { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; };
     let (frozen, prop_opt) = inspect_class_attr(&obj_t, attr, &ctx.type_env, &mut BTreeSet::new());
     if frozen { ctx.expr_error(target, "TY204", format!("Cannot assign to field '{attr}' of frozen dataclass")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
-    if let Some((owner, prop)) = prop_opt
+    if let Some((ow_id, ow_name, prop)) = prop_opt
     {
-        if prop.is_private && ctx.in_class.as_deref() != Some(owner.as_str()) { ctx.expr_error(target, "TY211", format!("Member '{attr}' is private to class '{owner}'")); }
+        if prop.is_private && ctx.in_class.as_deref() != Some(ow_id.as_str()) { ctx.expr_error(target, "TY211", format!("Member '{attr}' is private to class '{ow_name}'")); }
         if !prop.has_setter { ctx.expr_error(target, "TY204", format!("Property '{attr}' has no setter")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
         let set_t = prop.setter_ty.as_ref().unwrap_or(&prop.ty);
         check_rhs_assign(rhs, op, &prop.ty, set_t, target, &format!("Property '{attr}'"), ctx);
