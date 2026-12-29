@@ -50,6 +50,7 @@ pub struct ScopeNode
 {
     pub parent: Option<ScopeId>,
     pub symbols: HashMap<String, Symbol>,
+    pub reported_undeclared: std::collections::HashSet<String>,
 }
 
 /// Flat arena of lexical scopes supporting parent-chain lookup and child creation.
@@ -63,7 +64,7 @@ impl ScopeTable
     pub fn child(&mut self, parent: ScopeId) -> ScopeId
     {
         let id = ScopeId(self.nodes.len());
-        self.nodes.push(ScopeNode { parent: Some(parent), symbols: HashMap::new() });
+        self.nodes.push(ScopeNode { parent: Some(parent), symbols: HashMap::new(), reported_undeclared: std::collections::HashSet::new() });
         id
     }
     pub fn define(&mut self, scope: ScopeId, sym: Symbol) -> bool
@@ -121,6 +122,21 @@ impl ScopeTable
     pub fn symbols(&self, scope: ScopeId) -> Option<&HashMap<String, Symbol>>
     {
         Some(&self.nodes.get(scope.0)?.symbols)
+    }
+    pub fn is_undeclared_reported(&self, scope: ScopeId, name: &str) -> bool
+    {
+        let mut cur = Some(scope);
+        while let Some(id) = cur
+        {
+            let Some(node) = self.nodes.get(id.0) else { return false; };
+            if node.reported_undeclared.contains(name) { return true; }
+            cur = node.parent;
+        }
+        false
+    }
+    pub fn mark_undeclared(&mut self, scope: ScopeId, name: &str)
+    {
+        if let Some(node) = self.nodes.get_mut(scope.0) { node.reported_undeclared.insert(name.to_string()); }
     }
 }
 

@@ -68,8 +68,8 @@ pub fn instantiate_generic(
         _ => Vec::new(),
     };
     if t_params.is_empty() { collect_type_vars(ty, &mut t_params); }
-    diagnostics.push(Diagnostic::error(
-        filename, span.line, span.col, "TY102",
+    diagnostics.push(Diagnostic::error_span(
+        filename, span, "TY102",
         format!("Type '{name}' expects {} type args, got {}", t_params.len(), args.len()),
     ));
     ty.clone()

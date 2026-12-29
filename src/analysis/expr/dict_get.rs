@@ -22,14 +22,14 @@ pub(crate) fn iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) ->
 {
     let raw = widen_literal(&resolve_type(ty, &ctx.type_env));
     if matches!(raw, TType::Never) { return TType::Never; }
-    let Some(res) = require_usable(&raw, expr, "iterate over", ctx) else { return TType::Unknown; };
+    let Some(res) = require_usable(&raw, expr, "iterate over", ctx) else { return TType::Never; };
     if let Some(elem) = iterable_elem(&res, &ctx.type_env)
     {
         crate::analysis::effects::invalidate_iter(&res, expr, false, ctx);
         return elem;
     }
     ctx.expr_error(expr, "TY204", format!("Type '{}' is not iterable", format_type(&res)));
-    TType::Unknown
+    TType::Never
 }
 
 /// Special-case `dict.get()`, `dict.pop()`, `Mapping.get()`, and `TypedDictShape.get()` on an already-evaluated `recv`.

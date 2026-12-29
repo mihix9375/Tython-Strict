@@ -87,20 +87,10 @@ impl CheckContext
         }
     }
 
-    pub fn error(&mut self, line: usize, col: usize, code: &str, message: impl Into<String>)
-    {
-        self.diagnostics.push(Diagnostic::error(&self.filename, line, col, code, message));
-    }
-
-    pub fn span_error(&mut self, span: Span, code: &str, message: impl Into<String>)
-    {
-        self.error(span.line, span.col, code, message);
-    }
-
-    pub fn expr_error(&mut self, expr: &Expr, code: &str, message: impl Into<String>)
-    {
-        self.span_error(expr.span, code, message);
-    }
+    pub fn error(&mut self, line: usize, col: usize, code: &str, message: impl Into<String>) { self.diagnostics.push(Diagnostic::error(&self.filename, line, col, code, message)); }
+    pub fn span_error(&mut self, span: Span, code: &str, message: impl Into<String>) { self.diagnostics.push(Diagnostic::error_span(&self.filename, span, code, message)); }
+    pub fn span_error_hint(&mut self, span: Span, code: &str, message: impl Into<String>, hint: impl Into<String>) { self.diagnostics.push(Diagnostic::error_span(&self.filename, span, code, message).with_hint(hint)); }
+    pub fn expr_error(&mut self, expr: &Expr, code: &str, message: impl Into<String>) { self.span_error(expr.span, code, message); }
 
     /// Look up a variable's narrowed type or declared symbol type.
     pub fn lookup_var(&self, name: &str) -> Option<TType>

@@ -8,7 +8,7 @@ use std::process::Command;
 use crate::analysis::checker::{check_source_with_loader, CheckResult};
 use crate::analysis::module_loader::ModuleLoader;
 use crate::codegen::emit_python;
-use crate::diagnostics::{Diagnostic, Severity};
+use crate::diagnostics::{DiagFormat, Diagnostic, Severity, SourceCache};
 
 use crate::util::python_cmd::find_python_command;
 
@@ -16,12 +16,28 @@ use super::_build_plan::plan_build;
 use super::_fs_run::{build_pythonpath, collect_typy_files, emit_run_deps, TempDirGuard};
 use super::_run_pkg::{emit_as_package, uses_relative_imports};
 
-/// Type-check all files with a shared `ModuleLoader` and print deduplicated errors to stderr.
+fn print_diag(diag: &Diagnostic, format: DiagFormat, cache: &mut SourceCache)
+{
+    match format
+    {
+        DiagFormat::Pretty => eprintln!("{}\n", diag.format_pretty(cache.get(&diag.file))),
+        DiagFormat::Short => eprintln!("{}", diag.format_short()),
+    }
+}
+
+/// Type-check all files with a shared `ModuleLoader` and print deduplicated errors in `Pretty` format.
 pub fn check_all(files: &[(PathBuf, Option<PathBuf>)]) -> Option<Vec<(PathBuf, Option<PathBuf>, CheckResult)>>
+{
+    check_all_with_format(files, DiagFormat::Pretty)
+}
+
+/// Type-check all files with a shared `ModuleLoader` and print deduplicated errors using `format`.
+pub fn check_all_with_format(files: &[(PathBuf, Option<PathBuf>)], format: DiagFormat) -> Option<Vec<(PathBuf, Option<PathBuf>, CheckResult)>>
 {
     let mut loader = ModuleLoader::default();
     let mut results = Vec::new();
     let mut seen_diags: HashSet<Diagnostic> = HashSet::new();
+    let mut cache = SourceCache::default();
     let mut has_errors = false;
 
     for (src_path, root_dir) in files
@@ -38,14 +54,16 @@ pub fn check_all(files: &[(PathBuf, Option<PathBuf>)]) -> Option<Vec<(PathBuf, O
                 eprintln!("error: failed to read {}", src_path.display());
                 return None;
             };
-            check_source_with_loader(&src, &src_path.to_string_lossy(), &mut loader)
+            let key = src_path.to_string_lossy().into_owned();
+            cache.preload(key.clone(), src.clone());
+            check_source_with_loader(&src, &key, &mut loader)
         };
         if !res.diagnostics.is_empty()
         {
             for diag in &res.diagnostics
             {
                 if diag.severity == Severity::Error { has_errors = true; }
-                if seen_diags.insert(diag.clone()) { eprintln!("{}", diag.format()); }
+                if seen_diags.insert(diag.clone()) { print_diag(diag, format, &mut cache); }
             }
         }
         results.push((src_path.clone(), root_dir.clone(), res));
@@ -53,26 +71,27 @@ pub fn check_all(files: &[(PathBuf, Option<PathBuf>)]) -> Option<Vec<(PathBuf, O
     if has_errors { None } else { Some(results) }
 }
 
-/// Execute `tython check <paths...>`.
-pub fn cmd_check(paths: &[String]) -> i32
+/// Execute `tython check [--format ...] <paths...>`.
+pub fn cmd_check(paths: &[String], format: DiagFormat) -> i32
 {
     let Some(files) = collect_typy_files(paths) else { return 1; };
-    let Some(checked) = check_all(&files) else { return 1; };
+    let Some(checked) = check_all_with_format(&files, format) else { return 1; };
     println!("Checked {} file(s): 0 errors", checked.len());
     0
 }
 
-/// Execute `tython build <paths...>`.
+/// Execute `tython build [--format ...] <paths...>`.
 pub fn cmd_build(
     paths: &[String],
     out_dir: Option<&str>,
     emit_stub: bool,
     standalone_runtime: bool,
     force: bool,
+    format: DiagFormat,
 ) -> i32
 {
     let Some(files) = collect_typy_files(paths) else { return 1; };
-    let Some(checked) = check_all(&files) else { return 1; };
+    let Some(checked) = check_all_with_format(&files, format) else { return 1; };
     let out_root = out_dir.map(PathBuf::from);
     let Ok(plan) = plan_build(&checked, out_root.as_deref(), emit_stub, standalone_runtime, force)
     else { return 1; };
@@ -97,8 +116,8 @@ pub fn cmd_build(
     0
 }
 
-/// Execute `tython run <file.typy> [-- <args...>]`.
-pub fn cmd_run(file_arg: &str, trailing: &[String]) -> i32
+/// Execute `tython run [--format ...] <file.typy> [-- <args...>]`.
+pub fn cmd_run(file_arg: &str, trailing: &[String], format: DiagFormat) -> i32
 {
     let src_path = PathBuf::from(file_arg);
     if !src_path.is_file() { eprintln!("error: file not found: {file_arg}"); return 1; }
@@ -111,11 +130,13 @@ pub fn cmd_run(file_arg: &str, trailing: &[String]) -> i32
     let res = check_source_with_loader(&src, file_arg, &mut loader);
     if !res.diagnostics.is_empty()
     {
+        let mut cache = SourceCache::default();
+        cache.preload(file_arg, src);
         let mut has_err = false;
         for diag in &res.diagnostics
         {
             if diag.severity == Severity::Error { has_err = true; }
-            eprintln!("{}", diag.format());
+            print_diag(diag, format, &mut cache);
         }
         if has_err { return 1; }
     }

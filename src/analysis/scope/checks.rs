@@ -15,11 +15,23 @@ pub(crate) fn check_not_const_rebind(name: &str, span: Span, ctx: &mut CheckCont
     {
         if !matches!(sym.kind, SymbolKind::Let | SymbolKind::Param)
         {
-            ctx.span_error(span, "TY203", format!("Cannot reassign/rebind constant or declaration '{name}'"));
+            let msg = format!("Cannot reassign/rebind constant or declaration '{name}'");
+            if sym.kind == SymbolKind::Const { ctx.span_error_hint(span, "TY203", msg, format!("help: declare '{name}' with `let` instead of `const` to make it mutable")); }
+            else { ctx.span_error(span, "TY203", msg); }
             return false;
         }
     }
     true
+}
+
+/// Report an undeclared variable once per function or module scope with a `let` declaration hint.
+pub(crate) fn report_undeclared_var(id: &str, op: Option<&str>, span: Span, ctx: &mut CheckContext)
+{
+    if ctx.scopes.is_undeclared_reported(ctx.scope, id) { return; }
+    ctx.scopes.mark_undeclared(if ctx.in_func { ctx.fn_scope } else { ctx.scope }, id);
+    let hint = if op.is_none() { format!("help: declare new variables with 'let' or 'const' (e.g. `let {id} = ...`)") }
+    else { format!("help: declare '{id}' with `let {id} = ...` before updating it") };
+    ctx.span_error_hint(span, "TY202", format!("Undeclared variable '{id}'"), hint);
 }
 
 /// Check `global x, ...`: target must exist in module root scope as `Let`.

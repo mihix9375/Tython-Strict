@@ -34,7 +34,7 @@ pub(super) fn check_instance_call(
     for a in args { check_expr(a, ctx, None); }
     for (_, kv) in keywords { check_expr(kv, ctx, None); }
     ctx.expr_error(call, "TY204", format!("Type '{}' is not callable", format_type(inst_t)));
-    TType::Unknown
+    TType::Never
 }
 
 pub(super) fn check_class_call(

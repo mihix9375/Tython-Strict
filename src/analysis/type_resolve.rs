@@ -114,7 +114,7 @@ fn resolve_named(
         let (k, v) = (resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None));
         if matches!(name, "dict" | "typing.Dict")
         {
-            if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); }
+            if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); }
             return TType::Dict(Box::new(k), Box::new(v));
         }
         return TType::Mapping(Box::new((k, v)));
@@ -179,7 +179,7 @@ fn resolve_unary_generic(
     let elem = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
     if matches!(name, "set" | "typing.Set") && !is_hashable(&elem, type_env)
     {
-        diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY204", format!("Set element type '{}' is not hashable", format_type(&elem))));
+        diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Set element type '{}' is not hashable", format_type(&elem))));
     }
     Some(match name
     {
@@ -194,4 +194,4 @@ fn resolve_unary_generic(
     })
 }
 
-fn err(diagnostics: &mut Vec<Diagnostic>, filename: &str, span: Span, msg: String) { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", msg)); }
+fn err(diagnostics: &mut Vec<Diagnostic>, filename: &str, span: Span, msg: String) { diagnostics.push(Diagnostic::error_span(filename, span, "TY102", msg)); }

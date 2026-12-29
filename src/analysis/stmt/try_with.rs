@@ -106,7 +106,7 @@ fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut C
 {
     let (enter_m, exit_m) = if is_async { ("__aenter__", "__aexit__") } else { ("__enter__", "__exit__") };
     if matches!(resolve_type(ctx_t, &ctx.type_env), TType::Never) { return TType::Never; }
-    let Some(res) = require_usable(ctx_t, expr, "use as a context manager", ctx) else { return TType::Unknown; };
+    let Some(res) = require_usable(ctx_t, expr, "use as a context manager", ctx) else { return TType::Never; };
     match &res
     {
         TType::Union(ms) => make_union(ms.iter().map(|m| check_context_manager(&resolve_type(m, &ctx.type_env), expr, is_async, ctx)).collect()),
@@ -121,10 +121,10 @@ fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut C
             else
             {
                 ctx.expr_error(expr, "TY204", format!("Type '{}' is not a valid context manager (missing {enter_m}/{exit_m})", format_type(&res)));
-                TType::Unknown
+                TType::Never
             }
         }
-        other => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not a context manager", format_type(other))); TType::Unknown }
+        other => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not a context manager", format_type(other))); TType::Never }
     }
 }
 

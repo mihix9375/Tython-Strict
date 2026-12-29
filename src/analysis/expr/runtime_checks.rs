@@ -14,7 +14,7 @@ pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckConte
 {
     let raw = widen_literal(&resolve_type(ty, &ctx.type_env));
     if matches!(raw, TType::Never) { return TType::Never; }
-    let Some(res) = require_usable(&raw, expr, "async-iterate over", ctx) else { return TType::Unknown; };
+    let Some(res) = require_usable(&raw, expr, "async-iterate over", ctx) else { return TType::Never; };
     if let TType::Union(ms) = res
     {
         return make_union(ms.iter().map(|m| async_iter_elem_type(m, expr, ctx)).collect());
@@ -25,7 +25,7 @@ pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckConte
         let Some(ai) = lookup_dunder(&res, "__aiter__", &ctx.type_env) else
         {
             ctx.expr_error(expr, "TY204", format!("Type '{}' is not an async iterable (missing __aiter__)", format_type(&res)));
-            return TType::Unknown;
+            return TType::Never;
         };
         let ret = resolve_type(&ai.ret, &ctx.type_env);
         if let TType::Iterator(e) | TType::Iterable(e) = ret { return *e; }
@@ -38,10 +38,10 @@ pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckConte
             }
         }
         ctx.expr_error(expr, "TY204", format!("Type '{}' __aiter__ must return an async iterator with __anext__", format_type(&res)));
-        return TType::Unknown;
+        return TType::Never;
     }
     ctx.expr_error(expr, "TY204", format!("Type '{}' is not an async iterable", format_type(&res)));
-    TType::Unknown
+    TType::Never
 }
 
 /// Validate `__bool__` or fallback `__len__` when a value is evaluated in boolean context (`#236`).

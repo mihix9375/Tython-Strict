@@ -106,7 +106,12 @@ fn dispatch_callee(
     ctx: &mut CheckContext, expected: Option<&TType>,
 ) -> TType
 {
-    if matches!(callee_t, TType::Never) { return TType::Never; }
+    if matches!(callee_t, TType::Never)
+    {
+        for a in args { check_expr(a, ctx, None); }
+        for (_, kv) in keywords { check_expr(kv, ctx, None); }
+        return TType::Never;
+    }
     if contains_unknown(callee_t, &ctx.type_env)
     {
         for a in args { check_expr(a, ctx, None); }
@@ -125,7 +130,7 @@ fn dispatch_callee(
         {
             TType::Class(cls) => check_class_call(&cls, call, args, keywords, ctx, expected),
             TType::Unknown => { for a in args { check_expr(a, ctx, None); } for (_, kv) in keywords { check_expr(kv, ctx, None); } TType::Unknown }
-            other => { ctx.expr_error(call, "TY204", format!("Type 'type[{}]' is not callable", format_type(&other))); TType::Unknown }
+            other => { ctx.expr_error(call, "TY204", format!("Type 'type[{}]' is not callable", format_type(&other))); TType::Never }
         },
         TType::Class(_) | TType::Interface(_) => check_instance_call(callee_t, call, args, keywords, ctx),
         TType::Func(fn_t) => check_func_args(fn_t, call, args, keywords, ctx),
@@ -135,7 +140,7 @@ fn dispatch_callee(
             for a in args { check_expr(a, ctx, None); }
             for (_, kv) in keywords { check_expr(kv, ctx, None); }
             ctx.expr_error(call, "TY204", format!("Type '{}' is not callable", format_type(callee_t)));
-            TType::Unknown
+            TType::Never
         }
     }
 }

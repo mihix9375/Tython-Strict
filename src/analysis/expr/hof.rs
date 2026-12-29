@@ -49,9 +49,9 @@ fn check_key_arg(kw_val: &Expr, elem: &TType, call_desc: &str, ctx: &mut CheckCo
     {
         TType::Primitive(Primitive::None) => elem.clone(),
         TType::Type(inner) => *inner,
-        TType::Unknown => { ctx.expr_error(kw_val, "TY205", format!("Cannot pass 'unknown' key to {call_desc}()")); TType::Unknown }
+        TType::Unknown => { ctx.expr_error(kw_val, "TY205", format!("Cannot pass 'unknown' key to {call_desc}()")); TType::Never }
         TType::Never => TType::Never,
-        other => { ctx.expr_error(kw_val, "TY204", format!("{call_desc}() key must be callable, got '{}'", format_type(&other))); TType::Unknown }
+        other => { ctx.expr_error(kw_val, "TY204", format!("{call_desc}() key must be callable, got '{}'", format_type(&other))); TType::Never }
     }
 }
 

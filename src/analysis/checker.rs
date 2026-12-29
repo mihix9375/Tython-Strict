@@ -129,6 +129,7 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
     let symbols = ctx.scopes.symbols(ctx.scope).cloned().unwrap_or_default();
     let mut private_names = bound.private_names;
     for (name, sym) in &symbols { if sym.is_private { private_names.insert(name.clone()); } }
+    ctx.diagnostics.sort_by(|a, b| (a.file != filename).cmp(&(b.file != filename)).then_with(|| a.file.cmp(&b.file)).then_with(|| a.line.cmp(&b.line)).then_with(|| a.col.cmp(&b.col)));
     let res = CheckResult
     {
         module, diagnostics: ctx.diagnostics, type_env: ctx.type_env, expr_types: ctx.expr_types,

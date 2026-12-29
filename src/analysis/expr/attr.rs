@@ -37,6 +37,7 @@ pub fn resolve_attribute(obj_t: &TType, attr: &str, err_node: &Expr, ctx: &mut C
     let res = resolve_type(obj_t, &ctx.type_env);
     match &res
     {
+        TType::Never => TType::Never,
         TType::Union(members) => make_union(members.iter().map(|m| resolve_attribute(m, attr, err_node, ctx)).collect()),
         TType::Module(m) =>
         {
@@ -54,7 +55,7 @@ pub fn resolve_attribute(obj_t: &TType, attr: &str, err_node: &Expr, ctx: &mut C
         _ =>
         {
             if let Some(method) = container_method(&widen_literal(&res), attr) { return method; }
-            ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(&res))); TType::Unknown
+            ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(&res))); TType::Never
         }
     }
 }
@@ -62,7 +63,7 @@ pub fn resolve_attribute(obj_t: &TType, attr: &str, err_node: &Expr, ctx: &mut C
 /// Type-check `super()` and `super(Cls, self)` calls (`#17`, `#104`).
 pub(crate) fn check_super_call(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
 {
-    let Some(cur_cls) = ctx.in_class.clone() else { for a in args { check_expr(a, ctx, None); } ctx.expr_error(call, "TY204", "super() can only be used inside a class method"); return TType::Unknown; };
+    let Some(cur_cls) = ctx.in_class.clone() else { for a in args { check_expr(a, ctx, None); } ctx.expr_error(call, "TY204", "super() can only be used inside a class method"); return TType::Never; };
     if args.is_empty() && (ctx.in_staticmethod || ctx.in_lambda) { ctx.expr_error(call, "TY204", format!("0-arg super() cannot be used inside {}", if ctx.in_lambda { "a lambda" } else { "a @staticmethod" })); return TType::Super(cur_cls); }
     if !keywords.is_empty() || (!args.is_empty() && args.len() != 2) { for a in args { check_expr(a, ctx, None); } ctx.expr_error(call, "TY204", "super() takes 0 or 2 positional arguments"); return TType::Super(cur_cls); }
     if args.len() == 2
@@ -76,7 +77,7 @@ pub(crate) fn check_super_call(call: &Expr, args: &[Expr], keywords: &[(Option<S
 
 fn lru_wrapper_attr(attr: &str, res: &TType, err_node: &Expr, ctx: &mut CheckContext) -> TType
 {
-    let ret = match attr { "cache_clear" => TType::none(), "cache_info" => cache_info_class(), "cache_parameters" => TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)), _ => { ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(res))); return TType::Unknown; } };
+    let ret = match attr { "cache_clear" => TType::none(), "cache_info" => cache_info_class(), "cache_parameters" => TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)), _ => { ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(res))); return TType::Never; } };
     TType::Func(FuncType { params: Vec::new(), ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
@@ -112,7 +113,7 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
     let TType::Class(c) = &inner_res else
     {
         ctx.expr_error(err_node, "TY204", format!("Type 'type[{}]' has no attribute '{attr}'", format_type(&inner_res)));
-        return TType::Unknown;
+        return TType::Never;
     };
     if check_priv(find_private_owner(&inner_res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(&inner_res, &ctx.type_env);
@@ -132,7 +133,7 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
         return unfold_self_ref(ty, &inner_res, &c.name);
     }
     ctx.expr_error(err_node, "TY204", format!("Type 'type[{}]' has no attribute '{attr}'", c.name));
-    TType::Unknown
+    TType::Never
 }
 
 fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::typesys::ClassType>, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> TType
@@ -142,7 +143,7 @@ fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::type
     if bundle.properties.contains_key(attr) { crate::analysis::dep_order::check_member_order(res, attr, err_node.span, ctx); crate::analysis::effects::invalidate_member(res, attr, ctx); }
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return if let Some(c) = cls { unfold_self_ref(ty, res, &c.name) } else { ty }; }
     ctx.expr_error(err_node, "TY204", format!("Type '{name}' has no attribute '{attr}'"));
-    TType::Unknown
+    TType::Never
 }
 
 fn resolve_super_attr(cls_id: &str, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> TType
@@ -151,14 +152,14 @@ fn resolve_super_attr(cls_id: &str, attr: &str, err_node: &Expr, ctx: &mut Check
     let Some(TType::Class(c)) = ctx.type_env.get(cls_id).cloned() else
     {
         ctx.expr_error(err_node, "TY204", format!("Unknown class '{cls_disp}' in super()"));
-        return TType::Unknown;
+        return TType::Never;
     };
     if check_priv(find_private_owner_in_bases(&c, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_base_bundle(&c, &ctx.type_env);
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return ty; }
     if attr == "__init__" { return TType::Func(FuncType { params: Vec::new(), ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }); }
     ctx.expr_error(err_node, "TY204", format!("'super[{cls_disp}]' has no attribute '{attr}'"));
-    TType::Unknown
+    TType::Never
 }
 
 /// Inspect a `ClassType` (or union/C3 hierarchy) for `is_frozen` and `@property` descriptor.
