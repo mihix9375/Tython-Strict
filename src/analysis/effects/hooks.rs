@@ -4,12 +4,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::stmt::assign_sub::aug_binop;
 use crate::analysis::expr::dunders::binop_dunders;
-use crate::analysis::dep_order::find_dep_key;
 use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::effects::catalog::visit_expr_implicit_dunders;
 use crate::analysis::effects::invalidate::{
     invalidate_all_nl_gl, invalidate_call, invalidate_dunders, invalidate_member_on_facts,
-    split_ctx, EffectEnv,
+    record_writes, split_ctx, EffectEnv,
 };
 use crate::analysis::effects::type_walk::{dict_var_may_alias, is_eager_builtin_iter_arg};
 use crate::analysis::flow::NarrowFacts;
@@ -87,16 +86,33 @@ pub(crate) fn invalidate_iter(ty: &TType, iter_expr: &Expr, is_async: bool, ctx:
     }
 }
 
-pub(crate) fn invalidate_cm_hook(recv_t: &TType, hook: &str, facts: &mut NarrowFacts, env: &EffectEnv<'_>)
+fn is_pure_stdlib_cm(c_name: &str, env: &EffectEnv<'_>) -> bool
+{
+    matches!(
+        c_name,
+        "TextIOWrapper" | "BufferedIOBase" | "StringIO" | "BytesIO" | "IOBase"
+            | "BufferedReader" | "BufferedWriter" | "Lock" | "RLock"
+            | "Semaphore" | "BoundedSemaphore" | "Condition" | "Connection"
+    ) && !env.module_deps.class_bases.contains_key(c_name) && !env.closure_flow.local_classes.contains(c_name)
+}
+
+pub(crate) fn invalidate_cm_hook(recv_t: &TType, hook: &str, facts: &mut NarrowFacts, env: &EffectEnv<'_>) -> Vec<String>
 {
     match resolve_type(recv_t, env.type_env)
     {
-        TType::Class(c) if find_dep_key(&format!("{}.{hook}", c.name), env.module_deps).is_some() =>
-            { invalidate_member_on_facts(&TType::Class(c), hook, facts, env); }
-        TType::Interface(_) => { invalidate_member_on_facts(recv_t, hook, facts, env); }
-        TType::Union(ms) => for m in ms { invalidate_cm_hook(&m, hook, facts, env); },
-        _ => {}
+        TType::Class(c) if !is_pure_stdlib_cm(&c.name, env) =>
+            invalidate_member_on_facts(&TType::Class(c), hook, facts, env),
+        TType::Interface(_) => invalidate_member_on_facts(recv_t, hook, facts, env),
+        TType::Union(ms) => ms.into_iter().flat_map(|m| invalidate_cm_hook(&m, hook, facts, env)).collect(),
+        _ => Vec::new(),
     }
+}
+
+pub(crate) fn invalidate_cm_enter(recv_t: &TType, hook: &str, ctx: &mut CheckContext)
+{
+    let (env, flow, frames) = split_ctx(ctx);
+    let dropped = invalidate_cm_hook(recv_t, hook, &mut flow.facts, &env);
+    record_writes(frames, dropped);
 }
 
 pub(crate) fn invalidate_decorator(dec: &Expr, ctx: &mut CheckContext)

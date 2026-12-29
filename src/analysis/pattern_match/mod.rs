@@ -28,6 +28,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     let mut remaining = resolve_type(&raw_subj, &ctx.type_env);
     let subj_name = match &subject.kind { ExprKind::Name(id) => Some(id.clone()), _ => None };
     let base_flow = save_flow(ctx);
+    let mut cur_flow = base_flow.clone();
     let mut non_term_flows: Vec<FlowState> = Vec::new();
     let mut int_cov = false;
 
@@ -35,7 +36,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     {
         let res = analyze_pattern(&case.pattern, &remaining, ctx);
         let case_scope = ctx.child_scope();
-        let mut arm_unassigned = base_flow.unassigned.clone();
+        let mut arm_unassigned = cur_flow.unassigned.clone();
         for (b_name, b_type) in &res.bindings
         {
             if check_not_const_rebind(b_name, case.pattern.span, ctx)
@@ -44,7 +45,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
                 ctx.scopes.define(case_scope, Symbol::new(b_name, b_type.clone(), SymbolKind::Let, case.span.line, case.span.col, false));
             }
         }
-        let mut arm_facts = base_flow.facts.clone();
+        let mut arm_facts = cur_flow.facts.clone();
         if let Some(ref sname) = subj_name
         {
             if !matches!(res.matched, TType::Never) { arm_facts.set_var_type(sname.clone(), res.matched.clone()); }
@@ -52,22 +53,43 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
             if int_cov { arm_facts.add_excluded_int(sname.clone()); }
         }
         ctx.flow.unassigned = arm_unassigned;
-        ctx.flow.fn_aliases = base_flow.fn_aliases.clone();
-        let arm_exit = ctx.with_facts_scope(case_scope, arm_facts, |c|
+        ctx.flow.fn_aliases = cur_flow.fn_aliases.clone();
+        let (post_guard_opt, arm_exit) = ctx.with_facts_scope(case_scope, arm_facts, |c|
         {
-            if let Some(guard) = &case.guard
+            let pg = if let Some(guard) = &case.guard
             {
                 check_expr(guard, c, None);
+                let snap = save_flow(c);
                 let (tf, _) = extract_narrowing_ctx(guard, c);
                 c.flow.facts = combine_facts(&c.flow.facts, &tf);
+                Some(snap)
             }
+            else { None };
             check_block(&case.body, c, loader);
-            save_flow(c)
+            (pg, save_flow(c))
         });
         let arm_term = block_terminates_with_never(&case.body, &ctx.exhausted_matches, &ctx.expr_types);
         if !arm_term
         {
-            non_term_flows.push(filter_flow_to_scope(arm_exit, case_scope, &base_flow.unassigned, ctx));
+            non_term_flows.push(filter_flow_to_scope(arm_exit, case_scope, &cur_flow.unassigned, ctx));
+        }
+        if let Some(pg_raw) = post_guard_opt
+        {
+            let mut pg = filter_flow_to_scope(pg_raw, case_scope, &cur_flow.unassigned, ctx);
+            if let Some(ref sname) = subj_name
+            {
+                if !matches!(res.matched, TType::Never) && pg.facts.var_type(sname) == Some(&res.matched)
+                {
+                    match cur_flow.facts.var_type(sname)
+                    {
+                        Some(prev) => pg.facts.set_var_type(sname.clone(), prev.clone()),
+                        None => pg.facts.remove_var_type(sname),
+                    }
+                }
+                for k in &res.dict_keys { if !cur_flow.facts.has_dict_key(sname, k) { pg.facts.remove_dict_key(sname, k); } }
+                if int_cov && !cur_flow.facts.is_excluded_int(sname) { pg.facts.remove_excluded_int(sname); }
+            }
+            cur_flow = join_flow(&cur_flow, &pg, ctx);
         }
         if case.guard.is_none()
         {
@@ -81,7 +103,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     if !exhausted
     {
         ctx.span_error(stmt.span, "TY210", format!("Non-exhaustive match; unhandled type: {}", format_type(&remaining)));
-        let mut fall = base_flow.clone();
+        let mut fall = cur_flow.clone();
         if let Some(ref sname) = subj_name
         {
             fall.facts.set_var_type(sname.clone(), remaining);
@@ -95,5 +117,5 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     {
         rest.iter().fold(first.clone(), |acc, f| join_flow(&acc, f, ctx))
     }
-    else { base_flow };
+    else { cur_flow };
 }

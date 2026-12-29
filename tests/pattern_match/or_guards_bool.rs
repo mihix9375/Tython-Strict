@@ -94,3 +94,50 @@ fn matrix_match_guard_class_mapping_sequence()
     );
     assert_ok_run("mat_map_seq", map_seq, &["6 hi:2"]);
 }
+
+#[test]
+fn matrix_match_guard_fallthrough_side_effects()
+{
+    let dict_guard = concat!(
+        "def f(d: dict[str, int]) -> int:\n",
+        "    if \"a\" in d:\n",
+        "        match 1:\n",
+        "            case 1 if d.pop(\"a\", 0) > 10:\n",
+        "                return 1\n",
+        "            case _:\n",
+        "                return d[\"a\"]\n",
+        "    return 0\n",
+    );
+    assert!(has_err(dict_guard, "TY207"), "{:?}", err_codes(dict_guard));
+
+    let global_guard = concat!(
+        "let gx: int | None = 1\n",
+        "def clear_false() -> bool:\n",
+        "    gx = None\n",
+        "    return False\n",
+        "def f() -> int:\n",
+        "    if gx is None:\n",
+        "        return 0\n",
+        "    match 1:\n",
+        "        case 1 if clear_false():\n",
+        "            return 1\n",
+        "        case _:\n",
+        "            return gx + 1\n",
+    );
+    assert!(has_err(global_guard, "TY206"), "{:?}", err_codes(global_guard));
+
+    let pure_guard = concat!(
+        "let gx: int | None = 1\n",
+        "def is_big(n: int) -> bool:\n",
+        "    return n > 10\n",
+        "def f(d: dict[str, int]) -> int:\n",
+        "    if gx is None or \"a\" not in d:\n",
+        "        return 0\n",
+        "    match gx:\n",
+        "        case int() if is_big(gx):\n",
+        "            return 1\n",
+        "        case _:\n",
+        "            return gx + d[\"a\"]\n",
+    );
+    assert!(err_codes(pure_guard).is_empty(), "{:?}", err_codes(pure_guard));
+}

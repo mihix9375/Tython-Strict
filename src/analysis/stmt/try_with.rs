@@ -4,8 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::analysis::builtins::lookup_builtin_value;
 use crate::analysis::check_ctx::CheckContext;
-use crate::analysis::dep_order::find_dep_key;
-use crate::analysis::effects::{invalidate_cm_hook, invalidate_member, invalidate_stmt_effects, EffectEnv};
+use crate::analysis::effects::{invalidate_cm_enter, invalidate_cm_hook, invalidate_stmt_effects, EffectEnv};
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::expr::guard::require_usable;
 use crate::analysis::flow::{filter_flow_to_scope, invalidate_mutations, join_facts, save_flow, FlowState};
@@ -117,7 +116,7 @@ fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut C
             if let (Some(em), true) = (methods.get(enter_m), methods.contains_key(exit_m))
             {
                 let raw_ret = (*em.ret).clone();
-                match (&res, &raw_ret) { (TType::Class(c), TType::TypeRef(r)) if r == &c.name => res, _ => raw_ret }
+                match &res { TType::Class(c) => crate::types::unfold::unfold_self_type(&raw_ret, &res, &c.name), _ => raw_ret }
             }
             else
             {
@@ -142,10 +141,7 @@ pub(super) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
         let ctx_t = resolve_type(&check_expr(&item.context, ctx, None), &ctx.type_env);
         let bind_t = check_context_manager(&ctx_t, &item.context, *is_async, ctx);
         let hook = if *is_async { "__aenter__" } else { "__enter__" };
-        if matches!(&ctx_t, TType::Interface(_)) || matches!(&ctx_t, TType::Class(c) if find_dep_key(&format!("{}.{hook}", c.name), &ctx.module_deps).is_some())
-        {
-            invalidate_member(&ctx_t, hook, ctx);
-        }
+        invalidate_cm_enter(&ctx_t, hook, ctx);
         with_facts = ctx.flow.facts.clone();
         cm_types.push(ctx_t);
         if let Some(ref tgt) = item.target
@@ -163,6 +159,8 @@ pub(super) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     invalidate_stmt_effects(body, &mut out_facts, ctx);
     out_facts.intersect_surviving(&filtered.facts);
     let eff_env = EffectEnv::from_ctx(ctx);
-    for ct in &cm_types { invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, &eff_env); }
+    let mut dropped = Vec::new();
+    for ct in &cm_types { dropped.extend(invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, &eff_env)); }
+    for v in dropped { for f in ctx.loop_frames.iter_mut() { f.written.insert(v.clone()); } }
     ctx.flow.facts = out_facts;
 }

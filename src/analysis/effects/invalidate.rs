@@ -64,7 +64,7 @@ pub(super) fn split_ctx(ctx: &mut CheckContext) -> (EffectEnv<'_>, &mut FlowStat
     (env, &mut ctx.flow, &mut ctx.loop_frames)
 }
 
-fn record_writes(frames: &mut [LoopFrame], dropped: Vec<String>)
+pub(super) fn record_writes(frames: &mut [LoopFrame], dropped: Vec<String>)
 {
     for v in dropped { for f in frames.iter_mut() { f.written.insert(v.clone()); } }
 }
@@ -124,7 +124,7 @@ pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut
                         if dep_may_mutate_any(&k, env.module_deps) { facts.clear_excluded_int(); }
                         dropped.extend(apply_gl_inval(&[k], false, facts, env));
                     }
-                    None if is_fully_local_class(&c.name, env.module_deps) => {}
+                    None if !env.closure_flow.local_classes.contains(&c.name) && is_fully_local_class(&c.name, env.module_deps) => {}
                     None => { facts.clear_dict_keys(); facts.clear_excluded_int(); dropped.extend(apply_gl_inval(&[], true, facts, env)); }
                 }
             }

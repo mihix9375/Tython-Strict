@@ -20,11 +20,13 @@ fn resolve_alias<'a>(aliases: &'a HashMap<String, String>, mut name: &'a str) ->
     name
 }
 
+fn is_top_local_cls(name: &str, env: &EffectEnv<'_>) -> bool { !env.closure_flow.local_classes.contains(name) && is_fully_local_class(name, env.module_deps) }
+
 fn type_has_mut_dunder(t: &TType, dunders: &[&str], env: &EffectEnv<'_>) -> bool
 {
     visit_nested_nominal(t, env.type_env, 0, &mut |nom| match nom
     {
-        TType::Class(c) => { let b = collect_class_bundle(nom, env.type_env); dunders.iter().any(|d| b.methods.contains_key(*d) && (env.closure_flow.local_class_writers.contains_key(&format!("{}.{d}", c.name)) || find_dep_key(&format!("{}.{d}", c.name), env.module_deps).map_or(!is_fully_local_class(&c.name, env.module_deps), |k| dep_may_mutate_any(&k, env.module_deps)))) }
+        TType::Class(c) => { let b = collect_class_bundle(nom, env.type_env); dunders.iter().any(|d| b.methods.contains_key(*d) && (env.closure_flow.local_class_writers.contains_key(&format!("{}.{d}", c.name)) || find_dep_key(&format!("{}.{d}", c.name), env.module_deps).map_or(!is_top_local_cls(&c.name, env), |k| dep_may_mutate_any(&k, env.module_deps)))) }
         TType::Interface(_) => true,
         _ => false,
     })
@@ -105,7 +107,7 @@ pub(super) fn call_may_mutate_dict_env(func: &Expr, args: &[Expr], keywords: &[(
         if let TType::Class(cls) = resolve_type(&inner, env.type_env)
         {
             for h in ["__init__", "__post_init__"] { if let Some(k) = find_dep_key(&format!("{}.{h}", cls.name), env.module_deps) { if dep_reaches_dict(&k, dname, env.module_deps) { return true; } } }
-            return !is_fully_local_class(&cls.name, env.module_deps);
+            return !is_top_local_cls(&cls.name, env);
         }
     }
     true
@@ -120,7 +122,7 @@ fn handle_sym_ref(n: &str, has_cls_gl: bool, gl: &mut Vec<String>, all: &mut boo
     {
         if let TType::Class(cls) = resolve_type(&inner, env.type_env)
         {
-            if is_local || !is_fully_local_class(&cls.name, env.module_deps) { *all = true; }
+            if is_local || !is_top_local_cls(&cls.name, env) { *all = true; }
             else { for h in ["__init__", "__post_init__"] { if let Some(k) = find_dep_key(&format!("{}.{h}", cls.name), env.module_deps) { gl.push(k); } } }
             return;
         }

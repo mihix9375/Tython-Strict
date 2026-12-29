@@ -63,6 +63,10 @@ impl NarrowFacts
         self.dict_keys.entry(dict.into()).or_default().extend(keys);
     }
     pub fn remove_dict(&mut self, dict: &str) { self.dict_keys.remove(dict); }
+    pub fn remove_dict_key(&mut self, dict: &str, key: &str)
+    {
+        if let Some(ks) = self.dict_keys.get_mut(dict) { ks.remove(key); if ks.is_empty() { self.dict_keys.remove(dict); } }
+    }
     pub fn retain_dicts(&mut self, mut keep: impl FnMut(&str) -> bool) { self.dict_keys.retain(|d, _| keep(d)); }
     pub fn clear_dict_keys(&mut self) { self.dict_keys.clear(); }
 

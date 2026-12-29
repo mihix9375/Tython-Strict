@@ -28,11 +28,7 @@ fn unfold_self_ref(ty: TType, recv: &TType, cls_name: &str) -> TType
             mapped = substitute_type_vars(&mapped, &m);
         }
     }
-    match ty
-    {
-        TType::Func(mut f) => { if matches!(f.ret.as_ref(), TType::TypeRef(r) if r == cls_name) { f.ret = Box::new(mapped); } TType::Func(f) }
-        other => other,
-    }
+    crate::types::unfold::unfold_self_type(&ty, &mapped, cls_name)
 }
 
 /// Resolve attribute or method access on a non-`None`, non-`unknown` `TType`.

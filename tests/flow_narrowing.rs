@@ -1,6 +1,8 @@
 //! Mechanism test suite: control-flow narrowing, definite assignment, `del`, effects, and invalidation matrix.
 
 mod common;
+#[path = "flow_narrowing/audit_matrix.rs"]
+mod audit_matrix;
 #[path = "flow_narrowing/core.rs"]
 mod core;
 #[path = "flow_narrowing/effect_matrix.rs"]

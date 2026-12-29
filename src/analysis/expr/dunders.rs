@@ -42,11 +42,7 @@ fn aug_dunder_name(op: BinOp) -> &'static str
 
 fn unfold_ret(ret: TType, recv: &TType) -> TType
 {
-    match (recv, &ret)
-    {
-        (TType::Class(c), TType::TypeRef(r)) if r == &c.name => recv.clone(),
-        _ => ret,
-    }
+    match recv { TType::Class(c) => crate::types::unfold::unfold_self_type(&ret, recv, &c.name), _ => ret }
 }
 
 pub(crate) fn lookup_dunder(ty: &TType, name: &str, env: &TypeEnv) -> Option<FuncType>

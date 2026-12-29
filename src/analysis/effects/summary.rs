@@ -37,6 +37,7 @@ pub(crate) struct ClosureFlow
     pub nested_calls: HashMap<String, HashSet<String>>,
     pub closure_reads: HashMap<String, HashSet<String>>,
     pub local_class_writers: HashMap<String, HashMap<String, WriteValKind>>,
+    pub local_classes: HashSet<String>,
 }
 
 impl ClosureFlow
@@ -94,15 +95,8 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<S
             }
             StmtKind::ClassDef { name: cls, methods, body, .. } =>
             {
-                for m in methods
-                {
-                    if let StmtKind::FuncDef { name: mn, params, body: mb, .. } = &m.kind
-                    {
-                        let (writes, _, _) = scan_fn_summary(params, mb, outer, globals);
-                        if !writes.is_empty() { let ent = cf.local_class_writers.entry(format!("{cls}.{mn}")).or_default(); for (k, v) in writes { merge_write_kind(ent, k, v); } }
-                        scan_nested_defs(mb, outer, globals, cf);
-                    }
-                }
+                cf.local_classes.insert(cls.clone());
+                for m in methods { if let StmtKind::FuncDef { name: mn, params, body: mb, .. } = &m.kind { let (ws, _, _) = scan_fn_summary(params, mb, outer, globals); if !ws.is_empty() { let ent = cf.local_class_writers.entry(format!("{cls}.{mn}")).or_default(); for (k, v) in ws { merge_write_kind(ent, k, v); } } scan_nested_defs(mb, outer, globals, cf); } }
                 scan_nested_defs(body, outer, globals, cf);
             }
             _ => for_each_stmt_block(s, false, &mut |blk| scan_nested_defs(blk, outer, globals, cf)),
