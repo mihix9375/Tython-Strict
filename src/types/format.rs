@@ -1,6 +1,6 @@
 //! Human-readable formatting for Tython static types.
 
-use crate::types::typesys::{LiteralVal, Primitive, TType};
+use crate::types::typesys::{display_type_ref, LiteralVal, Primitive, TType};
 
 /// Format a `TType` into a concise human-readable diagnostic string.
 pub fn format_type(ty: &TType) -> String
@@ -26,8 +26,9 @@ pub fn format_type(ty: &TType) -> String
             LiteralVal::Str(s) => format!("Literal[{s:?}]"),
             LiteralVal::Bytes(b) => format!("Literal[b{b:?}]"),
         },
-        TType::TypeVar { name, .. } | TType::TypeRef(name) => name.clone(),
-        TType::GenericRef(b) => format!("{}[{}]", b.0, b.1.iter().map(format_type).collect::<Vec<_>>().join(", ")),
+        TType::TypeVar { name, .. } => name.clone(),
+        TType::TypeRef(name) => display_type_ref(name).to_string(),
+        TType::GenericRef(b) => format!("{}[{}]", display_type_ref(&b.0), b.1.iter().map(format_type).collect::<Vec<_>>().join(", ")),
         TType::List(e) => format!("list[{}]", format_type(e)),
         TType::Set(e) => format!("set[{}]", format_type(e)),
         TType::Sequence(e) => format!("Sequence[{}]", format_type(e)),
@@ -75,6 +76,6 @@ pub fn format_type(ty: &TType) -> String
             else { format!("{}[{}]", c.name, c.type_args.iter().map(format_type).collect::<Vec<_>>().join(", ")) }
         }
         TType::Module(m) => format!("module {:?}", m.name),
-        TType::Super(name) => format!("super[{name}]"),
+        TType::Super(name) => format!("super[{}]", display_type_ref(name)),
     }
 }

@@ -77,6 +77,18 @@ impl TType
     pub fn none() -> Self { Self::Primitive(Primitive::None) }
 }
 
+/// Return `true` if `key` is an internal canonical type key (`file#line:col:Name` or `ns::Name`).
+pub fn is_internal_type_key(key: &str) -> bool { key.contains('#') || key.contains("::") }
+
+/// Strip internal canonical prefix from a type key for human-readable diagnostics.
+pub fn display_type_ref(raw: &str) -> &str
+{
+    if !is_internal_type_key(raw) { return raw; }
+    raw.rsplit_once("::").map(|(_, n)| n)
+        .or_else(|| raw.rsplit_once('#').and_then(|(_, rest)| rest.rsplit_once(':').map(|(_, n)| n)))
+        .unwrap_or(raw)
+}
+
 /// Construct a normalized union, flattening nested unions and dropping `Never`.
 pub fn make_union(items: Vec<TType>) -> TType
 {

@@ -41,7 +41,7 @@ pub(super) fn check_sum_dunder(elem: &TType, start_t: Option<&TType>, arg_expr: 
     }
     crate::analysis::effects::invalidate_dunders(elem, &["__add__", "__radd__"], ctx);
     let ret = *add_m.ret;
-    Some(match (elem, &ret) { (TType::Class(c), TType::TypeRef(r)) if r == &c.name => elem.clone(), _ => ret })
+    Some(match (elem, &ret) { (TType::Class(c), TType::TypeRef(r)) if r == &c.name || r == &c.def_id => elem.clone(), _ => ret })
 }
 
 /// Resolve `open()` return type from literal/const/dynamic `mode` (`#207`).

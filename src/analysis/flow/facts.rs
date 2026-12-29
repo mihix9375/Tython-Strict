@@ -14,6 +14,7 @@ pub struct NarrowFacts
     pub(super) var_types: HashMap<String, TType>,
     pub(super) dict_keys: HashMap<String, BTreeSet<String>>,
     pub(super) excluded_int: BTreeSet<String>,
+    pub(super) watched_clean: BTreeSet<String>,
 }
 
 /// Return an empty `NarrowFacts` instance.
@@ -47,6 +48,8 @@ impl NarrowFacts
     pub fn add_excluded_int(&mut self, name: impl Into<String>) { self.excluded_int.insert(name.into()); }
     pub fn remove_excluded_int(&mut self, name: &str) { self.excluded_int.remove(name); }
     pub fn clear_excluded_int(&mut self) { self.excluded_int.clear(); }
+    pub fn mark_clean(&mut self, name: impl Into<String>) { self.watched_clean.insert(name.into()); }
+    pub fn take_clean(&mut self, name: &str) -> bool { self.watched_clean.remove(name) }
 
     pub fn has_dict_key(&self, dict: &str, key: &str) -> bool
     {
@@ -76,12 +79,13 @@ impl NarrowFacts
         excluded_int: BTreeSet<String>,
     ) -> Self
     {
-        Self { var_types, dict_keys, excluded_int }
+        Self { var_types, dict_keys, excluded_int, watched_clean: BTreeSet::new() }
     }
 
     /// Atomically remove all facts referencing `name` (including `"name:{name}"` dict-key tokens).
     pub fn invalidate_var(&mut self, name: &str)
     {
+        self.watched_clean.remove(name);
         self.var_types.remove(name);
         self.dict_keys.remove(name);
         self.excluded_int.remove(name);
@@ -94,6 +98,7 @@ impl NarrowFacts
     /// Returns `true` if `name`'s narrowed type or `excluded_int` fact was invalidated.
     pub(crate) fn apply_outer_write(&mut self, name: &str, kind: WriteValKind, env: &TypeEnv) -> bool
     {
+        self.watched_clean.remove(name);
         let token = format!("name:{name}");
         self.dict_keys.retain(|_, ks| { ks.remove(&token); !ks.is_empty() });
         let keep = match kind

@@ -16,19 +16,19 @@ use crate::types::typesys::{make_union, Primitive, TType};
 
 fn check_pattern_attr_privacy(cls_t: &TType, attr: &str, span: Span, ctx: &mut CheckContext)
 {
-    if let Some(owner) = find_private_owner(cls_t, attr, &ctx.type_env)
+    if let Some((ow_id, ow_name)) = find_private_owner(cls_t, attr, &ctx.type_env)
     {
-        if ctx.in_class.as_deref() != Some(owner.as_str())
+        if ctx.in_class.as_deref() != Some(ow_id.as_str())
         {
-            ctx.span_error(span, "TY211", format!("Member '{attr}' is private to class '{owner}'"));
+            ctx.span_error(span, "TY211", format!("Member '{attr}' is private to class '{ow_name}'"));
             return;
         }
     }
-    if let (_, Some((owner, prop))) = inspect_class_attr(cls_t, attr, &ctx.type_env, &mut BTreeSet::new())
+    if let (_, Some((ow_id, ow_name, prop))) = inspect_class_attr(cls_t, attr, &ctx.type_env, &mut BTreeSet::new())
     {
-        if prop.is_private && ctx.in_class.as_deref() != Some(owner.as_str())
+        if prop.is_private && ctx.in_class.as_deref() != Some(ow_id.as_str())
         {
-            ctx.span_error(span, "TY211", format!("Member '{attr}' is private to class '{owner}'"));
+            ctx.span_error(span, "TY211", format!("Member '{attr}' is private to class '{ow_name}'"));
         }
     }
 }
@@ -100,7 +100,7 @@ pub(crate) fn match_class(
         for (attr, sub_p) in kwd_attrs.iter().zip(kwd_patterns.iter())
         {
             check_pattern_attr_privacy(&cls_t, attr, sub_p.span, ctx);
-            let prop_ty = inspect_class_attr(&cls_t, attr, &ctx.type_env, &mut BTreeSet::new()).1.map(|(_, p)| p.ty);
+            let prop_ty = inspect_class_attr(&cls_t, attr, &ctx.type_env, &mut BTreeSet::new()).1.map(|(_, _, p)| p.ty);
             let ft = if let Some(a) = attrs.get(attr)
             {
                 if a.required { a.ty.clone() } else { make_union(vec![a.ty.clone(), TType::none()]) }

@@ -17,7 +17,9 @@ pub(crate) fn unify_tv(
     locked: &mut HashSet<String>, in_invariant: bool, env: &TypeEnv,
 )
 {
-    match (pat, arg)
+    let pat_r = if matches!(pat, TType::TypeVar { .. }) { pat.clone() } else { resolve_type(pat, env) };
+    let arg_r = resolve_type(arg, env);
+    match (&pat_r, &arg_r)
     {
         (TType::TypeVar { name, .. }, _) =>
         {
@@ -34,15 +36,15 @@ pub(crate) fn unify_tv(
         (TType::Sequence(pe), ae) => if let Some(se) = crate::types::protocols::sequence_elem(ae, env) { unify_tv(pe, &se, mapping, locked, false, env); },
         (TType::Mapping(pkv), ae) => if let Some((ak, av)) = crate::types::protocols::mapping_kv(ae, env) { unify_tv(&pkv.0, &ak, mapping, locked, false, env); unify_tv(&pkv.1, &av, mapping, locked, false, env); },
         (TType::Iterable(pe), ae) => if let Some(ie) = crate::types::protocols::iterable_elem(ae, env) { unify_tv(pe, &ie, mapping, locked, in_invariant, env); },
-        (TType::GenericRef(pb), TType::Class(ac)) if pb.0 == ac.name && pb.1.len() == ac.type_args.len() =>
+        (TType::GenericRef(pb), TType::Class(ac)) if (pb.0 == ac.def_id || pb.0 == ac.name) && pb.1.len() == ac.type_args.len() =>
         {
             for (p, a) in pb.1.iter().zip(ac.type_args.iter()) { unify_tv(p, a, mapping, locked, true, env); }
         }
-        (TType::Class(pc), TType::Class(ac)) if pc.name == ac.name && pc.type_args.len() == ac.type_args.len() =>
+        (TType::Class(pc), TType::Class(ac)) if pc.def_id == ac.def_id && pc.type_args.len() == ac.type_args.len() =>
         {
             for (p, a) in pc.type_args.iter().zip(ac.type_args.iter()) { unify_tv(p, a, mapping, locked, true, env); }
         }
-        (TType::Class(pc), TType::GenericRef(ab)) if pc.name == ab.0 && pc.type_args.len() == ab.1.len() =>
+        (TType::Class(pc), TType::GenericRef(ab)) if (pc.def_id == ab.0 || pc.name == ab.0) && pc.type_args.len() == ab.1.len() =>
         {
             for (p, a) in pc.type_args.iter().zip(ab.1.iter()) { unify_tv(p, a, mapping, locked, true, env); }
         }

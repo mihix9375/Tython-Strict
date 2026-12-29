@@ -36,12 +36,15 @@ pub struct CheckResult
 /// Callback used by `ModuleLoader` to fully type-check `.typy` dependencies.
 pub fn check_typy_dep(src: &str, filename: &str, loader: &mut ModuleLoader) -> ModuleExports
 {
-    let res = check_source_with_loader(src, filename, loader);
-    let symbols = res.symbols.iter().map(|(k, s)|
+    let mut res = check_source_with_loader(src, filename, loader);
+    let mut symbols: HashMap<String, Symbol> = res.symbols.iter().map(|(k, s)|
     {
         let ty = match &s.ty { TType::Func(fn_t) => TType::Func(resolve_func_refs(fn_t, &res.type_env)), other => other.clone() };
         (k.clone(), Symbol::new(&s.name, ty, s.kind, s.line, s.col, s.is_private))
     }).collect();
+    let mod_uid = real_file_path(Some(filename)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| filename.to_string());
+    let mut sym_tys: Vec<&mut TType> = symbols.values_mut().map(|s| &mut s.ty).collect();
+    crate::types::unfold::qualify_exports(&mut sym_tys, &mut res.type_env, &mod_uid);
     let mod_name = Path::new(filename).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     ModuleExports
     {
@@ -145,7 +148,9 @@ fn register_dataclasses(module: &ModuleNode, ctx: &mut CheckContext)
         if let Some(TType::Class(mut cls_t)) = ctx.type_env.get(name).cloned()
         {
             synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
+            let did = cls_t.def_id.clone();
             let ct = TType::Class(cls_t);
+            ctx.type_env.insert(did, ct.clone());
             ctx.type_env.insert(name.clone(), ct.clone());
             ctx.scopes.redefine(ctx.scope, Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));
         }

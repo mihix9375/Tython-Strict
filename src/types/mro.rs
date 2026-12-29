@@ -17,25 +17,28 @@ pub struct MemberBundle
     pub private_methods: BTreeSet<String>,
 }
 
-fn direct_base_entries(cls: &ClassType, env: &TypeEnv) -> Vec<(String, Option<ClassType>)>
+fn direct_base_entries(cls: &ClassType, env: &TypeEnv) -> Vec<(String, String, Option<ClassType>)>
 {
     let mut out = Vec::new();
-    if !cls.bases.is_empty()
+    if !cls.base_types.is_empty()
     {
-        for bn in &cls.bases
+        for bt in &cls.base_types
         {
-            if bn == "Generic" { continue; }
-            if bn == "object" { out.push(("object".to_string(), None)); continue; }
-            let tail = bn.rsplit('.').next().unwrap_or(bn.as_str());
-            let bc = cls.base_types.iter().find_map(|bt| match resolve_type(bt, env) { TType::Class(c) if c.name == *bn || c.name == tail => Some(c), _ => None })
-                .or_else(|| match resolve_type(&TType::TypeRef(bn.clone()), env) { TType::Class(c) => Some(c), _ => None });
-            if let Some(c) = bc { out.push((c.name.clone(), Some(c))); }
+            if let TType::Class(bc) = resolve_type(bt, env)
+            {
+                if bc.name == "Generic" { continue; }
+                let opt = (bc.name != "object").then(|| bc.clone());
+                out.push((bc.def_id, bc.name, opt));
+            }
+            else if matches!(bt, TType::TypeRef(n) if n == "object") { out.push(("object".into(), "object".into(), None)); }
         }
         return out;
     }
-    for bt in &cls.base_types
+    for bn in &cls.bases
     {
-        if let TType::Class(bc) = resolve_type(bt, env) { if bc.name != "Generic" { out.push((bc.name.clone(), (bc.name != "object").then_some(bc))); } }
+        if bn == "Generic" { continue; }
+        if bn == "object" { out.push(("object".into(), "object".into(), None)); continue; }
+        if let TType::Class(c) = resolve_type(&TType::TypeRef(bn.clone()), env) { out.push((c.def_id.clone(), c.name.clone(), Some(c))); }
     }
     out
 }
@@ -61,35 +64,35 @@ fn c3_merge_keyed<T: Clone>(mut seqs: Vec<Vec<(String, T)>>) -> Option<Vec<(Stri
 pub fn compute_c3_mro_names(cls: &ClassType, env: &TypeEnv) -> Result<Vec<String>, String>
 {
     let mut seen_direct = BTreeSet::new();
-    for (bn, _) in direct_base_entries(cls, env)
+    for (bid, bname, _) in direct_base_entries(cls, env)
     {
-        if !seen_direct.insert(bn.clone()) { return Err(format!("Duplicate base class '{bn}' in class '{}'", cls.name)); }
+        if !seen_direct.insert(bid) { return Err(format!("Duplicate base class '{bname}' in class '{}'", cls.name)); }
     }
-    c3_lin_names(cls, env, &mut BTreeSet::new())
+    c3_lin_names(cls, env, &mut BTreeSet::new()).map(|v| v.into_iter().map(|(_, n)| n).collect())
 }
 
-fn c3_lin_names(cls: &ClassType, env: &TypeEnv, stack: &mut BTreeSet<String>) -> Result<Vec<String>, String>
+fn c3_lin_names(cls: &ClassType, env: &TypeEnv, stack: &mut BTreeSet<String>) -> Result<Vec<(String, String)>, String>
 {
-    if !stack.insert(cls.name.clone()) { return Ok(vec![cls.name.clone(), "object".to_string()]); }
+    if !stack.insert(cls.def_id.clone()) { return Ok(vec![(cls.def_id.clone(), cls.name.clone()), ("object".into(), "object".into())]); }
     let entries = direct_base_entries(cls, env);
-    if entries.is_empty() { stack.remove(&cls.name); return Ok(vec![cls.name.clone(), "object".to_string()]); }
-    let mut seqs: Vec<Vec<(String, ())>> = Vec::with_capacity(entries.len() + 1);
-    for (_, bc_opt) in &entries
+    if entries.is_empty() { stack.remove(&cls.def_id); return Ok(vec![(cls.def_id.clone(), cls.name.clone()), ("object".into(), "object".into())]); }
+    let mut seqs: Vec<Vec<(String, String)>> = Vec::with_capacity(entries.len() + 1);
+    for (_, _, bc_opt) in &entries
     {
-        let lin = match bc_opt { Some(bc) => c3_lin_names(bc, env, stack)?, None => vec!["object".to_string()] };
-        seqs.push(lin.into_iter().map(|n| (n, ())).collect());
+        let lin = match bc_opt { Some(bc) => c3_lin_names(bc, env, stack)?, None => vec![("object".into(), "object".into())] };
+        seqs.push(lin);
     }
-    seqs.push(entries.into_iter().map(|(n, _)| (n, ())).collect());
-    stack.remove(&cls.name);
-    let mut out = vec![cls.name.clone()];
+    seqs.push(entries.into_iter().map(|(id, n, _)| (id, n)).collect());
+    stack.remove(&cls.def_id);
+    let mut out = vec![(cls.def_id.clone(), cls.name.clone())];
     let merged = c3_merge_keyed(seqs).ok_or_else(|| format!("Cannot create a consistent method resolution order (MRO) for class '{}'", cls.name))?;
-    out.extend(merged.into_iter().map(|(n, _)| n));
+    out.extend(merged);
     Ok(out)
 }
 
 fn node_key(ty: &TType) -> String
 {
-    match ty { TType::Class(c) => c.name.clone(), TType::Interface(i) => format!("iface:{}", i.name), _ => String::new() }
+    match ty { TType::Class(c) => c.def_id.clone(), TType::Interface(i) => format!("iface:{}", i.name), _ => String::new() }
 }
 
 fn resolved_direct_bases(cls: &ClassType, env: &TypeEnv) -> Vec<TType>
@@ -105,18 +108,18 @@ fn resolved_direct_bases(cls: &ClassType, env: &TypeEnv) -> Vec<TType>
 
 fn fallback_dfs(cls: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
 {
-    if !seen.insert(cls.name.clone()) { return; }
+    if !seen.insert(cls.def_id.clone()) { return; }
     out.push(TType::Class(cls.clone()));
     for bt in resolved_direct_bases(cls, env)
     {
-        match bt { TType::Class(bc) => fallback_dfs(&bc, env, seen, out), TType::Interface(i) if seen.insert(i.name.clone()) => out.push(TType::Interface(i)), _ => {} }
+        match bt { TType::Class(bc) => fallback_dfs(&bc, env, seen, out), TType::Interface(i) if seen.insert(format!("iface:{}", i.name)) => out.push(TType::Interface(i)), _ => {} }
     }
 }
 
 fn c3_lin_nodes(ty: &TType, env: &TypeEnv, stack: &mut BTreeSet<String>) -> Vec<TType>
 {
     let res = resolve_type(ty, env);
-    let (key, cls_opt) = match &res { TType::Class(c) => (c.name.clone(), Some(c)), TType::Interface(i) => (format!("iface:{}", i.name), None), _ => return Vec::new() };
+    let (key, cls_opt) = match &res { TType::Class(c) => (c.def_id.clone(), Some(c)), TType::Interface(i) => (format!("iface:{}", i.name), None), _ => return Vec::new() };
     if !stack.insert(key.clone()) { return Vec::new(); }
     let Some(cls) = cls_opt else { stack.remove(&key); return vec![res]; };
     let bases = resolved_direct_bases(cls, env);
@@ -172,16 +175,16 @@ pub fn collect_members_c3(ty: &TType, env: &TypeEnv, include_self: bool, include
     b
 }
 
-/// Return the owning class name if the closest definition of `member` in C3 MRO is private.
-pub fn find_private_owner_c3(ty: &TType, member: &str, env: &TypeEnv, include_self: bool) -> Option<String>
+/// Return `(owner_def_id, owner_display_name)` if closest definition of `member` in C3 MRO is private.
+pub fn find_private_owner_c3(ty: &TType, member: &str, env: &TypeEnv, include_self: bool) -> Option<(String, String)>
 {
     for node in c3_mro_nodes(ty, env, include_self)
     {
         if let TType::Class(c) = node
         {
-            if let Some(a) = c.attrs.iter().find(|a| a.name == member) { return a.is_private.then_some(c.name); }
-            if let Some(p) = c.properties.iter().find(|p| p.name == member) { return p.is_private.then_some(c.name); }
-            if c.methods.iter().any(|(mn, _)| mn == member) { return c.private_methods.contains(member).then_some(c.name); }
+            if let Some(a) = c.attrs.iter().find(|a| a.name == member) { return a.is_private.then_some((c.def_id, c.name)); }
+            if let Some(p) = c.properties.iter().find(|p| p.name == member) { return p.is_private.then_some((c.def_id, c.name)); }
+            if c.methods.iter().any(|(mn, _)| mn == member) { return c.private_methods.contains(member).then_some((c.def_id, c.name)); }
         }
     }
     None

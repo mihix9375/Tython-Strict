@@ -125,18 +125,18 @@ pub fn interface_assignable(
 pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut BTreeSet<String>, visited: &mut VisitedSet) -> bool
 {
     if src == dst { return true; }
-    if src.name == dst.name && src.type_args.len() == dst.type_args.len()
+    if src.def_id == dst.def_id && src.type_args.len() == dst.type_args.len()
     {
         if src.type_args.is_empty() { return true; }
         return src.type_args.iter().zip(&dst.type_args).all(|(s, d)| is_assignable_inner(s, d, env, visited) && is_assignable_inner(d, s, env, visited));
     }
-    if !seen.insert(src.name.clone()) { return false; }
+    if !seen.insert(src.def_id.clone()) { return false; }
     let src_t = TType::Class(src.clone());
     for node in c3_mro_nodes(&src_t, env, false)
     {
         if let TType::Class(bc) = node
         {
-            if bc.name == dst.name
+            if bc.def_id == dst.def_id
             {
                 if dst.type_args.is_empty() { return true; }
                 if bc.type_args.len() == dst.type_args.len()
@@ -147,12 +147,15 @@ pub fn is_subclass(src: &ClassType, dst: &ClassType, env: &TypeEnv, seen: &mut B
             }
         }
     }
-    for base_name in &src.bases
+    if src.base_types.is_empty()
     {
-        if base_name == &dst.name { return dst.type_args.is_empty(); }
-        if let TType::Class(bc) = resolve_type(&TType::TypeRef(base_name.clone()), env)
+        for base_name in &src.bases
         {
-            if is_subclass(&bc, dst, env, seen, visited) { return true; }
+            if base_name == &dst.def_id || format!("builtin::{base_name}") == dst.def_id { return dst.type_args.is_empty(); }
+            if let TType::Class(bc) = resolve_type(&TType::TypeRef(base_name.clone()), env)
+            {
+                if is_subclass(&bc, dst, env, seen, visited) { return true; }
+            }
         }
     }
     false

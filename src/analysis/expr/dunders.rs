@@ -71,11 +71,11 @@ pub(crate) fn invoke_dunder(
     let m = lookup_dunder(&res, name, &ctx.type_env)?;
     if let TType::Class(_) = &res
     {
-        if let Some(owner) = find_private_owner(&res, name, &ctx.type_env)
+        if let Some((ow_id, ow_name)) = find_private_owner(&res, name, &ctx.type_env)
         {
-            if ctx.in_class.as_deref() != Some(owner.as_str())
+            if ctx.in_class.as_deref() != Some(ow_id.as_str())
             {
-                ctx.expr_error(err_node, "TY211", format!("Member '{name}' is private to class '{owner}'"));
+                ctx.expr_error(err_node, "TY211", format!("Member '{name}' is private to class '{ow_name}'"));
             }
         }
     }
@@ -147,7 +147,7 @@ pub(crate) fn check_order_dunder(op: CmpOp, lt: &TType, rt: &TType, env: &TypeEn
     if let (TType::Class(c1), TType::Class(c2)) = (lt, rt)
     {
         let c1r = crate::analysis::decls::dataclass::refresh_cls_for_order(c1, env);
-        if c1r.is_ordered && c1r.name == c2.name { return crate::analysis::expr::cmp::can_order_pair(lt, rt, env); }
+        if c1r.is_ordered && c1r.def_id == c2.def_id { return crate::analysis::expr::cmp::can_order_pair(lt, rt, env); }
     }
     if let Some(m) = lookup_dunder(lt, fwd, env)
     {

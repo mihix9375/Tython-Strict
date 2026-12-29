@@ -11,6 +11,7 @@ use crate::syntax::ast::{Stmt, StmtKind, TypeNode};
 use crate::syntax::token::Span;
 use crate::types::subtyping::TypeEnv;
 use crate::types::typesys::TType;
+use crate::types::unfold::{copy_internal_types, copy_module_internal_types};
 
 fn merge_diags(diagnostics: &mut Vec<Diagnostic>, extra: &[Diagnostic]) { for d in extra { if !diagnostics.contains(d) { diagnostics.push(d.clone()); } } }
 
@@ -60,6 +61,7 @@ pub fn bind_import_stmt(
                 {
                     if let Some(mt) = bind_dotted_import(&bound, name, filename, line, col, loader, diagnostics)
                     {
+                        copy_module_internal_types(&mt, type_env);
                         let mod_t = TType::Module(mt);
                         type_env.insert(bound.clone(), mod_t.clone());
                         mod_t
@@ -69,7 +71,9 @@ pub fn bind_import_stmt(
                 else if let Some(exp) = loader.resolve(name.as_str(), 0, Some(filename), diagnostics, line, col)
                 {
                     merge_diags(diagnostics, &exp.diagnostics);
-                    let mod_t = TType::Module(exp.to_module_type());
+                    let mt = exp.to_module_type();
+                    copy_module_internal_types(&mt, type_env);
+                    let mod_t = TType::Module(mt);
                     type_env.insert(bound.clone(), mod_t.clone());
                     mod_t
                 }
@@ -106,7 +110,9 @@ pub fn bind_import_stmt(
                     if let Some(sub) = loader.resolve(name, *level, Some(filename), diagnostics, line, col)
                     {
                         merge_diags(diagnostics, &sub.diagnostics);
-                        let mod_t = TType::Module(sub.to_module_type());
+                        let mt = sub.to_module_type();
+                        copy_module_internal_types(&mt, type_env);
+                        let mod_t = TType::Module(mt);
                         type_env.insert(bound.clone(), mod_t.clone());
                         sym_t = mod_t;
                     }
@@ -130,6 +136,7 @@ fn bind_from_exports(
 )
 {
     merge_diags(diagnostics, &exp.diagnostics);
+    copy_internal_types(&exp.type_env, type_env);
     for (name, alias) in names
     {
         if name == "*"
@@ -156,7 +163,9 @@ fn bind_from_exports(
             if let Some(sub_exp) = loader.resolve(&sub_mod, level, Some(filename), diagnostics, line, col)
             {
                 merge_diags(diagnostics, &sub_exp.diagnostics);
-                let mod_t = TType::Module(sub_exp.to_module_type());
+                let mt = sub_exp.to_module_type();
+                copy_module_internal_types(&mt, type_env);
+                let mod_t = TType::Module(mt);
                 type_env.insert(bound.clone(), mod_t.clone());
                 mod_t
             }

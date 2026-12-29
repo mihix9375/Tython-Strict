@@ -13,6 +13,10 @@ mod effects_251_253;
 mod effects_255_257;
 #[path = "flow_narrowing/effects_261_262.rs"]
 mod effects_261_262;
+#[path = "flow_narrowing/effects_264.rs"]
+mod effects_264;
+#[path = "flow_narrowing/effects_267.rs"]
+mod effects_267;
 #[path = "flow_narrowing/effects_audit_251.rs"]
 mod effects_audit_251;
 #[path = "flow_narrowing/effects_wide_audit.rs"]

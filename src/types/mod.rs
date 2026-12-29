@@ -16,6 +16,6 @@ pub mod unfold;
 pub use format::format_type;
 pub use subtyping::{is_assignable, narrow_none, resolve_type};
 pub use typesys::{
-    ClassType, FieldSpec, FuncType, InterfaceType, LiteralVal, ModuleType, ParamKind, ParamType,
-    Primitive, PropertySpec, TType, TypedDictShape,
+    display_type_ref, is_internal_type_key, ClassType, FieldSpec, FuncType, InterfaceType,
+    LiteralVal, ModuleType, ParamKind, ParamType, Primitive, PropertySpec, TType, TypedDictShape,
 };

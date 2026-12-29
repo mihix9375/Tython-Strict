@@ -165,7 +165,10 @@ pub(crate) fn snapshot_init_partial_exports(
             }
             StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private } =>
             {
-                let ct = TType::Class(resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &p_env, &mut ignored, filename, None));
+                let c = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &p_env, &mut ignored, filename, s.span, None);
+                let did = c.def_id.clone();
+                let ct = TType::Class(c);
+                p_env.entry(did).or_insert_with(|| ct.clone());
                 p_env.entry(name.clone()).or_insert_with(|| ct.clone());
                 if *is_private { private_names.insert(name.clone()); }
                 symbols.entry(name.clone()).or_insert_with(|| Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, s.span.line, s.span.col, *is_private));
@@ -173,6 +176,8 @@ pub(crate) fn snapshot_init_partial_exports(
             _ => {}
         }
     }
+    let mut sym_tys: Vec<&mut TType> = symbols.values_mut().map(|s| &mut s.ty).collect();
+    crate::types::unfold::qualify_exports(&mut sym_tys, &mut p_env, filename);
     let mod_name = self_path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     ModuleExports { name: mod_name, symbols, type_env: p_env, private_names, source_path: self_path.to_path_buf(), kind: ModuleKind::Typy, diagnostics: Vec::new() }
 }

@@ -11,7 +11,7 @@ pub use crate::analysis::decls::decl_bind::{
     resolve_interface as bind_resolve_interface,
     resolve_params,
 };
-use crate::analysis::decls::decl_bind::{resolve_class_full, resolve_func_type_full, resolve_interface};
+use crate::analysis::decls::decl_bind::{make_class_def_id, resolve_class_full, resolve_func_type_full, resolve_interface};
 use crate::analysis::module_loader::{real_file_path, CheckTypyFn, ModuleLoader};
 use crate::analysis::modules::import_bind::bind_import_stmt;
 pub use crate::analysis::modules::import_bind::{bind_import_stmt as bind_import, resolve_module_type};
@@ -102,7 +102,12 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
             }
             primary_stmts.insert(stmt.id);
             if is_priv { private_names.insert(name.to_string()); }
-            if !is_func { type_env.insert(name.to_string(), TType::TypeRef(name.to_string())); }
+            if !is_func
+            {
+                let ref_id = if matches!(&stmt.kind, StmtKind::ClassDef { .. }) { make_class_def_id(filename, stmt.span, name) } else { name.to_string() };
+                type_env.insert(name.to_string(), TType::TypeRef(ref_id.clone()));
+                if ref_id != name { type_env.insert(ref_id.clone(), TType::TypeRef(ref_id)); }
+            }
         }
     }
 
@@ -127,7 +132,10 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
             }
             StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private } =>
             {
-                let cls = TType::Class(resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, Some(&dc_aliases)));
+                let cls_t = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
+                let def_id = cls_t.def_id.clone();
+                let cls = TType::Class(cls_t);
+                type_env.insert(def_id, cls.clone());
                 type_env.insert(name.clone(), cls.clone());
                 scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(cls)), SymbolKind::Class, line, col, *is_private));
             }

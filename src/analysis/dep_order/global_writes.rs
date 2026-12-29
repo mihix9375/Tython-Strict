@@ -65,7 +65,11 @@ fn collect_top_writers(stmts: &[Stmt], top_lets: &HashSet<String>, all: &mut Has
         match &s.kind
         {
             StmtKind::FuncDef { name, params, body, .. } => { let ws = collect_fn_globals(params, body, top_lets); if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(name.clone(), ws); } }
-            StmtKind::ClassDef { name: cls, methods, .. } => for m in methods { if let StmtKind::FuncDef { name: mn, params, body, .. } = &m.kind { let ws = collect_fn_globals(params, body, top_lets); if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(format!("{cls}.{mn}"), ws); } } },
+            StmtKind::ClassDef { name: cls, methods, body, .. } =>
+            {
+                for m in methods { if let StmtKind::FuncDef { name: mn, params, body: mb, .. } = &m.kind { let ws = collect_fn_globals(params, mb, top_lets); if !ws.is_empty() { all.extend(ws.keys().cloned()); by_fn.insert(format!("{cls}.{mn}"), ws); } } }
+                for bs in body { if !matches!(&bs.kind, StmtKind::FuncDef { .. }) { collect_top_writers(std::slice::from_ref(bs), top_lets, all, by_fn); } }
+            }
             StmtKind::If { body, orelse, .. } => { collect_top_writers(body, top_lets, all, by_fn); collect_top_writers(orelse, top_lets, all, by_fn); }
             _ => {}
         }
@@ -73,9 +77,7 @@ fn collect_top_writers(stmts: &[Stmt], top_lets: &HashSet<String>, all: &mut Has
 }
 
 /// Collect module-level `let` variables written in top-level functions and class methods (`#193`, `#225`).
-pub(super) fn collect_global_writes(
-    module: &ModuleNode,
-) -> (HashSet<String>, HashMap<String, HashMap<String, WriteValKind>>)
+pub(super) fn collect_global_writes(module: &ModuleNode) -> (HashSet<String>, HashMap<String, HashMap<String, WriteValKind>>)
 {
     let mut top_lets = HashSet::new();
     collect_top_lets(&module.body, &mut top_lets);
@@ -130,10 +132,7 @@ fn scan_expr_walrus(root: &Expr, decls: &HashSet<String>, out: &mut HashMap<Stri
     let mut stack = vec![root];
     while let Some(cur) = stack.pop()
     {
-        if let ExprKind::NamedExpr { target, value } = &cur.kind
-        {
-            if decls.contains(target) { merge_write_kind(out, target.clone(), write_kind_of_expr(value)); }
-        }
+        if let ExprKind::NamedExpr { target, value } = &cur.kind { if decls.contains(target) { merge_write_kind(out, target.clone(), write_kind_of_expr(value)); } }
         for_each_expr_child(cur, false, &mut |c| stack.push(c));
     }
 }
@@ -157,6 +156,11 @@ fn scan_writes(stmts: &[Stmt], decls: &HashSet<String>, out: &mut HashMap<String
             StmtKind::With { items, body, .. } => { for it in items { scan_expr_walrus(&it.context, decls, out); } scan_writes(body, decls, out); }
             StmtKind::Try { body, handlers, orelse, finalbody } => { scan_writes(body, decls, out); scan_writes(orelse, decls, out); scan_writes(finalbody, decls, out); for h in handlers { scan_writes(&h.body, decls, out); } }
             StmtKind::Match { subject, cases } => { scan_expr_walrus(subject, decls, out); for c in cases { if let Some(g) = &c.guard { scan_expr_walrus(g, decls, out); } scan_writes(&c.body, decls, out); } }
+            StmtKind::ClassDef { bases, decorators, body, .. } =>
+            {
+                for e in bases.iter().chain(decorators.iter()) { scan_expr_walrus(e, decls, out); }
+                scan_writes(body, decls, out);
+            }
             StmtKind::FuncDef { params, body, .. } =>
             {
                 let mut inner_g = HashSet::new();

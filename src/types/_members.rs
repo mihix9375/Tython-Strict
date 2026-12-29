@@ -127,6 +127,7 @@ pub struct InterfaceType
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassType
 {
+    pub def_id: String,
     pub name: String,
     pub attrs: Vec<FieldSpec>,
     pub methods: Vec<(String, FuncType)>,

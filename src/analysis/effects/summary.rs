@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::analysis::dep_order::{find_dep_key, ModuleDeps};
+use crate::analysis::effects::catalog::{visit_expr_implicit_dunders, visit_stmt_implicit_dunders};
 use crate::analysis::scope::checks::collect_fn_local_decls;
 use crate::analysis::ast_walk::{collect_pattern_names, collect_target_names, for_each_expr_child, for_each_stmt_block, for_each_stmt_expr};
 use crate::syntax::ast::{Expr, ExprKind, ParamNode, Stmt, StmtKind, UnaryOp};
@@ -33,26 +34,17 @@ pub(crate) fn write_kind_of_expr(e: &Expr) -> WriteValKind
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ClosureFlow
 {
-    pub nonlocal_writers: HashMap<String, HashMap<String, WriteValKind>>,
-    pub nested_calls: HashMap<String, HashSet<String>>,
-    pub closure_reads: HashMap<String, HashSet<String>>,
-    pub local_class_writers: HashMap<String, HashMap<String, WriteValKind>>,
+    pub nonlocal_writers: HashMap<String, HashMap<String, WriteValKind>>, pub nested_calls: HashMap<String, HashSet<String>>,
+    pub closure_reads: HashMap<String, HashSet<String>>, pub local_class_writers: HashMap<String, HashMap<String, WriteValKind>>,
     pub local_classes: HashSet<String>,
 }
 
 impl ClosureFlow
 {
     pub fn from_body(body: &[Stmt], outer_names: &HashSet<String>, globals: &HashSet<String>) -> Self
-    {
-        let mut cf = Self::default();
-        scan_nested_defs(body, outer_names, globals, &mut cf);
-        cf
-    }
-
+    { let mut cf = Self::default(); scan_nested_defs(body, outer_names, globals, &mut cf); cf }
     pub fn knows_nested(&self, name: &str) -> bool
-    {
-        self.nested_calls.contains_key(name) || self.nonlocal_writers.contains_key(name) || self.closure_reads.contains_key(name)
-    }
+    { self.nested_calls.contains_key(name) || self.nonlocal_writers.contains_key(name) || self.closure_reads.contains_key(name) }
 }
 
 /// Transitive BFS over `deps.fn_deps`, following both `{d}.__init__` AND `{d}.__post_init__`.
@@ -96,8 +88,20 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<S
             StmtKind::ClassDef { name: cls, methods, body, .. } =>
             {
                 cf.local_classes.insert(cls.clone());
-                for m in methods { if let StmtKind::FuncDef { name: mn, params, body: mb, .. } = &m.kind { let (ws, _, _) = scan_fn_summary(params, mb, outer, globals); if !ws.is_empty() { let ent = cf.local_class_writers.entry(format!("{cls}.{mn}")).or_default(); for (k, v) in ws { merge_write_kind(ent, k, v); } } scan_nested_defs(mb, outer, globals, cf); } }
-                scan_nested_defs(body, outer, globals, cf);
+                for m in methods
+                {
+                    if let StmtKind::FuncDef { name: mn, params, body: mb, .. } = &m.kind
+                    {
+                        let (ws, calls, reads) = scan_fn_summary(params, mb, outer, globals);
+                        let mk = format!("{cls}.{mn}");
+                        if !ws.is_empty() { let ent = cf.local_class_writers.entry(mk.clone()).or_default(); for (k, v) in ws { merge_write_kind(ent, k, v); } }
+                        if !calls.is_empty() { cf.nested_calls.entry(mk.clone()).or_default().extend(calls); }
+                        if !reads.is_empty() { cf.closure_reads.entry(mk).or_default().extend(reads); }
+                        let mut io = outer.clone(); io.extend(params.iter().map(|p| p.name.clone())); io.extend(collect_fn_local_decls(mb));
+                        scan_nested_defs(mb, &io, globals, cf);
+                    }
+                }
+                for bs in body { if !matches!(&bs.kind, StmtKind::FuncDef { .. }) { scan_nested_defs(std::slice::from_ref(bs), outer, globals, cf); } }
             }
             _ => for_each_stmt_block(s, false, &mut |blk| scan_nested_defs(blk, outer, globals, cf)),
         }
@@ -106,15 +110,12 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<S
 
 fn scan_fn_summary(params: &[ParamNode], body: &[Stmt], outer: &HashSet<String>, globals: &HashSet<String>) -> (HashMap<String, WriteValKind>, HashSet<String>, HashSet<String>)
 {
-    let mut locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
-    locals.extend(collect_fn_local_decls(body));
-    let mut nl = HashSet::new();
-    collect_nl_decls(body, &mut nl);
+    let mut locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect(); locals.extend(collect_fn_local_decls(body));
+    let mut nl = HashSet::new(); collect_nl_decls(body, &mut nl);
     for o in outer { if !locals.contains(o) { nl.insert(o.clone()); } }
     for g in globals { if !locals.contains(g) && !outer.contains(g) { nl.insert(g.clone()); } }
     let (mut writes, mut calls, mut reads) = (HashMap::new(), HashSet::new(), HashSet::new());
-    scan_outer_writes(body, &nl, &locals, outer, &mut writes, &mut calls, &mut reads);
-    (writes, calls, reads)
+    scan_outer_writes(body, &nl, &locals, outer, &mut writes, &mut calls, &mut reads); (writes, calls, reads)
 }
 
 fn collect_nl_decls(stmts: &[Stmt], out: &mut HashSet<String>)
@@ -140,14 +141,13 @@ fn scan_outer_writes(stmts: &[Stmt], nl: &HashSet<String>, locals: &HashSet<Stri
     };
     for s in stmts
     {
+        visit_stmt_implicit_dunders(s, &mut |_, ds, _| { for d in ds { calls.insert(format!(".{d}")); } false });
         match &s.kind
         {
             StmtKind::Assign { target, value, op } =>
             {
                 let k = if op.is_none() && matches!(&target.kind, ExprKind::Name(_)) { write_kind_of_expr(value) } else { WriteValKind::Any };
-                mark(target, k, writes);
-                scan_expr_refs(target, nl, locals, outer, writes, calls, reads);
-                scan_expr_refs(value, nl, locals, outer, writes, calls, reads);
+                mark(target, k, writes); scan_expr_refs(target, nl, locals, outer, writes, calls, reads); scan_expr_refs(value, nl, locals, outer, writes, calls, reads);
             }
             StmtKind::AssignChain { targets, value } =>
                 { let k = write_kind_of_expr(value); for t in targets { mark(t, k, writes); } scan_expr_refs(value, nl, locals, outer, writes, calls, reads); }
@@ -162,8 +162,7 @@ fn scan_outer_writes(stmts: &[Stmt], nl: &HashSet<String>, locals: &HashSet<Stri
                 { scan_expr_refs(subject, nl, locals, outer, writes, calls, reads); for c in cases { if let Some(g) = &c.guard { scan_expr_refs(g, nl, locals, outer, writes, calls, reads); } let mut ps = HashSet::new(); collect_pattern_names(&c.pattern, &mut ps); for x in ps { if nl.contains(&x) { merge_write_kind(writes, x, WriteValKind::Any); } } scan_outer_writes(&c.body, nl, locals, outer, writes, calls, reads); } }
             StmtKind::FuncDef { params, body, .. } =>
             {
-                let mut sub_d: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
-                sub_d.extend(collect_fn_local_decls(body));
+                let mut sub_d: HashSet<String> = params.iter().map(|p| p.name.clone()).collect(); sub_d.extend(collect_fn_local_decls(body));
                 let mut sub_nl: HashSet<String> = nl.iter().filter(|n| !sub_d.contains(*n)).cloned().collect();
                 let mut in_nl = HashSet::new(); collect_nl_decls(body, &mut in_nl);
                 for n in in_nl { if !locals.contains(&n) { sub_nl.insert(n); } }
@@ -184,9 +183,11 @@ fn scan_expr_refs(expr: &Expr, nl: &HashSet<String>, locals: &HashSet<String>, o
         match &cur.kind
         {
             ExprKind::Name(n) => { if !locals.contains(n) && outer.contains(n) { reads.insert(n.clone()); } if !locals.contains(n) { calls.insert(n.clone()); } }
+            ExprKind::Attribute { attr, .. } => { calls.insert(format!(".{attr}")); }
             ExprKind::NamedExpr { target, value } => if nl.contains(target) { merge_write_kind(writes, target.clone(), write_kind_of_expr(value)); },
             _ => {}
         }
+        visit_expr_implicit_dunders(cur, &|n| locals.contains(n), &mut |_, ds, _| { for d in ds { calls.insert(format!(".{d}")); } false });
         for_each_expr_child(cur, true, &mut |child| stack.push(child));
     }
 }

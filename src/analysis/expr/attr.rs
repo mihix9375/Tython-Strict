@@ -68,7 +68,7 @@ pub(crate) fn check_super_call(call: &Expr, args: &[Expr], keywords: &[(Option<S
     if args.len() == 2
     {
         let c_t = resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env); check_expr(&args[1], ctx, None);
-        if let TType::Type(inner) = c_t { if let TType::Class(c) = resolve_type(&inner, &ctx.type_env) { return TType::Super(c.name); } }
+        if let TType::Type(inner) = c_t { if let TType::Class(c) = resolve_type(&inner, &ctx.type_env) { return TType::Super(c.def_id); } }
         ctx.expr_error(&args[0], "TY204", "super() first argument must be a class");
     }
     TType::Super(cur_cls)
@@ -80,9 +80,9 @@ fn lru_wrapper_attr(attr: &str, res: &TType, err_node: &Expr, ctx: &mut CheckCon
     TType::Func(FuncType { params: Vec::new(), ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
 }
 
-fn check_priv(owner: Option<String>, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> bool
+fn check_priv(owner: Option<(String, String)>, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> bool
 {
-    if let Some(ow) = owner { if ctx.in_class.as_deref() != Some(ow.as_str()) { ctx.expr_error(err_node, "TY211", format!("Member '{attr}' is private to class '{ow}'")); return true; } }
+    if let Some((ow_id, ow_name)) = owner { if ctx.in_class.as_deref() != Some(ow_id.as_str()) { ctx.expr_error(err_node, "TY211", format!("Member '{attr}' is private to class '{ow_name}'")); return true; } }
     false
 }
 
@@ -145,23 +145,24 @@ fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::type
     TType::Unknown
 }
 
-fn resolve_super_attr(cls_name: &str, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> TType
+fn resolve_super_attr(cls_id: &str, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> TType
 {
-    let Some(TType::Class(c)) = ctx.type_env.get(cls_name).cloned() else
+    let cls_disp = crate::types::display_type_ref(cls_id);
+    let Some(TType::Class(c)) = ctx.type_env.get(cls_id).cloned() else
     {
-        ctx.expr_error(err_node, "TY204", format!("Unknown class '{cls_name}' in super()"));
+        ctx.expr_error(err_node, "TY204", format!("Unknown class '{cls_disp}' in super()"));
         return TType::Unknown;
     };
     if check_priv(find_private_owner_in_bases(&c, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_base_bundle(&c, &ctx.type_env);
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return ty; }
     if attr == "__init__" { return TType::Func(FuncType { params: Vec::new(), ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }); }
-    ctx.expr_error(err_node, "TY204", format!("'super[{cls_name}]' has no attribute '{attr}'"));
+    ctx.expr_error(err_node, "TY204", format!("'super[{cls_disp}]' has no attribute '{attr}'"));
     TType::Unknown
 }
 
 /// Inspect a `ClassType` (or union/C3 hierarchy) for `is_frozen` and `@property` descriptor.
-pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, _seen: &mut BTreeSet<String>) -> (bool, Option<(String, PropertySpec)>)
+pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, _seen: &mut BTreeSet<String>) -> (bool, Option<(String, String, PropertySpec)>)
 {
     let res = resolve_type(ty, env);
     if let TType::Union(ms) = res
@@ -175,7 +176,7 @@ pub(crate) fn inspect_class_attr(ty: &TType, attr: &str, env: &TypeEnv, _seen: &
     let prop = mro.into_iter().find_map(|n|
     {
         let TType::Class(c) = n else { return None; };
-        c.properties.into_iter().find(|p| p.name == attr).map(|p| (c.name, p))
+        c.properties.into_iter().find(|p| p.name == attr).map(|p| (c.def_id, c.name, p))
     });
     (frozen, prop)
 }

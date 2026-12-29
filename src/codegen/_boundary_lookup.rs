@@ -35,14 +35,14 @@ fn lookup_in_module<'a>(m: &'a ModuleType, name: &str) -> Option<&'a TType>
 
 fn classes_match(a: &ClassType, b: &ClassType) -> bool
 {
-    a == b || (a.name == b.name && a.bases == b.bases && a.attrs.len() == b.attrs.len()
-        && a.methods.len() == b.methods.len())
+    a.def_id == b.def_id
 }
 
 fn find_class_in_mod(m: &ModuleType, prefix: &str, target: &ClassType) -> Option<String>
 {
     for (tname, ty) in &m.types
     {
+        if crate::types::is_internal_type_key(tname) || m.private_names.contains(tname) { continue; }
         if let TType::Class(mc) = ty
         {
             if classes_match(mc, target) { return Some(format!("{prefix}.{tname}")); }
@@ -95,18 +95,19 @@ pub(super) fn resolve_class_runtime_name(
     hints: &BTreeMap<String, String>,
 ) -> String
 {
-    if let Some(q) = hints.get(&c.name) { return q.clone(); }
     if let Some(TType::Class(local_c)) = type_env.get(&c.name)
     {
         if classes_match(local_c, c) { return c.name.clone(); }
     }
     for (k, v) in type_env
     {
+        if crate::types::is_internal_type_key(k) { continue; }
         if let TType::Class(ac) = v { if classes_match(ac, c) { return k.clone(); } }
     }
     for (mod_key, v) in type_env
     {
         if let TType::Module(m) = v { if let Some(found) = find_class_in_mod(m, mod_key, c) { return found; } }
     }
+    if let Some(q) = hints.get(&c.name) { return q.clone(); }
     c.name.clone()
 }

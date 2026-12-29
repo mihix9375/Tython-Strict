@@ -127,9 +127,9 @@ pub(crate) fn is_hashable_inner(ty: &TType, env: &TypeEnv, seen: &mut std::colle
         TType::Class(c) =>
         {
             let cr = crate::analysis::decls::dataclass::refresh_cls_for_order(&c, env);
-            if !seen.insert(cr.name.clone()) { return true; }
+            if !seen.insert(cr.def_id.clone()) { return true; }
             let ok = is_hashable_class(&cr, env, seen);
-            seen.remove(&cr.name);
+            seen.remove(&cr.def_id);
             ok
         }
         _ => true,

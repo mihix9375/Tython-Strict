@@ -36,7 +36,7 @@ impl NarrowFacts
             }
         }
         let excluded_int = self.excluded_int.intersection(&other.excluded_int).cloned().collect();
-        Self { var_types, dict_keys, excluded_int }
+        Self { var_types, dict_keys, excluded_int, watched_clean: BTreeSet::new() }
     }
 
     /// Join `or`-branch `then` facts (keeping only facts established in every branch).
@@ -51,7 +51,7 @@ impl NarrowFacts
             if c.is_empty() { None } else { Some((d.clone(), c)) }
         }).collect();
         let excluded_int = first.excluded_int.iter().filter(|k| branches.iter().all(|b| b.excluded_int.contains(*k))).cloned().collect();
-        Self { var_types, dict_keys, excluded_int }
+        Self { var_types, dict_keys, excluded_int, watched_clean: BTreeSet::new() }
     }
 
     /// Intersect `self` with `after` so runtime invalidations in sub-expressions persist.

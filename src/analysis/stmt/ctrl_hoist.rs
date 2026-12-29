@@ -99,9 +99,12 @@ pub(crate) fn prebind_if_vars(
             if scopes.lookup_local(root, name).is_some() { continue; }
             let (StmtKind::ClassDef { type_params: ttp, bases: tb, fields: tf, methods: tm, body: tbody, decorators: td, is_private: tpriv, .. },
                  StmtKind::ClassDef { type_params: etp, bases: eb, fields: ef, methods: em, body: ebody, decorators: ed, is_private: epriv, .. }) = (&ts.kind, &es.kind) else { continue; };
-            let c1 = TType::Class(resolve_class_full(name, ttp, tb, tf, tm, tbody, td, env, diags, filename, dc_aliases));
-            let c2 = TType::Class(resolve_class_full(name, etp, eb, ef, em, ebody, ed, env, diags, filename, dc_aliases));
-            let u = make_union(vec![c1, c2]);
+            let c1 = resolve_class_full(name, ttp, tb, tf, tm, tbody, td, env, diags, filename, ts.span, dc_aliases);
+            let c2 = resolve_class_full(name, etp, eb, ef, em, ebody, ed, env, diags, filename, es.span, dc_aliases);
+            let (id1, id2) = (c1.def_id.clone(), c2.def_id.clone());
+            let (t1, t2) = (TType::Class(c1), TType::Class(c2));
+            env.insert(id1, t1.clone()); env.insert(id2, t2.clone());
+            let u = make_union(vec![t1, t2]);
             env.insert(name.to_string(), u.clone());
             scopes.define(root, Symbol::new(name, TType::Type(Box::new(u)), SymbolKind::Class, ts.span.line, ts.span.col, *tpriv || *epriv));
         }

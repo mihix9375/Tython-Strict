@@ -116,6 +116,19 @@ fn stmts_may_mut(stmts: &[Stmt], locals: &HashSet<String>, sl: &HashSet<String>,
         {
             if decorators.iter().any(|d| matches!(&d.kind, ExprKind::Name(n) if !BUILTIN_DECORATORS.contains(&n.as_str()) && !deps.fn_deps.contains_key(n))) { return true; }
         }
+        if let StmtKind::ClassDef { methods, body, .. } = &s.kind
+        {
+            for m in methods
+            {
+                if let StmtKind::FuncDef { params, body: mb, .. } = &m.kind
+                {
+                    let mut ml = collect_fn_local_decls(mb); ml.extend(params.iter().map(|p| p.name.clone()));
+                    let msl = if ds.is_empty() { HashSet::new() } else { collect_safe_locals(params, mb, deps) };
+                    if stmts_may_mut(mb, &ml, &msl, deps, cm, check_dict, ds) { return true; }
+                }
+            }
+            for bs in body { if !matches!(&bs.kind, StmtKind::FuncDef { .. }) && stmts_may_mut(std::slice::from_ref(bs), locals, sl, deps, cm, check_dict, ds) { return true; } }
+        }
         let mut bad = false;
         for_each_stmt_expr(s, &mut |e| if expr_may_mut(e, locals, sl, deps, cm, check_dict, ds) { bad = true; });
         if bad { return true; }

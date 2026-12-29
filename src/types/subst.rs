@@ -123,30 +123,21 @@ fn subst_class(c: &ClassType, mapping: &HashMap<String, TType>) -> ClassType
     else { Vec::new() };
     ClassType
     {
-        name: c.name.clone(),
+        def_id: c.def_id.clone(), name: c.name.clone(),
         attrs: subst_fields(&c.attrs, mapping),
         methods: c.methods.iter().map(|(n, f)| (n.clone(), subst_func(f, mapping))).collect(),
         bases: c.bases.clone(),
         base_types: c.base_types.iter().map(|bt| substitute_type_vars(bt, mapping)).collect(),
-        type_params: Vec::new(),
-        type_args,
+        type_params: Vec::new(), type_args,
         private_methods: c.private_methods.clone(),
         properties: c.properties.iter().map(|p| PropertySpec
         {
-            name: p.name.clone(),
-            ty: substitute_type_vars(&p.ty, mapping),
-            has_setter: p.has_setter,
-            setter_ty: p.setter_ty.as_ref().map(|s| substitute_type_vars(s, mapping)),
-            is_private: p.is_private,
+            name: p.name.clone(), ty: substitute_type_vars(&p.ty, mapping), has_setter: p.has_setter,
+            setter_ty: p.setter_ty.as_ref().map(|s| substitute_type_vars(s, mapping)), is_private: p.is_private,
         }).collect(),
-        static_methods: c.static_methods.clone(),
-        class_methods: c.class_methods.clone(),
-        is_frozen: c.is_frozen,
-        is_dataclass: c.is_dataclass,
-        is_ordered: c.is_ordered,
-        match_args: c.match_args.clone(),
-        unsafe_hash: c.unsafe_hash,
-        dc_eq: c.dc_eq,
+        static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
+        is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
+        match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
     }
 }
 
@@ -154,15 +145,9 @@ fn subst_fields(fields: &[FieldSpec], mapping: &HashMap<String, TType>) -> Vec<F
 {
     fields.iter().map(|f| FieldSpec
     {
-        name: f.name.clone(),
-        ty: substitute_type_vars(&f.ty, mapping),
-        required: f.required,
-        is_private: f.is_private,
-        has_default: f.has_default,
-        dc_init: f.dc_init,
-        dc_kw_only: f.dc_kw_only,
-        dc_compare: f.dc_compare,
-        dc_init_only: f.dc_init_only,
+        name: f.name.clone(), ty: substitute_type_vars(&f.ty, mapping),
+        required: f.required, is_private: f.is_private, has_default: f.has_default,
+        dc_init: f.dc_init, dc_kw_only: f.dc_kw_only, dc_compare: f.dc_compare, dc_init_only: f.dc_init_only,
     }).collect()
 }
 

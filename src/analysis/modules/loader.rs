@@ -38,12 +38,11 @@ impl ModuleExports
     /// Convert these module exports into a `ModuleType` namespace.
     pub fn to_module_type(&self) -> ModuleType
     {
-        let mat = |t: &crate::types::typesys::TType| crate::types::unfold::materialize_module_type(t, &self.type_env);
         ModuleType
         {
             name: self.name.clone(),
-            members: self.symbols.iter().map(|(k, s)| (k.clone(), mat(&s.ty))).collect(),
-            types: self.type_env.iter().map(|(k, t)| (k.clone(), mat(t))).collect(),
+            members: self.symbols.iter().map(|(k, s)| (k.clone(), s.ty.clone())).collect(),
+            types: self.type_env.iter().map(|(k, t)| (k.clone(), t.clone())).collect(),
             private_names: self.private_names.clone(),
         }
     }

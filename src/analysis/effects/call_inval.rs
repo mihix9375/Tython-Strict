@@ -21,33 +21,24 @@ fn resolve_alias<'a>(aliases: &'a HashMap<String, String>, mut name: &'a str) ->
 }
 
 fn is_top_local_cls(name: &str, env: &EffectEnv<'_>) -> bool { !env.closure_flow.local_classes.contains(name) && is_fully_local_class(name, env.module_deps) }
-
 fn type_has_mut_dunder(t: &TType, dunders: &[&str], env: &EffectEnv<'_>) -> bool
 {
     visit_nested_nominal(t, env.type_env, 0, &mut |nom| match nom
     {
         TType::Class(c) => { let b = collect_class_bundle(nom, env.type_env); dunders.iter().any(|d| b.methods.contains_key(*d) && (env.closure_flow.local_class_writers.contains_key(&format!("{}.{d}", c.name)) || find_dep_key(&format!("{}.{d}", c.name), env.module_deps).map_or(!is_top_local_cls(&c.name, env), |k| dep_may_mutate_any(&k, env.module_deps)))) }
-        TType::Interface(_) => true,
-        _ => false,
+        TType::Interface(_) => true, _ => false,
     })
 }
-
 fn elem_has_mut_dunder(a: &Expr, dunders: &[&str], env: &EffectEnv<'_>) -> bool
 {
     unwrap_iter_wrappers(a, env).into_iter().any(|leaf| env.expr_types.get(&leaf.id).is_some_and(|t| match resolve_type(t, env.type_env)
     {
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::DictView(e) => type_has_mut_dunder(&e, dunders, env),
         TType::Tuple { elems, .. } => elems.iter().any(|e| type_has_mut_dunder(e, dunders, env)),
-        TType::Dict(k, _) => type_has_mut_dunder(&k, dunders, env),
-        TType::Mapping(kv) => type_has_mut_dunder(&kv.0, dunders, env),
-        _ => false,
+        TType::Dict(k, _) => type_has_mut_dunder(&k, dunders, env), TType::Mapping(kv) => type_has_mut_dunder(&kv.0, dunders, env), _ => false,
     }))
 }
-
-fn arg_has_mut_dunder(a: &Expr, dunders: &[&str], env: &EffectEnv<'_>) -> bool
-{
-    env.expr_types.get(&a.id).is_some_and(|t| type_has_mut_dunder(t, dunders, env))
-}
+fn arg_has_mut_dunder(a: &Expr, dunders: &[&str], env: &EffectEnv<'_>) -> bool { env.expr_types.get(&a.id).is_some_and(|t| type_has_mut_dunder(t, dunders, env)) }
 
 /// Return `true` only if `func(*args, **keywords)` cannot mutate dict keys, globals, or nonlocals.
 pub(crate) fn is_key_preserving_call(func: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &crate::analysis::check_ctx::CheckContext) -> bool
@@ -132,19 +123,29 @@ fn handle_sym_ref(n: &str, has_cls_gl: bool, gl: &mut Vec<String>, all: &mut boo
 
 pub(super) fn apply_nl_inval(entries: &[String], gl: &mut Vec<String>, all: &mut bool, has_cls_gl: bool, facts: &mut NarrowFacts, env: &EffectEnv<'_>, aliases: &HashMap<String, String>) -> Vec<String>
 {
-    let mut writes: HashMap<String, WriteValKind> = HashMap::new();
+    let (mut writes, cf) = (HashMap::<String, WriteValKind>::new(), env.closure_flow);
     if !*all
     {
         let (mut vis, mut q) = (HashSet::new(), entries.iter().cloned().collect::<VecDeque<_>>());
         while let Some(cur) = q.pop_front()
         {
             if !vis.insert(cur.clone()) { continue; }
-            if let Some(m) = env.closure_flow.nonlocal_writers.get(&cur) { for (k, v) in m { merge_write_kind(&mut writes, k.clone(), *v); } }
-            if let Some(cs) = env.closure_flow.nested_calls.get(&cur) { for c in cs { let r = resolve_alias(aliases, c); if env.closure_flow.knows_nested(r) { q.push_back(r.to_string()); } else { handle_sym_ref(c, has_cls_gl, gl, all, env); } } }
+            for m in cf.nonlocal_writers.get(&cur).into_iter().chain(cf.local_class_writers.get(&cur)) { for (k, v) in m { merge_write_kind(&mut writes, k.clone(), *v); } }
+            if let Some(cs) = cf.nested_calls.get(&cur)
+            {
+                for c in cs
+                {
+                    let r = resolve_alias(aliases, c);
+                    if c.starts_with('.') { for k in cf.local_class_writers.keys().chain(cf.nested_calls.keys()) { if k.ends_with(c) { q.push_back(k.clone()); } } for k in env.module_deps.fn_global_writes.keys() { if k.ends_with(c) { gl.push(k.clone()); } } }
+                    else if cf.local_classes.contains(c) { q.push_back(format!("{c}.__init__")); q.push_back(format!("{c}.__post_init__")); }
+                    else if cf.knows_nested(r) { q.push_back(r.to_string()); }
+                    else { handle_sym_ref(c, has_cls_gl, gl, all, env); }
+                }
+            }
             if *all { break; }
         }
     }
-    if *all { for m in env.closure_flow.nonlocal_writers.values() { for (k, v) in m { merge_write_kind(&mut writes, k.clone(), *v); } } }
+    if *all { for m in cf.nonlocal_writers.values().chain(cf.local_class_writers.values()) { for (k, v) in m { merge_write_kind(&mut writes, k.clone(), *v); } } }
     apply_writes(writes, facts, env.type_env)
 }
 

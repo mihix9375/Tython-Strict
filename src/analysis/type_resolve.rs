@@ -140,9 +140,9 @@ fn resolve_named(
     if let Some(target) = type_env.get(name)
     {
         let r_args = if !args.is_empty() { resolve_list(args, type_env, diagnostics, filename, type_params) } else { Vec::new() };
-        if matches!(target, TType::TypeRef(_))
+        if let TType::TypeRef(ref_id) = target
         {
-            if !r_args.is_empty() { return TType::GenericRef(Box::new((name.to_string(), r_args))); }
+            if !r_args.is_empty() { return TType::GenericRef(Box::new((ref_id.clone(), r_args))); }
             return target.clone();
         }
         if !r_args.is_empty() { return instantiate_generic(target, &r_args, diagnostics, filename, name, span); }

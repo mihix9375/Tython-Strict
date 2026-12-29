@@ -7,6 +7,7 @@ pub(crate) mod types;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::analysis::decls::decl_bind::make_class_def_id;
 use crate::analysis::modules::pyi::class::{resolve_pyi_class, resolve_pyi_func};
 use crate::analysis::modules::pyi::reexport::collect_pyi_reexports;
 use crate::analysis::modules::pyi::types::{expr_chain, resolve_pyi_expr, resolve_pyi_type_node, strip_typing_prefix, type_node_base_name};
@@ -47,7 +48,13 @@ fn parse_pyi_str_inner(source: &str, filename: &str, stub_path: Option<&Path>, s
     {
         match &stmt.kind
         {
-            StmtKind::ClassDef { name, .. } | StmtKind::TypeAlias { name, .. } => { type_env.insert(name.clone(), TType::TypeRef(name.clone())); }
+            StmtKind::ClassDef { name, .. } =>
+            {
+                let did = make_class_def_id(filename, stmt.span, name);
+                type_env.insert(name.clone(), TType::TypeRef(did.clone()));
+                type_env.insert(did.clone(), TType::TypeRef(did));
+            }
+            StmtKind::TypeAlias { name, .. } => { type_env.insert(name.clone(), TType::TypeRef(name.clone())); }
             StmtKind::VarDecl { name, type_ann: Some(ann), .. } if type_node_base_name(ann) == "TypeAlias" => { type_env.insert(name.clone(), TType::TypeRef(name.clone())); }
             StmtKind::Assign { target, value, op: None } =>
             {
@@ -90,7 +97,8 @@ fn parse_pyi_str_inner(source: &str, filename: &str, stub_path: Option<&Path>, s
             }
             StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, .. } =>
             {
-                let (cls_t, kind) = resolve_pyi_class(name, type_params, bases, fields, methods, body, decorators, &type_env, &known_tv);
+                let (cls_t, kind) = resolve_pyi_class(name, type_params, bases, fields, methods, body, decorators, &type_env, &known_tv, filename, stmt.span);
+                if let TType::Class(ref c) = cls_t { type_env.insert(c.def_id.clone(), cls_t.clone()); }
                 type_env.insert(name.clone(), cls_t.clone());
                 let sym_t = if kind == SymbolKind::Class { TType::Type(Box::new(cls_t)) } else { cls_t };
                 symbols.insert(name.clone(), Symbol::new(name, sym_t, kind, line, col, false));
@@ -99,6 +107,10 @@ fn parse_pyi_str_inner(source: &str, filename: &str, stub_path: Option<&Path>, s
         }
     }
     collect_pyi_reexports(&module, stub_path, &mut symbols, &mut type_env, seen);
+    let mod_uid = crate::analysis::module_loader::real_file_path(Some(filename))
+        .map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| filename.to_string());
+    let mut sym_tys: Vec<&mut TType> = symbols.values_mut().map(|s| &mut s.ty).collect();
+    crate::types::unfold::qualify_exports(&mut sym_tys, &mut type_env, &mod_uid);
     (symbols, type_env, Vec::new())
 }
 
