@@ -5,5 +5,7 @@ mod common;
 mod cli;
 #[path = "cli_lsp/diagnostics_268.rs"]
 mod diagnostics_268;
+#[path = "cli_lsp/diagnostics_272.rs"]
+mod diagnostics_272;
 #[path = "cli_lsp/lsp.rs"]
 mod lsp;

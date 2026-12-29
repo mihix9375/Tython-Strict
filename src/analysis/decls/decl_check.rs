@@ -17,7 +17,7 @@ use crate::analysis::scope::{Symbol, SymbolKind};
 use crate::analysis::stmt::{check_block, check_stmt};
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::syntax::ast::{Stmt, StmtKind};
-use crate::types::format::format_type;
+use crate::types::format::{format_type, format_type_pair};
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{FuncType, ParamKind, Primitive, TType};
 
@@ -69,7 +69,7 @@ pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: O
     {
         if idx == 0 && in_class.is_some() && !is_st && (p.name == "self" || p.name == "cls") { continue; }
         if p.type_ann.is_none() { ctx.span_error(p.span, "TY201", format!("Parameter '{}' requires a type annotation", p.name)); }
-        if let Some(def_expr) = &p.default { let pt = &fn_type.params[idx].ty; let dt = check_expr(def_expr, ctx, Some(pt)); if !is_assignable(&dt, pt, &ctx.type_env) { ctx.expr_error(def_expr, "TY204", format!("Default value '{}' incompatible with '{}'", format_type(&dt), format_type(pt))); } }
+        if let Some(def_expr) = &p.default { let pt = &fn_type.params[idx].ty; let dt = check_expr(def_expr, ctx, Some(pt)); if !is_assignable(&dt, pt, &ctx.type_env) { let (sa, sb) = format_type_pair(&dt, pt, &ctx.type_env, &ctx.filename); ctx.expr_error(def_expr, "TY204", format!("Default value '{sa}' incompatible with '{sb}'")); } }
     }
     let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
     if ret.is_none() && !omit_ret_ok { ctx.span_error(stmt.span, "TY201", format!("Function '{name}' requires a return annotation")); }
@@ -106,7 +106,7 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
         }
     }
     let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
-    let ret_t = if ret.is_none() && omit_ret_ok { TType::none() } else if ret.is_some() { (*fn_type.ret).clone() } else { TType::Unknown };
+    let ret_t = if ret.is_none() && omit_ret_ok { TType::none() } else if ret.is_some() { (*fn_type.ret).clone() } else { TType::Error };
 
     let saved = ctx.enter_func(fn_scope, ret_t.clone(), in_class.map(str::to_string), cls_env);
     ctx.in_func = true; ctx.in_async = *is_async; ctx.in_staticmethod = is_st; ctx.fn_scope = fn_scope;
@@ -118,7 +118,7 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     if ret.is_some()
     {
         let res_ret = resolve_type(&ret_t, &ctx.type_env);
-        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never)
+        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never | TType::Error)
             && !block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types)
         {
             ctx.span_error(stmt.span, "TY208", format!("Function '{name}' does not return on all paths"));
@@ -171,7 +171,7 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
                 let vt = value.as_ref().map(|val| check_expr(val, ctx, ann_t.as_ref()));
                 if let (Some(ref at), Some(ref vt), Some(val)) = (&ann_t, &vt, value)
                 {
-                    if !is_assignable(vt, at, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{}', got '{}'", format_type(at), format_type(vt))); }
+                    if !is_assignable(vt, at, &ctx.type_env) { let (sa, sb) = format_type_pair(vt, at, &ctx.type_env, &ctx.filename); ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{sb}', got '{sa}'")); }
                 }
                 let f_ty = ann_t.or(vt).unwrap_or(TType::Unknown);
                 ctx.scopes.redefine(cls_scope, Symbol::new(fname, f_ty, SymbolKind::Let, s.span.line, s.span.col, *is_private));

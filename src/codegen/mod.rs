@@ -11,6 +11,7 @@ mod _import_emit;
 mod _import_filter;
 mod _pat_emit;
 mod _py_repr;
+mod _pyi_if;
 mod _spec_wrap;
 pub(crate) mod _stdlib;
 mod _stmt_emit;

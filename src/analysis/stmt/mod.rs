@@ -29,7 +29,7 @@ use crate::analysis::stmt::ctrl::{check_for_stmt, check_if_stmt, check_while_stm
 use crate::analysis::stmt::try_with::{check_try_stmt, check_with_stmt};
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::syntax::ast::{Expr, Stmt, StmtKind};
-use crate::types::format::format_type;
+use crate::types::format::{format_type, format_type_pair};
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
 use crate::types::typesys::{ClassType, Primitive, TType};
 
@@ -104,7 +104,7 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
                 if has_unguarded_alias_cycle(name, &resolved, &ctx.type_env)
                 {
                     ctx.span_error(stmt.span, "TY102", format!("Type alias '{name}' refers to itself directly or through a union"));
-                    resolved = TType::Unknown;
+                    resolved = TType::Error;
                 }
                 ctx.type_env.insert(name.clone(), resolved.clone());
                 ctx.scopes.define(ctx.scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
@@ -140,10 +140,10 @@ fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckContext)
 {
     let Some(ret) = ctx.ret_type.clone() else { ctx.span_error(stmt.span, "TY204", "'return' outside function"); return; };
     let ret_res = resolve_type(&ret, &ctx.type_env);
-    let Some(val_expr) = value else { if !matches!(ret_res, TType::Primitive(Primitive::None) | TType::Unknown) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
+    let Some(val_expr) = value else { if !matches!(ret_res, TType::Primitive(Primitive::None) | TType::Unknown | TType::Error) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
     let val_t = check_expr(val_expr, ctx, Some(&ret));
-    if matches!(ret_res, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
-    if !is_assignable(&val_t, &ret, &ctx.type_env) { ctx.expr_error(val_expr, "TY204", format!("Return type '{}' incompatible with '{}'", format_type(&val_t), format_type(&ret))); }
+    if matches!(ret_res, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never | TType::Error) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
+    if !is_assignable(&val_t, &ret, &ctx.type_env) { let (sa, sb) = format_type_pair(&val_t, &ret, &ctx.type_env, &ctx.filename); crate::analysis::expr::guard::report_type_mismatch(val_expr, &val_t, &ret, format!("Return type '{sa}' incompatible with '{sb}'"), ctx); }
 }
 
 fn class_derives_base_exc(cls: &ClassType, env: &TypeEnv) -> bool

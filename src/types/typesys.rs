@@ -34,6 +34,7 @@ pub enum TType
     Primitive(Primitive),
     Unknown,
     Never,
+    Error,
     Literal(LiteralVal),
     TypeVar
     {
@@ -92,6 +93,7 @@ pub fn display_type_ref(raw: &str) -> &str
 /// Construct a normalized union, flattening nested unions and dropping `Never`.
 pub fn make_union(items: Vec<TType>) -> TType
 {
+    if items.iter().any(|i| matches!(i, TType::Error)) { return TType::Error; }
     let mut flat: Vec<TType> = Vec::new();
     for item in items
     {

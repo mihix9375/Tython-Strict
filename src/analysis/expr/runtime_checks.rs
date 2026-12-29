@@ -13,7 +13,7 @@ use crate::types::typesys::{make_union, Primitive, TType};
 pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     let raw = widen_literal(&resolve_type(ty, &ctx.type_env));
-    if matches!(raw, TType::Never) { return TType::Never; }
+    if matches!(raw, TType::Never | TType::Error) { return raw; }
     let Some(res) = require_usable(&raw, expr, "async-iterate over", ctx) else { return TType::Never; };
     if let TType::Union(ms) = res
     {
@@ -79,7 +79,7 @@ pub(crate) fn is_unshadowed_name(expr: &Expr, target: &str, ctx: &CheckContext) 
 pub(crate) fn check_strict_float_arg(arg_t: &TType, err_node: &Expr, desc: &str, ctx: &mut CheckContext)
 {
     let res = widen_literal(&resolve_type(arg_t, &ctx.type_env));
-    if flatten_members(&res).iter().any(|m| !matches!(widen_literal(m), TType::Primitive(Primitive::Float) | TType::Never))
+    if flatten_members(&res).iter().any(|m| !matches!(widen_literal(m), TType::Primitive(Primitive::Float) | TType::Never | TType::Error))
     {
         ctx.expr_error(err_node, "TY204", format!("{desc} requires 'float' (not 'int'), got '{}'", format_type(&res)));
     }
@@ -88,7 +88,7 @@ pub(crate) fn check_strict_float_arg(arg_t: &TType, err_node: &Expr, desc: &str,
 pub(crate) fn check_hof_callable(callable: &Expr, elem: &TType, err_node: &Expr, desc: &str, ctx: &mut CheckContext)
 {
     if is_unbound_float_method(callable, ctx) { check_strict_float_arg(elem, err_node, &format!("{desc}(float.<method>)"), ctx); }
-    if is_unshadowed_name(callable, "len", ctx) && !matches!(elem, TType::Never | TType::Unknown) && !type_has_len(elem, &ctx.type_env)
+    if is_unshadowed_name(callable, "len", ctx) && !matches!(elem, TType::Never | TType::Error | TType::Unknown) && !type_has_len(elem, &ctx.type_env)
     {
         ctx.expr_error(err_node, "TY204", format!("{desc}() callable 'len' cannot be applied to '{}'", format_type(elem)));
     }

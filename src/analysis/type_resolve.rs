@@ -43,7 +43,7 @@ pub fn resolve_type_node(
     match node
     {
         TypeNode::Literal { value, .. } => TType::Literal(value.clone()),
-        TypeNode::Ellipsis { span, .. } => { err(diagnostics, filename, *span, "Unexpected '...' in type".into()); TType::Unknown }
+        TypeNode::Ellipsis { span, .. } => { err(diagnostics, filename, *span, "Unexpected '...' in type".into()); TType::Error }
         TypeNode::EmptyTuple { .. } => TType::Tuple { elems: Vec::new(), variadic: false },
         TypeNode::Union { members, .. } => make_union(resolve_list(members, type_env, diagnostics, filename, type_params)),
         TypeNode::DictShape { fields, .. } =>
@@ -83,14 +83,14 @@ fn resolve_named(
 {
     if type_params.contains(name)
     {
-        if !args.is_empty() { err(diagnostics, filename, span, format!("Type parameter '{name}' does not take arguments")); return TType::Unknown; }
+        if !args.is_empty() { err(diagnostics, filename, span, format!("Type parameter '{name}' does not take arguments")); return TType::Error; }
         return TType::TypeVar { name: name.to_string(), bound: None };
     }
     if matches!(name, "Self" | "typing.Self")
     {
         if !args.is_empty() { err(diagnostics, filename, span, "Self does not take type arguments".into()); }
         if let Some(st) = type_env.get("Self") { return st.clone(); }
-        err(diagnostics, filename, span, "Unknown type 'Self'".into()); return TType::Unknown;
+        err(diagnostics, filename, span, "Unknown type 'Self'".into()); return TType::Error;
     }
     if is_imported_dc_marker(name, "KW_ONLY", type_env)
     {
@@ -99,7 +99,7 @@ fn resolve_named(
     }
     if is_imported_dc_marker(name, "InitVar", type_env)
     {
-        if args.len() != 1 { err(diagnostics, filename, span, "InitVar requires exactly 1 type argument".into()); return TType::Unknown; }
+        if args.len() != 1 { err(diagnostics, filename, span, "InitVar requires exactly 1 type argument".into()); return TType::Error; }
         return resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
     }
     if let Some(prim) = lookup_primitive(name)
@@ -110,7 +110,7 @@ fn resolve_named(
     if let Some(u) = resolve_unary_generic(name, args, span, type_env, diagnostics, filename, type_params) { return u; }
     if matches!(name, "dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping")
     {
-        if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Unknown; }
+        if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Error; }
         let (k, v) = (resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None));
         if matches!(name, "dict" | "typing.Dict")
         {
@@ -129,12 +129,12 @@ fn resolve_named(
     }
     if matches!(name, "Union" | "typing.Union")
     {
-        if args.is_empty() { err(diagnostics, filename, span, "Union requires at least 1 type argument".into()); return TType::Unknown; }
+        if args.is_empty() { err(diagnostics, filename, span, "Union requires at least 1 type argument".into()); return TType::Error; }
         return make_union(resolve_list(args, type_env, diagnostics, filename, type_params));
     }
     if matches!(name, "Optional" | "typing.Optional")
     {
-        if args.len() != 1 { err(diagnostics, filename, span, "Optional requires exactly 1 type argument".into()); return TType::Unknown; }
+        if args.len() != 1 { err(diagnostics, filename, span, "Optional requires exactly 1 type argument".into()); return TType::Error; }
         return make_union(vec![resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), TType::none()]);
     }
     if let Some(target) = type_env.get(name)
@@ -158,7 +158,7 @@ fn resolve_named(
         if let Some(mod_t) = resolve_module_type(name, args, span, type_env, diagnostics, filename, type_params) { return mod_t; }
     }
     err(diagnostics, filename, span, format!("Unknown type '{name}'"));
-    TType::Unknown
+    TType::Error
 }
 
 fn resolve_unary_generic(
@@ -175,7 +175,7 @@ fn resolve_unary_generic(
         | "DictView" | "Awaitable" | "typing.Awaitable" | "collections.abc.Awaitable"
     );
     if !is_unary { return None; }
-    if args.len() != 1 { err(diagnostics, filename, span, format!("{name} requires exactly 1 type argument")); return Some(TType::Unknown); }
+    if args.len() != 1 { err(diagnostics, filename, span, format!("{name} requires exactly 1 type argument")); return Some(TType::Error); }
     let elem = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
     if matches!(name, "set" | "typing.Set") && !is_hashable(&elem, type_env)
     {

@@ -45,7 +45,7 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
 {
     match t
     {
-        TType::Unknown | TType::Never | TType::Module(_) | TType::Super(_) => None,
+        TType::Unknown | TType::Never | TType::Error | TType::Module(_) | TType::Super(_) => None,
         TType::Primitive(p) => Some(prim_name(*p).to_string()),
         TType::Range => Some("range".to_string()),
         TType::Literal(v) =>
@@ -65,7 +65,12 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
         TType::Class(c) =>
         {
             if !name_in_scope(ctx, &c.name) { return None; }
-            if matches!(ctx.type_env.get(&c.name), Some(TType::Class(sc)) if sc.def_id != c.def_id) { return None; }
+            match ctx.type_env.get(&c.name)
+            {
+                Some(TType::Class(sc)) if sc.def_id != c.def_id => return None,
+                Some(TType::Union(vs)) if !vs.iter().any(|v| matches!(crate::types::resolve_type(v, ctx.type_env), TType::Class(sc) if sc.def_id == c.def_id)) => return None,
+                _ => {}
+            }
             if c.type_args.is_empty() { Some(c.name.clone()) }
             else
             {
@@ -102,7 +107,7 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
 
 fn elem_checked(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Option<String>
 {
-    if matches!(t, TType::Unknown | TType::Never | TType::Module(_) | TType::Super(_)) { return Some("object".into()); }
+    if matches!(t, TType::Unknown | TType::Never | TType::Error | TType::Module(_) | TType::Super(_)) { return Some("object".into()); }
     ctx.emit_ttype(t)
 }
 
@@ -131,8 +136,9 @@ fn emit_union_ttype(ctx: &mut TypeEmitContext<'_>, members: &[TType]) -> Option<
         let non_none: Vec<TType> = members.iter().filter(|m| !matches!(m, TType::Primitive(Primitive::None))).cloned().collect();
         if non_none.len() >= 2 { if let Some(alias) = find_alias(ctx, &non_none) { return Some(format!("{alias} | None")); } }
     }
-    let parts: Option<Vec<String>> = members.iter().map(|m| elem_checked(ctx, m)).collect();
-    Some(parts?.join(" | "))
+    let mut parts: Vec<String> = Vec::new();
+    for m in members { let s = elem_checked(ctx, m)?; if !parts.contains(&s) { parts.push(s); } }
+    Some(parts.join(" | "))
 }
 
 pub(super) fn builtin_alias(name: &str) -> Option<&'static str>

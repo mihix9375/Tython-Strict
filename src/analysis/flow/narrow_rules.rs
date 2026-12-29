@@ -89,10 +89,22 @@ pub fn filter_type(cur: &TType, target: &TType, env: &TypeEnv, keep: bool) -> TT
 
 pub(crate) fn filter_type_no_int(cur: &TType, target: &TType, env: &TypeEnv, keep: bool, no_int: bool) -> TType
 {
-    if matches!(cur, TType::Never) { return TType::Never; }
+    if matches!(cur, TType::Never | TType::Error) { return cur.clone(); }
     if is_object_target(target) { return if keep { cur.clone() } else { TType::Never }; }
     if matches!(cur, TType::Unknown) { return if keep { target.clone() } else { cur.clone() }; }
-    if let TType::Union(ms) = cur { return make_union(ms.iter().map(|m| filter_type_no_int(m, target, env, keep, no_int)).collect()); }
+    if let TType::Union(ms) = cur
+    {
+        let u = make_union(ms.iter().map(|m| filter_type_no_int(m, target, env, keep, no_int)).collect());
+        if keep && matches!(u, TType::Never) && matches!(resolve_type(target, env), TType::Class(_)) && is_assignable(target, cur, env)
+        {
+            return target.clone();
+        }
+        return u;
+    }
+    if matches!(resolve_type(cur, env), TType::Class(_)) && is_assignable(cur, target, env)
+    {
+        return if keep { cur.clone() } else { TType::Never };
+    }
     if let TType::Union(ts) = target
     {
         if keep { return make_union(ts.iter().map(|m| filter_type_no_int(cur, m, env, true, no_int)).collect()); }

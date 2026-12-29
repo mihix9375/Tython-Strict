@@ -176,11 +176,11 @@ pub(super) fn resolve_module_type_impl(
     for part in &parts[1..]
     {
         let TType::Module(m) = &cur else { return None; };
-        if m.private_names.contains(*part) { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY211", format!("Type '{part}' is private to module '{}'", m.name))); return Some(TType::Unknown); }
-        let Some((_, next_t)) = m.types.iter().find(|(k, _)| k == part) else { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", format!("Module '{}' has no exported type '{part}'", m.name))); return Some(TType::Unknown); };
+        if m.private_names.contains(*part) { diagnostics.push(Diagnostic::error_span(filename, span, "TY211", format!("Type '{part}' is private to module '{}'", m.name))); return Some(TType::Error); }
+        let Some((_, next_t)) = m.types.iter().find(|(k, _)| k == part) else { diagnostics.push(Diagnostic::error_span(filename, span, "TY102", format!("Module '{}' has no exported type '{part}'", m.name))); return Some(TType::Error); };
         cur = next_t.clone();
     }
-    if matches!(cur, TType::Module(_)) { diagnostics.push(Diagnostic::error(filename, span.line, span.col, "TY102", format!("'{name}' is a module, not a type"))); return Some(TType::Unknown); }
+    if matches!(cur, TType::Module(_)) { diagnostics.push(Diagnostic::error_span(filename, span, "TY102", format!("'{name}' is a module, not a type"))); return Some(TType::Error); }
     if matches!(cur, TType::TypeRef(_)) || args.is_empty() { return Some(cur); }
     let r_args: Vec<TType> = args.iter().map(|a| crate::analysis::type_resolve::resolve_type_node(a, type_env, diagnostics, filename, type_params, None)).collect();
     Some(crate::analysis::type_subst::instantiate_generic(&cur, &r_args, diagnostics, filename, name, span))

@@ -167,8 +167,8 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
             if type_env.get(name).is_some_and(|t| has_unguarded_alias_cycle(name, t, &type_env))
             {
                 diagnostics.push(Diagnostic::error(filename, stmt.span.line, stmt.span.col, "TY102", format!("Type alias '{name}' refers to itself directly or through a union")));
-                type_env.insert(name.clone(), TType::Unknown);
-                scopes.redefine(root_scope, Symbol::new(name, TType::Unknown, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
+                type_env.insert(name.clone(), TType::Error);
+                scopes.redefine(root_scope, Symbol::new(name, TType::Error, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private));
             }
         }
     }

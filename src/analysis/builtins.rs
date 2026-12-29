@@ -156,8 +156,18 @@ pub fn resolve_type_expr(expr: &Expr, ctx: &CheckContext) -> Option<TType>
 
 fn unwrap_class_runtime(ty: &TType, env: &TypeEnv) -> Option<TType>
 {
-    let inner = match resolve_type(ty, env) { TType::Type(inner) => resolve_type(&inner, env), other => other };
-    if matches!(inner, TType::Class(_)) { Some(inner) } else { None }
+    match resolve_type(ty, env)
+    {
+        TType::Class(c) => Some(TType::Class(c)),
+        TType::Type(inner) => unwrap_class_runtime(&inner, env),
+        TType::Union(ms) if !ms.is_empty() =>
+        {
+            let mut out = Vec::with_capacity(ms.len());
+            for m in &ms { out.push(unwrap_class_runtime(m, env)?); }
+            Some(make_union(out))
+        }
+        _ => None,
+    }
 }
 
 fn resolve_named_runtime_type(id: &str, ctx: &CheckContext) -> Option<TType>
@@ -170,7 +180,7 @@ fn resolve_named_runtime_type(id: &str, ctx: &CheckContext) -> Option<TType>
     if let Some(t) = ctx.type_env.get(id)
     {
         let res = resolve_type(t, &ctx.type_env);
-        if matches!(res, TType::Class(_)) { return Some(res); }
+        if matches!(res, TType::Class(_)) || crate::types::_union_base::is_class_union(&res, &ctx.type_env) { return Some(res); }
         return None;
     }
     if EXCEPTION_NAMES.contains(&id) { return Some(exception_class_type(id)); }

@@ -39,7 +39,7 @@ fn resolve_params_flags(
             if is_cl { TType::Type(Box::new(st)) } else { st }
         }
         else if let Some(ann) = &p.type_ann { resolve_type_node(ann, env, diags, filename, tp, None) }
-        else { TType::Unknown };
+        else { TType::Error };
         ParamType::with_kind(p.name.clone(), ty, p.default.is_some(), map_param_kind(p.kind))
     }).collect()
 }
