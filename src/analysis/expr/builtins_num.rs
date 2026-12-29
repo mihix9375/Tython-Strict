@@ -140,14 +140,14 @@ fn check_iter(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
 
 fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
-    if !(1..=2).contains(&args.len()) || !keywords.is_empty() { ctx.expr_error(call, "TY204", "next() expects 1 or 2 positional arguments"); return TType::Unknown; }
+    if !(1..=2).contains(&args.len()) || !keywords.is_empty() { ctx.expr_error(call, "TY204", "next() expects 1 or 2 positional arguments"); return TType::Never; }
     let Some(it_t) = check_expr_usable(&args[0], "pass to next()", ctx) else { return TType::Never; };
     let elem = match it_t
     {
         TType::Iterator(e) => *e,
         other @ (TType::Class(_) | TType::Interface(_)) => invoke_dunder(&other, "__next__", &[], &args[0], ctx)
-            .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }),
-        other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Unknown }
+            .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }),
+        other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }
     };
     if args.len() == 2 { check_with_default(&args[1], &elem, expected, ctx) } else { elem }
 }

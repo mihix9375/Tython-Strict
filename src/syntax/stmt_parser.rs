@@ -42,7 +42,7 @@ impl<'a> Parser<'a>
 
     fn err(&self, span: Span, msg: impl Into<String>) -> Vec<Diagnostic>
     {
-        vec![Diagnostic::error(self.filename, span.line, span.col, "TY001", msg)]
+        vec![Diagnostic::error_span(self.filename, span, "TY001", msg)]
     }
 
     pub fn enter_depth(&mut self, span: Span) -> Result<(), Vec<Diagnostic>>

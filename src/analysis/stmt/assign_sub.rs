@@ -140,7 +140,7 @@ pub(super) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
         TType::Tuple { elems, variadic: false } => if let Some(si) = star_i
         {
             let min = elts.len() - 1;
-            if elems.len() < min { ctx.span_error(span, "TY204", "Not enough values to unpack"); vec![TType::Unknown; elts.len()] }
+            if elems.len() < min { ctx.span_error(span, "TY204", "Not enough values to unpack"); vec![TType::Never; elts.len()] }
             else
             {
                 let mid_end = elems.len() - (min - si);
@@ -151,7 +151,7 @@ pub(super) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
             }
         }
         else if elems.len() == elts.len() { elems.clone() }
-        else { ctx.span_error(span, "TY204", format!("Expected {} values to unpack, got {}", elts.len(), elems.len())); vec![TType::Unknown; elts.len()] },
+        else { ctx.span_error(span, "TY204", format!("Expected {} values to unpack, got {}", elts.len(), elems.len())); vec![TType::Never; elts.len()] },
         TType::Never => vec![TType::Never; elts.len()],
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::DictView(e) =>
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect(),

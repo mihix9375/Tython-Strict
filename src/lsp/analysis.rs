@@ -38,7 +38,8 @@ pub fn diagnostic_to_lsp(diag: &Diagnostic) -> JsonValue
     let col_0 = diag.col.saturating_sub(1) as i64;
     let sev = if diag.severity == Severity::Error { 1 } else { 2 };
     let start = JsonValue::obj(vec![("line", JsonValue::Int(line_0)), ("character", JsonValue::Int(col_0))]);
-    let end = JsonValue::obj(vec![("line", JsonValue::Int(line_0)), ("character", JsonValue::Int(col_0 + 1))]);
+    let end_col_0 = if diag.end_line == diag.line && diag.end_col > diag.col { diag.end_col.saturating_sub(1) as i64 } else { col_0 + 1 };
+    let end = JsonValue::obj(vec![("line", JsonValue::Int(line_0)), ("character", JsonValue::Int(end_col_0))]);
     JsonValue::obj(vec![
         ("range", JsonValue::obj(vec![("start", start), ("end", end)])),
         ("severity", JsonValue::Int(sev)),

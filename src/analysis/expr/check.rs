@@ -105,7 +105,7 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::NamedExpr { target, value } => check_named_expr(target, value, expr, ctx),
         ExprKind::Lambda { params, body } => check_lambda(params, body, expr, ctx, expected),
         ExprKind::Starred(inner) => { let it = check_expr(inner, ctx, None); iter_elem_type(&it, inner, ctx) }
-        ExprKind::Ellipsis => { ctx.expr_error(expr, "TY204", "Unsupported expression"); TType::Unknown }
+        ExprKind::Ellipsis => { ctx.expr_error(expr, "TY204", "Unsupported expression"); TType::Never }
     }
 }
 
@@ -132,7 +132,11 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
         return found;
     }
     if let Some(builtin) = lookup_builtin_value(id) { return builtin; }
-    ctx.expr_error(expr, "TY202", format!("Undeclared identifier '{id}'"));
+    if !ctx.scopes.is_undeclared_reported(ctx.scope, id)
+    {
+        ctx.scopes.mark_undeclared(if ctx.in_func { ctx.fn_scope } else { ctx.scope }, id);
+        ctx.expr_error(expr, "TY202", format!("Undeclared identifier '{id}'"));
+    }
     TType::Never
 }
 

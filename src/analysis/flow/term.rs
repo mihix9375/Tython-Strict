@@ -53,7 +53,7 @@ fn block_terminates_inner(stmts: &[Stmt], ex: &HashSet<NodeId>, et: Option<&Hash
         match &stmt.kind
         {
             StmtKind::Return { .. } | StmtKind::Raise { .. } | StmtKind::Break | StmtKind::Continue => return true,
-            StmtKind::ExprStmt(e) if et.and_then(|m| m.get(&e.id)).is_some_and(|t| matches!(t, TType::Never)) => return true,
+            StmtKind::ExprStmt(e) if matches!(e.kind, ExprKind::Call { .. } | ExprKind::Await(_)) && et.and_then(|m| m.get(&e.id)).is_some_and(|t| matches!(t, TType::Never)) => return true,
             StmtKind::While { test, body, orelse } =>
             {
                 if et.is_some() && matches!(test.kind, ExprKind::Bool(true)) && !contains_break(body) && orelse.is_empty() { return true; }

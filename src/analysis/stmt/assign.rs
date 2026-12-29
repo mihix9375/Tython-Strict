@@ -52,7 +52,7 @@ pub(crate) fn check_assign(stmt: &Stmt, ctx: &mut CheckContext)
     let op_s = op.as_deref();
     match &target.kind
     {
-        ExprKind::Name(id) => assign_name(id, Ok(value), op_s, stmt.span, ctx),
+        ExprKind::Name(id) => assign_name(id, Ok(value), op_s, target.span, ctx),
         ExprKind::Attribute { value: obj, attr } => assign_attr(target, obj, attr, Ok(value), op_s, ctx),
         ExprKind::Subscript { value: cont, slice } => check_assign_subscript(target, cont, slice, value, op_s, stmt.span, ctx),
         ExprKind::Tuple(elts) | ExprKind::List(elts) => assign_unpack(elts, &resolve_type(&check_expr(value, ctx, None), &ctx.type_env), value, stmt.span, ctx),
@@ -71,7 +71,7 @@ pub(crate) fn assign_target_val(target: &Expr, val_t: &TType, val_expr: &Expr, s
 {
     match &target.kind
     {
-        ExprKind::Name(id) => assign_name(id, Err((val_t, val_expr)), None, span, ctx),
+        ExprKind::Name(id) => assign_name(id, Err((val_t, val_expr)), None, target.span, ctx),
         ExprKind::Attribute { value: obj, attr } => assign_attr(target, obj, attr, Err((val_t, val_expr)), None, ctx),
         ExprKind::Subscript { value: cont, slice } => assign_subscript_val(cont, slice, val_t, val_expr, span, ctx),
         ExprKind::Tuple(elts) | ExprKind::List(elts) => assign_unpack(elts, val_t, val_expr, span, ctx),
@@ -89,7 +89,7 @@ fn assign_name(id: &str, rhs: Result<&Expr, (&TType, &Expr)>, op: Option<&str>, 
     let Some(sym) = ctx.scopes.lookup(ctx.scope, id).cloned() else
     {
         if let Ok(v) = rhs { check_expr(v, ctx, None); }
-        ctx.span_error(span, "TY202", format!("Undeclared variable '{id}'"));
+        crate::analysis::scope::checks::report_undeclared_var(id, op, span, ctx);
         return;
     };
     let alias_src = if ctx.in_func { match rhs { Ok(Expr { kind: ExprKind::Name(src), .. }) if ctx.closure_flow.knows_nested(ctx.resolve_fn_alias(src)) => Some(src.clone()), _ => None } } else { None };
@@ -161,7 +161,7 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
             if ctx.scopes.lookup(ctx.scope, id).is_none()
             {
                 if lookup_builtin_value(id).is_some() { ctx.expr_error(target, "TY203", format!("Cannot delete built-in '{id}'")); }
-                else { ctx.expr_error(target, "TY202", format!("Undeclared variable '{id}'")); }
+                else { crate::analysis::scope::checks::report_undeclared_var(id, Some("del"), target.span, ctx); }
             }
             else
             {

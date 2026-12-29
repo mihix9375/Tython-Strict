@@ -98,7 +98,7 @@ impl<'a> TokCursor<'a>
 
     pub fn err(&self, tok: &Token, msg: impl Into<String>) -> Diagnostic
     {
-        Diagnostic::error(self.filename, tok.span.line, tok.span.col, "TY001", msg)
+        Diagnostic::error_span(self.filename, tok.span, "TY001", msg)
     }
 
     pub fn at_end(&self) -> bool

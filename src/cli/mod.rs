@@ -17,12 +17,12 @@ fn dispatch_args(args: &[String]) -> i32
     {
         ParseOutcome::Help(text) => { println!("{text}"); 0 }
         ParseOutcome::Error(err) => { eprintln!("{err}"); 2 }
-        ParseOutcome::Command(CliCommand::Check { paths }) => cmd_check(&paths),
-        ParseOutcome::Command(CliCommand::Build { paths, out_dir, emit_pyi, standalone_runtime, force }) =>
+        ParseOutcome::Command(CliCommand::Check { paths, format }) => cmd_check(&paths, format),
+        ParseOutcome::Command(CliCommand::Build { paths, out_dir, emit_pyi, standalone_runtime, force, format }) =>
         {
-            cmd_build(&paths, out_dir.as_deref(), emit_pyi, standalone_runtime, force)
+            cmd_build(&paths, out_dir.as_deref(), emit_pyi, standalone_runtime, force, format)
         }
-        ParseOutcome::Command(CliCommand::Run { file, trailing }) => cmd_run(&file, &trailing),
+        ParseOutcome::Command(CliCommand::Run { file, trailing, format }) => cmd_run(&file, &trailing, format),
         ParseOutcome::Command(CliCommand::Lsp { .. }) => cmd_lsp(),
     }
 }

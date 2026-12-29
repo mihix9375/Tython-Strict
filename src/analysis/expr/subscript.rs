@@ -71,11 +71,11 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
         TType::TypedDict(shape) => check_shape_index(shape, value, idx_expr, expr, ctx),
         TType::Class(_) | TType::Interface(_) =>
             check_getitem_dunder(&val_t, &idx_t, idx_expr, ctx)
-                .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t))); TType::Unknown }),
+                .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t))); TType::Never }),
         _ =>
         {
             ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t)));
-            TType::Unknown
+            TType::Never
         }
     }
 }
@@ -109,7 +109,7 @@ fn check_slice(
         _ =>
         {
             ctx.expr_error(expr, "TY204", format!("Type '{}' does not support slicing", format_type(val_t)));
-            TType::Unknown
+            TType::Never
         }
     }
 }
@@ -119,7 +119,7 @@ fn check_tuple_index(elems: &[TType], variadic: bool, idx_expr: &Expr, idx_t: &T
     if !is_assignable(idx_t, &TType::int(), &ctx.type_env)
     {
         ctx.expr_error(idx_expr, "TY204", format!("Tuple index must be int, got {}", format_type(idx_t)));
-        return TType::Unknown;
+        return TType::Never;
     }
     if variadic { return elems.first().cloned().unwrap_or(TType::Unknown); }
     if let Some(idx) = extract_const_int(idx_expr)
@@ -131,7 +131,7 @@ fn check_tuple_index(elems: &[TType], variadic: bool, idx_expr: &Expr, idx_t: &T
             return elems[pos].clone();
         }
         ctx.expr_error(idx_expr, "TY204", format!("Tuple index {idx} out of range"));
-        return TType::Unknown;
+        return TType::Never;
     }
     if elems.is_empty() { TType::Unknown } else { make_union(elems.to_vec()) }
 }
