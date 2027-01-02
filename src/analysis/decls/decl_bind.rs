@@ -76,7 +76,9 @@ pub(crate) fn resolve_func_type_with_specs(
     let ps: Vec<ParamType> = resolve_params_flags(params, &fn_env, diags, filename, &tp, self_t, is_st, is_cl).into_iter().map(|mut p| { p.ty = apply_bounds_to_type(&p.ty, &tp_bounds); p }).collect();
     let raw_ret = if let Some(r) = ret { resolve_type_node(r, &fn_env, diags, filename, &tp, None) } else if self_t.is_some() && name == "__init__" { TType::none() } else { TType::Unknown };
     let ret_t = apply_bounds_to_type(&raw_ret, &tp_bounds);
-    FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async: is_async && !is_gen, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds }
+    let mut ft = FuncType { params: ps, ret: Box::new(ret_t), type_params: fn_tp.to_vec(), is_async: is_async && !is_gen, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds };
+    crate::analysis::decls::legacy_bind::collect_legacy_tvs_for_fn(&mut ft, &fn_env, extra_tp);
+    ft
 }
 
 /// Resolve a `StmtKind::InterfaceDef` into an `InterfaceType`.
@@ -155,10 +157,11 @@ pub(crate) fn resolve_class_full(
         let ann_base = match &f.type_ann { TypeNode::Named { name: n, .. } => n.as_str(), _ => "" };
         if is_imported_dc_marker(ann_base, "KW_ONLY", type_env) { if after_kw_only { diags.push(Diagnostic::error(filename, f.span.line, f.span.col, "TY204", format!("KW_ONLY can only be specified once in class '{name}'"))); } after_kw_only = true; continue; }
         let is_init_var = is_imported_dc_marker(ann_base, "InitVar", type_env);
-        let has_def = f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
-        let (di, dk, cmp) = dc_flags.get(f.name.as_str()).copied().unwrap_or((true, None, true));
+        let is_cv = crate::analysis::decls::namedtuple::is_classvar_type_node(&f.type_ann).is_some();
+        let has_def = is_cv || f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
+        let (di, dk, cmp) = if is_cv { (false, None, false) } else { dc_flags.get(f.name.as_str()).copied().unwrap_or((true, None, true)) };
         let eff_kw = dk.or(if after_kw_only { Some(true) } else { None });
-        attrs.push(FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: eff_kw, dc_compare: cmp, dc_init_only: is_init_var, is_class_var: false });
+        attrs.push(FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: is_cv || !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: eff_kw, dc_compare: cmp, dc_init_only: is_init_var, is_class_var: is_cv });
     }
     let (mut res_ms, mut props, mut pending_ov) = (Vec::new(), Vec::<PropertySpec>::new(), HashMap::<String, Vec<FuncType>>::new());
     let (mut priv_ms, mut stat_ms, mut cls_ms, mut abs_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());

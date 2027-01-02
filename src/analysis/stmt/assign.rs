@@ -25,7 +25,8 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
 {
     let StmtKind::VarDecl { kind, name, type_ann, value, is_private } = &stmt.kind else { return; };
     let empty_tp = BTreeSet::new();
-    let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None));
+    let final_ann = type_ann.as_ref().and_then(crate::analysis::decls::namedtuple::is_final_type_node);
+    let ann_t = if final_ann == Some(true) { None } else { type_ann.as_ref().map(|a| resolve_type_node(a, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &empty_tp, None)) };
     let mut narrowed_t = None;
     let var_t = if let Some(val) = value { let vt = check_expr(val, ctx, ann_t.as_ref()); if let Some(ref ann) = ann_t { if !is_assignable(&vt, ann, &ctx.type_env) { let (sa, sb) = format_type_pair(&vt, ann, &ctx.type_env, &ctx.filename); report_type_mismatch(val, &vt, ann, format!("Cannot assign '{sa}' to '{sb}'"), ctx); } else { narrowed_t = narrow_assigned_type(ann, &vt, &ctx.type_env); } ann.clone() } else { vt } } else { ann_t.unwrap_or(TType::Unknown) };
 
@@ -33,7 +34,7 @@ pub(crate) fn check_var_decl(stmt: &Stmt, ctx: &mut CheckContext)
     let alias_src = if ctx.in_func { match value { Some(Expr { kind: ExprKind::Name(src), .. }) if ctx.closure_flow.knows_nested(ctx.resolve_fn_alias(src)) => Some(src.clone()), _ => None } } else { None };
     if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
     ctx.var_types.insert(stmt.id, var_t.clone());
-    let skind = if *kind == VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
+    let skind = if *kind == VarKind::Const || final_ann.is_some() { SymbolKind::Const } else { SymbolKind::Let };
     if !ctx.scopes.define(ctx.scope, Symbol::new(name, var_t, skind, stmt.span.line, stmt.span.col, *is_private)) { ctx.span_error(stmt.span, "TY101", format!("Duplicate variable '{name}' in scope")); return; }
     ctx.flow.facts.invalidate_var(name);
     if value.is_some()
@@ -148,6 +149,7 @@ pub(super) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
     }
     let attr_t = resolve_attribute(&obj_t, attr, target, ctx);
     if matches!(attr_t, TType::Never) { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    if let TType::Class(_) = &obj_t { if crate::analysis::type_subst::collect_class_bundle(&obj_t, &ctx.type_env).attrs.get(attr).is_some_and(|f| f.is_class_var) { ctx.expr_error(target, "TY204", format!("Cannot assign to ClassVar '{attr}' via instance")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; } }
     check_rhs_assign(rhs, op, &attr_t, &attr_t, target, &format!("Attribute '{attr}'"), ctx);
 }
 

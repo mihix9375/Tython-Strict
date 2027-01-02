@@ -49,6 +49,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
     let mut cur_flow = save_flow(ctx);
     let mut non_term_flows: Vec<FlowState> = Vec::new();
     let mut int_cov = false;
+    let mut enum_cov = std::collections::HashMap::new();
 
     for case in cases
     {
@@ -144,7 +145,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
         if case.guard.is_none()
         {
             if covers_all_int(&case.pattern, ctx) { int_cov = true; }
-            remaining = res.remaining;
+            remaining = crate::analysis::decls::legacy_bind::record_enum_coverage(&case.pattern, ctx, &mut enum_cov, res.remaining);
             if int_cov { remaining = strip_covered_int(remaining, &ctx.type_env); }
         }
     }

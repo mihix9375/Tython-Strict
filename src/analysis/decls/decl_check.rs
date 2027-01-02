@@ -159,6 +159,7 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
     if let Some(st) = self_type_for(Some(&def_id), ctx) { cls_env.insert("Self".to_string(), st); }
     let cls_scope = ctx.child_scope();
     let prev_scope = std::mem::replace(&mut ctx.scope, cls_scope);
+    let is_enum = matches!(ctx.type_env.get(&def_id), Some(TType::Class(c)) if c.enum_members.is_some());
     for s in body
     {
         match &s.kind
@@ -169,12 +170,11 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
                 let ann_t = type_ann.as_ref().map(|a| resolve_type_node(a, &cls_env, &mut ignored, &ctx.filename, &tp, None));
                 let vt = value.as_ref().map(|val| check_expr(val, ctx, ann_t.as_ref()));
                 if let (Some(ref at), Some(ref vt), Some(val)) = (&ann_t, &vt, value)
-                {
-                    if !is_assignable(vt, at, &ctx.type_env) { let (sa, sb) = format_type_pair(vt, at, &ctx.type_env, &ctx.filename); ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{sb}', got '{sa}'")); }
-                }
+                { if !is_assignable(vt, at, &ctx.type_env) { let (sa, sb) = format_type_pair(vt, at, &ctx.type_env, &ctx.filename); ctx.expr_error(val, "TY204", format!("Field '{fname}' expects '{sb}', got '{sa}'")); } }
                 let f_ty = ann_t.or(vt).unwrap_or(TType::Unknown);
                 ctx.scopes.redefine(cls_scope, Symbol::new(fname, f_ty, SymbolKind::Let, s.span.line, s.span.col, *is_private));
             }
+            StmtKind::Assign { value, op: None, .. } if is_enum => { check_expr(value, ctx, None); }
             StmtKind::FuncDef { .. } | StmtKind::Pass | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
             _ =>
             {

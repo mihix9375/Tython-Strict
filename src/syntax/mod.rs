@@ -38,6 +38,7 @@ pub mod ast;
 pub mod expr_parser;
 pub mod lexer;
 pub mod pattern_parser;
+pub mod pyi_recover;
 pub mod stmt_parser;
 pub mod token;
 pub mod type_parser;

@@ -8,9 +8,15 @@ use crate::types::TType;
 
 /// Built-in `typing` module symbols recognized during type and import resolution.
 pub const TYPING_SYMBOLS: &[&str] = &[
-    "Any", "Callable", "ClassVar", "Dict", "Final", "Generic", "Literal",
-    "Never", "NoReturn", "Optional", "Protocol", "Self", "Set", "Tuple",
-    "Type", "TypedDict", "TypeVar", "Union", "List",
+    "Annotated", "Any", "AnyStr", "AsyncGenerator", "AsyncIterable", "AsyncIterator",
+    "Awaitable", "BinaryIO", "Callable", "ClassVar", "Concatenate", "Coroutine",
+    "Counter", "DefaultDict", "Deque", "Dict", "Final", "FrozenSet", "Generator",
+    "Generic", "IO", "Iterable", "Iterator", "List", "Literal", "LiteralString",
+    "Mapping", "Match", "MutableMapping", "MutableSequence", "MutableSet", "NamedTuple",
+    "Never", "NewType", "NoReturn", "NotRequired", "Optional", "OrderedDict",
+    "ParamSpec", "Pattern", "Protocol", "Required", "Self", "Sequence", "Set",
+    "TextIO", "Tuple", "Type", "TypeAlias", "TypedDict", "TypeVar", "TypeVarTuple",
+    "Union", "Unpack",
 ];
 
 /// Return `true` if `name` is a known standard `typing` symbol.

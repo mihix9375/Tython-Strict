@@ -13,7 +13,7 @@ use crate::types::typesys::{
 const WRAPPER_BASES: &[&str] = &["Annotated", "Final", "ClassVar", "Required", "NotRequired"];
 
 /// Strip `typing.`, `collections.abc.`, or `typing_extensions.` prefixes from a name.
-pub(super) fn strip_typing_prefix(name: &str) -> &str
+pub(crate) fn strip_typing_prefix(name: &str) -> &str
 {
     ["typing.", "collections.abc.", "typing_extensions."].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name)
 }

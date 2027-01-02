@@ -131,6 +131,7 @@ fn dispatch_callee(
         TType::Type(inner) => match resolve_type(inner, &ctx.type_env)
         {
             TType::Class(cls) => check_class_call(&cls, call, args, keywords, ctx, expected),
+            TType::TypedDict(shape) => crate::analysis::decls::legacy_bind::check_typeddict_ctor(&shape, call, args, keywords, ctx),
             TType::Union(ms) if crate::types::_union_base::is_class_union(&TType::Union(ms.clone()), &ctx.type_env) =>
                 make_union(ms.iter().map(|m| dispatch_callee(&TType::Type(Box::new(m.clone())), call, args, keywords, ctx, expected)).collect()),
             TType::Unknown => { for a in args { check_expr(a, ctx, None); } for (_, kv) in keywords { check_expr(kv, ctx, None); } TType::Unknown }

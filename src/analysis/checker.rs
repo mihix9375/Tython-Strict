@@ -83,10 +83,7 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
         ctx.checking_top_level = true;
         match &stmt.kind
         {
-            StmtKind::Import { names } => for (n, a) in names
-            {
-                if n != "*" { ctx.runtime_defined.insert(a.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n)).to_string()); }
-            },
+            StmtKind::Import { names } => for (n, a) in names { if n != "*" { ctx.runtime_defined.insert(a.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n)).to_string()); } },
             StmtKind::ImportFrom { names, .. } => for (n, a) in names
             {
                 if n == "*"
@@ -101,12 +98,7 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
             },
             StmtKind::ClassDef { name, .. } =>
             {
-                if seen_decls.insert(name.clone())
-                {
-                    check_class_header(stmt, &mut ctx);
-                    check_class_body_immediate(stmt, &mut ctx, loader);
-                    deferred_classes.push(stmt);
-                }
+                if !matches!(ctx.type_env.get(name), Some(TType::TypedDict(_))) && seen_decls.insert(name.clone()) { check_class_header(stmt, &mut ctx); check_class_body_immediate(stmt, &mut ctx, loader); deferred_classes.push(stmt); }
                 ctx.runtime_defined.insert(name.clone());
             }
             StmtKind::FuncDef { name, decorators, .. } =>
@@ -118,6 +110,12 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
             StmtKind::InterfaceDef { name, .. } => { check_interface_def(stmt, &mut ctx); ctx.runtime_defined.insert(name.clone()); }
             StmtKind::TypeAlias { name, .. } => { ctx.runtime_defined.insert(name.clone()); }
             StmtKind::VarDecl { name, .. } => { check_stmt(stmt, &mut ctx, loader); ctx.runtime_defined.insert(name.clone()); }
+            StmtKind::If { test, .. } if crate::analysis::modules::pyi::cond::is_type_checking_guard(test) => {}
+            StmtKind::Assign { target: crate::syntax::ast::Expr { kind: crate::syntax::ast::ExprKind::Name(an), .. }, value, op: None }
+                if matches!(ctx.scopes.lookup_local(ctx.scope, an).map(|s| s.kind), Some(SymbolKind::Class | SymbolKind::TypeAlias))
+                    && (crate::analysis::decls::namedtuple::try_parse_newtype(an, value, stmt.span, &ctx.type_env, &mut Vec::new(), &ctx.filename).is_some()
+                        || crate::analysis::decls::namedtuple::try_parse_legacy_tv(an, value, &ctx.type_env, &mut Vec::new(), &ctx.filename).is_some()) =>
+                { ctx.runtime_defined.insert(an.clone()); }
             _ => check_stmt(stmt, &mut ctx, loader),
         }
     }
@@ -131,11 +129,7 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
     let mut private_names = bound.private_names;
     for (name, sym) in &symbols { if sym.is_private { private_names.insert(name.clone()); } }
     ctx.diagnostics.sort_by(|a, b| (a.file != filename).cmp(&(b.file != filename)).then_with(|| a.file.cmp(&b.file)).then_with(|| a.line.cmp(&b.line)).then_with(|| a.col.cmp(&b.col)));
-    let res = CheckResult
-    {
-        module, diagnostics: ctx.diagnostics, type_env: ctx.type_env, expr_types: ctx.expr_types,
-        var_types: ctx.var_types, symbols, private_names, exhausted_matches: ctx.exhausted_matches,
-    };
+    let res = CheckResult { module, diagnostics: ctx.diagnostics, type_env: ctx.type_env, expr_types: ctx.expr_types, var_types: ctx.var_types, symbols, private_names, exhausted_matches: ctx.exhausted_matches };
     if let Some(sp) = self_path { loader.checked_results.entry(sp.to_path_buf()).or_insert_with(|| res.clone()); }
     res
 }

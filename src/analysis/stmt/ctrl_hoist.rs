@@ -112,7 +112,8 @@ pub(crate) fn prebind_if_vars(
             {
                 let StmtKind::ClassDef { type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } = &cs.kind else { continue; };
                 if first_span.is_none() { first_span = Some(cs.span); }
-                let cls = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, env, diags, filename, cs.span, dc_aliases);
+                let mut cls = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, env, diags, filename, cs.span, dc_aliases);
+                crate::analysis::decls::legacy_bind::finalize_special_class(cs, bases, &mut cls, env, diags, filename);
                 let ct = TType::Class(cls.clone());
                 env.insert(cls.def_id, ct.clone());
                 tys.push(ct);

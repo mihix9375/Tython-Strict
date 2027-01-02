@@ -101,6 +101,8 @@ fn compute_unpack_elems(elts: &[Expr], val_t: &TType, val_expr: &Expr, span: Spa
             elts.iter().map(|s| if matches!(s.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
         }
         TType::Range => elts.iter().map(|s| if matches!(s.kind, ExprKind::Starred(_)) { TType::List(Box::new(TType::int())) } else { TType::int() }).collect(),
+        TType::Class(c) if crate::analysis::decls::namedtuple::namedtuple_elems(c).is_some() =>
+            compute_unpack_elems(elts, &TType::Tuple { elems: crate::analysis::decls::namedtuple::namedtuple_elems(c).unwrap(), variadic: false }, val_expr, span, ctx),
         _ =>
         {
             let u = iter_elem_type(&res, val_expr, ctx);

@@ -14,6 +14,16 @@ pub(crate) use crate::types::query::widen_literal;
 pub(crate) fn flatten_members(ty: &TType) -> Vec<TType> { query::flatten_union(ty) }
 pub(super) fn is_num(ty: &TType) -> bool { query::is_numeric(ty) }
 
+fn unwrap_prim_or_bound(ty: &TType) -> TType
+{
+    match widen_literal(ty)
+    {
+        TType::TypeVar { bound: Some(b), .. } => unwrap_prim_or_bound(&b),
+        TType::Class(c) if !c.is_enum_flag => c.base_types.iter().find(|bt| matches!(bt, TType::Primitive(_))).cloned().unwrap_or(TType::Class(c)),
+        o => o,
+    }
+}
+
 /// Type-check unary operator `op` given the already-checked `op_t` (`#21`, `#55`).
 pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
@@ -22,8 +32,10 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     let mut out = Vec::new();
     for m in flatten_members(&res)
     {
-        let w = match widen_literal(&m) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&b), o => o };
-        if let Some(dt) = check_unary_dunder(op, &w, expr, ctx) { out.push(dt); continue; }
+        let raw_w = widen_literal(&m);
+        if op == UnaryOp::BitNot && matches!(&raw_w, TType::Class(c) if c.is_enum_flag) { out.push(raw_w); continue; }
+        let w = unwrap_prim_or_bound(&raw_w);
+        if let Some(dt) = check_unary_dunder(op, &raw_w, expr, ctx) { out.push(dt); continue; }
         let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float | Primitive::Complex)) };
         if !ok
         {
@@ -60,12 +72,19 @@ pub(crate) fn check_bin_op(
     let mut out = Vec::new();
     for lm in &lmems
     {
-        let lt = match widen_literal(lm) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&b), o => o };
+        let lraw = widen_literal(lm);
         for rm in &rmems
         {
-            let rt = match widen_literal(rm) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&b), o => o };
-            let res_opt = bin_single(op, &lt, &rt, right_expr)
-                .or_else(|| check_binop_dunder(op, &lt, &rt, expr, ctx));
+            let rraw = widen_literal(rm);
+            let res_opt = if matches!(op, BinOp::BitOr | BinOp::BitAnd | BinOp::BitXor)
+                && matches!((&lraw, &rraw), (TType::Class(a), TType::Class(b)) if a.is_enum_flag && a.def_id == b.def_id)
+            { Some(lraw.clone()) }
+            else
+            {
+                let lt = match &lraw { TType::Class(c) => c.base_types.iter().find(|bt| matches!(bt, TType::Primitive(_))).cloned().unwrap_or_else(|| lraw.clone()), _ => unwrap_prim_or_bound(&lraw) };
+                let rt = match &rraw { TType::Class(c) => c.base_types.iter().find(|bt| matches!(bt, TType::Primitive(_))).cloned().unwrap_or_else(|| rraw.clone()), _ => unwrap_prim_or_bound(&rraw) };
+                bin_single(op, &lt, &rt, right_expr).or_else(|| check_binop_dunder(op, &lraw, &rraw, expr, ctx))
+            };
             let Some(res) = res_opt else
             {
                 ctx.expr_error(expr, "TY204", format!("Unsupported operand types '{}' and '{}'", format_type(&lr), format_type(&rr)));

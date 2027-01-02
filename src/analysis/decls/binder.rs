@@ -5,12 +5,7 @@ use std::path::Path;
 
 use crate::analysis::constraints::{infer_orderable_tps, propagate_orderable_tps};
 use crate::analysis::decls::dataclass::DcAliases;
-pub use crate::analysis::decls::decl_bind::{
-    resolve_class as bind_resolve_class,
-    resolve_func_type as bind_resolve_func_type,
-    resolve_interface as bind_resolve_interface,
-    resolve_params,
-};
+pub use crate::analysis::decls::decl_bind::{resolve_class as bind_resolve_class, resolve_func_type as bind_resolve_func_type, resolve_interface as bind_resolve_interface, resolve_params};
 use crate::analysis::decls::decl_bind::{make_class_def_id, resolve_class_full, resolve_func_type_with_specs, resolve_interface};
 use crate::analysis::decls::gen_check::body_has_yield;
 use crate::analysis::decls::overload_bind::{attach_overload_or_finalize, is_overload_dec, report_missing_overload_impls};
@@ -34,20 +29,14 @@ pub fn bind_module(
 {
     let self_path = real_file_path(Some(filename));
     let mut added_loading = false;
-    if let Some(ref p) = self_path
-    {
-        if loader.loading.insert(p.clone()) { added_loading = true; }
-    }
+    if let Some(ref p) = self_path { if loader.loading.insert(p.clone()) { added_loading = true; } }
     let prev_check = loader.check_dep;
     if check_dep.is_some() { loader.check_dep = check_dep; }
 
     let res = bind_module_body(module, filename, loader, self_path.as_deref());
 
     loader.check_dep = prev_check;
-    if added_loading
-    {
-        if let Some(ref p) = self_path { loader.loading.remove(p); loader.partial_exports.remove(p); }
-    }
+    if added_loading { if let Some(ref p) = self_path { loader.loading.remove(p); loader.partial_exports.remove(p); } }
     res
 }
 
@@ -81,20 +70,19 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         {
             if is_init && matches!(&stmt.kind, StmtKind::ImportFrom { level, .. } if *level > 0)
             {
-                if let Some(sp) = self_path
-                {
-                    let partial = snapshot_init_partial_exports(&module.body[..idx], &scopes, root_scope, &type_env, filename, sp);
-                    loader.partial_exports.insert(sp.to_path_buf(), partial);
-                }
+                if let Some(sp) = self_path { let p = snapshot_init_partial_exports(&module.body[..idx], &scopes, root_scope, &type_env, filename, sp); loader.partial_exports.insert(sp.to_path_buf(), p); }
             }
             bind_import_stmt(stmt, &mut scopes, root_scope, &mut type_env, &mut diagnostics, filename, loader);
             continue;
         }
-        if let StmtKind::VarDecl { name, is_private: true, .. } = &stmt.kind
+        if let StmtKind::If { test, body, .. } = &stmt.kind
         {
-            private_names.insert(name.clone());
+            if crate::analysis::modules::pyi::cond::is_type_checking_guard(test) { for s in body { if matches!(&s.kind, StmtKind::Import { .. } | StmtKind::ImportFrom { .. }) { bind_import_stmt(s, &mut scopes, root_scope, &mut type_env, &mut diagnostics, filename, loader); } } }
             continue;
         }
+        if let StmtKind::Assign { target: crate::syntax::ast::Expr { kind: crate::syntax::ast::ExprKind::Name(an), .. }, value, op: None } = &stmt.kind
+        { if crate::analysis::decls::legacy_bind::try_bind_special_assign(an, value, stmt.span, &mut scopes, root_scope, &mut type_env, &mut diagnostics, filename) { seen_names.insert(an.clone()); continue; } }
+        if let StmtKind::VarDecl { name, is_private: true, .. } = &stmt.kind { private_names.insert(name.clone()); continue; }
         if let Some((name, is_priv, is_func)) = decl_name(stmt)
         {
             let is_ov = matches!(&stmt.kind, StmtKind::FuncDef { decorators, .. } if is_overload_dec(decorators));
@@ -130,13 +118,20 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
                 type_env.insert(name.clone(), iface.clone());
                 scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private));
             }
-            StmtKind::ClassDef { name, type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } =>
+            StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, methods, body, decorators, is_private, .. } =>
             {
-                let cls_t = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
+                if crate::analysis::decls::namedtuple::is_typeddict_base(bases, &type_env)
+                {
+                    let td = crate::analysis::decls::namedtuple::build_typeddict_class(name, bases, keywords, fields, body, &type_env, &mut diagnostics, filename);
+                    type_env.insert(name.clone(), td.clone());
+                    scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(td)), SymbolKind::Class, line, col, *is_private));
+                    continue;
+                }
+                let mut cls_t = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
                 let def_id = cls_t.def_id.clone();
+                crate::analysis::decls::legacy_bind::finalize_special_class(stmt, bases, &mut cls_t, &type_env, &mut diagnostics, filename);
                 let cls = TType::Class(cls_t);
-                type_env.insert(def_id, cls.clone());
-                type_env.insert(name.clone(), cls.clone());
+                type_env.insert(def_id, cls.clone()); type_env.insert(name.clone(), cls.clone());
                 scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(cls)), SymbolKind::Class, line, col, *is_private));
             }
             _ => {}

@@ -79,6 +79,8 @@ pub fn sequence_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
         TType::Primitive(Primitive::Str) => Some(TType::str()),
         TType::List(e) | TType::Sequence(e) => Some(*e),
         TType::Tuple { elems, .. } => Some(if elems.is_empty() { TType::Never } else { make_union(elems) }),
+        TType::Class(c) => crate::analysis::decls::namedtuple::namedtuple_elems(&c)
+            .map(|es| if es.is_empty() { TType::Never } else { make_union(es) }),
         _ => None,
     }
 }
@@ -126,6 +128,11 @@ fn iterable_elem_inner(ty: &TType, env: &TypeEnv, seen: &mut Vec<String>) -> Opt
             for m in ms { out.push(iterable_elem_inner(&m, env, seen)?); }
             Some(make_union(out))
         }
+        TType::Type(inner) => match resolve_type(&inner, env)
+        {
+            TType::Class(ec) if ec.enum_members.is_some() => Some(TType::Class(ec)),
+            _ => None,
+        },
         other @ (TType::Class(_) | TType::Interface(_)) =>
         {
             let b = collect_members_c3(&other, env, true, true, false);

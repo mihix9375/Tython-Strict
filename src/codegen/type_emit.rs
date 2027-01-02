@@ -76,10 +76,7 @@ impl<'a> TypeEmitContext<'a>
     /// Register an anonymous `DictShape` and return its deduplicated `_TythonDict_N` name.
     pub fn hoist_shape(&mut self, fields: &[DictShapeField]) -> String
     {
-        let sig: Vec<ShapeField> = fields
-            .iter()
-            .map(|f| (f.key.clone(), self.emit_type_node(&f.type_node), f.required))
-            .collect();
+        let sig: Vec<ShapeField> = fields.iter().map(|f| (f.key.clone(), self.emit_type_node(&f.type_node), f.required)).collect();
         if let Some(existing) = self.shape_map.get(&sig) { return existing.clone(); }
         let name = format!("_TythonDict_{}", self.shape_defs.len() + 1);
         self.needed_typing.insert("TypedDict".into());
@@ -120,6 +117,7 @@ impl<'a> TypeEmitContext<'a>
             {
                 self.needed_abc.insert("Callable".into());
                 let args_str = if params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. }) { "...".to_string() }
+                else if params.len() == 1 && matches!(&params[0], TypeNode::Named { name, .. } if name == "Concatenate" || self.active_type_params.contains(name) || matches!(self.type_env.get(name), Some(TType::TypeVar { name: tn, .. }) if tn.starts_with("__ps::"))) { self.emit_type_node(&params[0]) }
                 else { let ps: Vec<String> = params.iter().map(|p| self.emit_type_node(p)).collect(); format!("[{}]", ps.join(", ")) };
                 format!("{}[{args_str}, {}]", self.abc_sym("Callable"), self.emit_type_node(ret))
             }
@@ -139,38 +137,18 @@ impl<'a> TypeEmitContext<'a>
         if name == "unknown" { return "object".to_string(); }
         if matches!(name, "never" | "Never" | "typing.Never" | "NoReturn" | "typing.NoReturn")
         {
-            if name.starts_with("typing.") || !self.collisions.contains(name)
-            {
-                self.needed_typing.insert("Never".into());
-                return self.typing_sym("Never");
-            }
+            if name.starts_with("typing.") || !self.collisions.contains(name) { self.needed_typing.insert("Never".into()); return self.typing_sym("Never"); }
             return name.to_string();
         }
-        if matches!(name, "Union" | "typing.Union")
-        {
-            return args.iter().map(|a| self.emit_type_node(a)).collect::<Vec<_>>().join(" | ");
-        }
-        if matches!(name, "Optional" | "typing.Optional") && !args.is_empty()
-        {
-            return format!("{} | None", self.emit_type_node(&args[0]));
-        }
+        if matches!(name, "Union" | "typing.Union") { return args.iter().map(|a| self.emit_type_node(a)).collect::<Vec<_>>().join(" | "); }
+        if matches!(name, "Optional" | "typing.Optional") && !args.is_empty() { return format!("{} | None", self.emit_type_node(&args[0])); }
         let base = if let Some(t) = typing_direct(name)
         {
-            if name.starts_with("typing.") || !self.collisions.contains(t)
-            {
-                self.needed_typing.insert(t.into());
-                self.typing_sym(t)
-            }
-            else { name.to_string() }
+            if name.starts_with("typing.") || !self.collisions.contains(t) { self.needed_typing.insert(t.into()); self.typing_sym(t) } else { name.to_string() }
         }
         else if let Some(a) = abc_direct(name)
         {
-            if name.contains('.') || !self.collisions.contains(a)
-            {
-                self.needed_abc.insert(a.into());
-                self.abc_sym(a)
-            }
-            else { name.to_string() }
+            if name.contains('.') || !self.collisions.contains(a) { self.needed_abc.insert(a.into()); self.abc_sym(a) } else { name.to_string() }
         }
         else { builtin_alias(name).unwrap_or(name).to_string() };
         if args.is_empty() { return base; }
@@ -187,7 +165,8 @@ impl<'a> TypeEmitContext<'a>
         let t_str = if let Some(node) = ann { Some(self.emit_type_node(node)) }
         else if let Some(inferred) = self.var_types.get(&id).cloned() { self.emit_ttype(&inferred) }
         else { None };
-        if kind == VarKind::Const
+        let already_wrapped = matches!(ann, Some(TypeNode::Named { name, .. }) if matches!(name.as_str(), "Final" | "typing.Final" | "ClassVar" | "typing.ClassVar"));
+        if kind == VarKind::Const && !already_wrapped
         {
             self.needed_typing.insert("Final".into());
             let fin = self.typing_sym("Final");

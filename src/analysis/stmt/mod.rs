@@ -32,7 +32,7 @@ use crate::analysis::stmt::assign::{check_assign, check_assign_chain, check_del_
 use crate::analysis::stmt::ctrl::{check_for_stmt, check_if_stmt, check_while_stmt};
 use crate::analysis::stmt::try_with::{check_try_stmt, check_with_stmt};
 use crate::analysis::type_resolve::resolve_type_node;
-use crate::syntax::ast::{Expr, Stmt, StmtKind};
+use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::types::format::format_type;
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{ClassType, Primitive, TType};
@@ -51,6 +51,9 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
         StmtKind::VarDecl { .. } => check_var_decl(stmt, ctx),
         StmtKind::VarUnpack { .. } => crate::analysis::stmt::var_unpack::check_var_unpack(stmt, ctx),
         StmtKind::AnnAssign { .. } => crate::analysis::stmt::var_unpack::check_ann_assign(stmt, ctx),
+        StmtKind::Assign { target: Expr { kind: ExprKind::Name(an), .. }, value, op: None }
+            if crate::analysis::decls::legacy_bind::try_bind_special_assign(an, value, stmt.span, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename) =>
+            { if !ctx.in_func { ctx.runtime_defined.insert(an.clone()); } }
         StmtKind::Assign { .. } => check_assign(stmt, ctx),
         StmtKind::AssignChain { targets, value } => check_assign_chain(targets, value, stmt.span, ctx),
         StmtKind::Return { value } => crate::analysis::stmt::var_unpack::check_return(value.as_ref(), stmt, ctx),
@@ -82,8 +85,16 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
             check_func_header(stmt, ctx, None, &[]); check_func_body(stmt, ctx, loader, None, &[]);
         }
-        StmtKind::ClassDef { name, type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } =>
+        StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, methods, body, decorators, is_private, .. } =>
         {
+            if crate::analysis::decls::namedtuple::is_typeddict_base(bases, &ctx.type_env)
+            {
+                let td = crate::analysis::decls::namedtuple::build_typeddict_class(name, bases, keywords, fields, body, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename);
+                ctx.type_env.insert(name.clone(), td.clone());
+                ctx.scopes.define(ctx.scope, Symbol::new(name, TType::Type(Box::new(td)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));
+                if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
+                return;
+            }
             let mut need_bases = true;
             if ctx.scopes.lookup_local(ctx.scope, name).is_none()
             {
@@ -94,6 +105,7 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
                 let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
                 let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name: mn, .. } if mn == "__init__"));
                 synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
+                crate::analysis::decls::legacy_bind::finalize_special_class(stmt, bases, &mut cls_t, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename);
                 let ct = TType::Class(cls_t);
                 ctx.type_env.insert(def_id, ct.clone()); ctx.type_env.insert(name.clone(), ct.clone());
                 ctx.scopes.define(ctx.scope, Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));

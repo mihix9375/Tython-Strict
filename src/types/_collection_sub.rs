@@ -59,6 +59,9 @@ pub(crate) fn collection_assignable(
         (TType::DictView(se), TType::DictView(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Awaitable(se), TType::Awaitable(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Type(se), TType::Type(de)) => is_assignable_inner(se, de, env, visited),
+        (TType::Class(sc), TType::Tuple { elems: de, variadic: dv }) =>
+            crate::analysis::decls::namedtuple::namedtuple_elems(sc)
+                .is_some_and(|se| tuple_assignable(&se, false, de, *dv, env, visited)),
         _ => false,
     }
 }

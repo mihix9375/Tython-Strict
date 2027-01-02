@@ -31,8 +31,13 @@ pub(crate) fn can_order_op(op: Option<CmpOp>, lt: &TType, rt: &TType, env: &Type
 
 fn can_order_op_inner(op: Option<CmpOp>, lt: &TType, rt: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>) -> bool
 {
-    let lw = match widen_literal(&resolve_type(lt, env)) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&resolve_type(&b, env)), o => o };
-    let rw = match widen_literal(&resolve_type(rt, env)) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&resolve_type(&b, env)), o => o };
+    let unwrap = |t: &TType| match widen_literal(&resolve_type(t, env))
+    {
+        TType::TypeVar { bound: Some(b), .. } => widen_literal(&resolve_type(&b, env)),
+        TType::Class(c) if c.base_types.iter().any(|bt| matches!(bt, TType::Primitive(_))) => c.base_types.iter().find(|bt| matches!(bt, TType::Primitive(_))).cloned().unwrap(),
+        o => o,
+    };
+    let (lw, rw) = (unwrap(lt), unwrap(rt));
     if is_ord_num(&lw) && is_ord_num(&rw) { return true; }
     if lw == rw && matches!(lw, TType::Primitive(p) if p != Primitive::None) { return true; }
     match (&lw, &rw)

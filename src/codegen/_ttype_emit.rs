@@ -152,6 +152,7 @@ pub(super) fn builtin_alias(name: &str) -> Option<&'static str>
         "List" | "typing.List" => Some("list"),
         "Dict" | "typing.Dict" => Some("dict"),
         "Set" | "typing.Set" => Some("set"),
+        "FrozenSet" | "typing.FrozenSet" => Some("frozenset"),
         "Tuple" | "typing.Tuple" => Some("tuple"),
         "Type" | "typing.Type" => Some("type"),
         _ => None,
@@ -185,7 +186,9 @@ pub(super) fn abc_direct(name: &str) -> Option<&'static str>
         "AsyncGenerator" | "collections.abc.AsyncGenerator" | "typing.AsyncGenerator" => Some("AsyncGenerator"),
         "Awaitable" | "collections.abc.Awaitable" | "typing.Awaitable" => Some("Awaitable"),
         "Sequence" | "collections.abc.Sequence" | "typing.Sequence" => Some("Sequence"),
+        "MutableSequence" | "collections.abc.MutableSequence" | "typing.MutableSequence" => Some("MutableSequence"),
         "Mapping" | "collections.abc.Mapping" | "typing.Mapping" => Some("Mapping"),
+        "MutableMapping" | "collections.abc.MutableMapping" | "typing.MutableMapping" => Some("MutableMapping"),
         _ => None,
     }
 }

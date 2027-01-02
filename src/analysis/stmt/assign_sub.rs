@@ -110,16 +110,8 @@ pub(super) fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<
 {
     match cont_t
     {
-        TType::List(elem) =>
-        {
-            if let Some(it) = idx_t { if !is_assignable(it, &TType::int(), &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "List index must be int"); } }
-            Some((**elem).clone())
-        }
-        TType::Dict(dk, dv) =>
-        {
-            if let Some(it) = idx_t { if !is_assignable(it, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "Dict key type mismatch"); } }
-            Some((**dv).clone())
-        }
+        TType::List(elem) => { if let Some(it) = idx_t { if !is_assignable(it, &TType::int(), &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "List index must be int"); } } Some((**elem).clone()) }
+        TType::Dict(dk, dv) => { if let Some(it) = idx_t { if !is_assignable(it, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "Dict key type mismatch"); } } Some((**dv).clone()) }
         TType::TypedDict(shape) => shape_slot_type(shape, idx_expr, ctx),
         _ => { ctx.span_error(stmt_span, "TY204", format!("Type '{}' is immutable", format_type(cont_t))); None }
     }
@@ -163,12 +155,9 @@ pub(super) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
             crate::analysis::effects::invalidate_iter(&res, val_expr, false, ctx);
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect()
         }
-        TType::Tuple { elems, variadic: true } =>
-        {
-            let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) };
-            elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
-        }
+        TType::Tuple { elems, variadic: true } => { let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) }; elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect() }
         TType::Range => elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(TType::int())) } else { TType::int() }).collect(),
+        TType::Class(c) if crate::analysis::decls::namedtuple::namedtuple_elems(c).is_some() => { let se = crate::analysis::decls::namedtuple::namedtuple_elems(c).unwrap_or_default(); if se.len() == elts.len() && star_i.is_none() { se } else { se.into_iter().take(elts.len()).collect() } }
         TType::Union(ms) if star_i.is_none() && !ms.is_empty() && ms.iter().all(|m| matches!(resolve_type(m, &ctx.type_env), TType::Tuple { elems, variadic: false } if elems.len() == elts.len())) =>
             (0..elts.len()).map(|i| make_union(ms.iter().filter_map(|m| if let TType::Tuple { elems, .. } = resolve_type(m, &ctx.type_env) { elems.get(i).cloned() } else { None }).collect())).collect(),
         _ =>

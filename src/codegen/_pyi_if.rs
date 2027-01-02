@@ -10,12 +10,7 @@ use crate::types::{display_type_ref, resolve_type, ClassType, FuncType, ParamKin
 use crate::types::typesys::make_union;
 
 /// Emit stub sections for declarations guaranteed across both branches of an `if`/`else`.
-pub(super) fn emit_stub_if(
-    stmt: &Stmt,
-    result: &CheckResult,
-    ctx: &mut TypeEmitContext<'_>,
-    indent: &str,
-) -> Vec<Vec<String>>
+pub(super) fn emit_stub_if(stmt: &Stmt, result: &CheckResult, ctx: &mut TypeEmitContext<'_>, indent: &str) -> Vec<Vec<String>>
 {
     let StmtKind::If { body, orelse, .. } = &stmt.kind else { return Vec::new(); };
     if orelse.is_empty() { return Vec::new(); }
@@ -27,12 +22,7 @@ pub(super) fn emit_stub_if(
         if !e_vars.contains(&vname) || result.private_names.contains(&vname) { continue; }
         let Some(sym) = result.symbols.get(&vname) else { continue; };
         let ty_s = ctx.emit_ttype(&sym.ty).unwrap_or_else(|| "object".into());
-        let ann = if sym.kind == SymbolKind::Const
-        {
-            ctx.needed_typing.insert("Final".into());
-            format!("{}[{ty_s}]", ctx.typing_sym("Final"))
-        }
-        else { ty_s };
+        let ann = if sym.kind == SymbolKind::Const { ctx.needed_typing.insert("Final".into()); format!("{}[{ty_s}]", ctx.typing_sym("Final")) } else { ty_s };
         sections.push(vec![format!("{indent}{vname}: {ann}")]);
     }
     for cname in b_cls
@@ -44,10 +34,7 @@ pub(super) fn emit_stub_if(
     sections
 }
 
-fn push_unique(out: &mut Vec<String>, name: &str)
-{
-    if !out.iter().any(|n| n == name) { out.push(name.to_string()); }
-}
+fn push_unique(out: &mut Vec<String>, name: &str) { if !out.iter().any(|n| n == name) { out.push(name.to_string()); } }
 
 fn collect_branch_decls(stmts: &[Stmt], priv_names: &BTreeSet<String>) -> (Vec<String>, Vec<String>)
 {
@@ -57,10 +44,9 @@ fn collect_branch_decls(stmts: &[Stmt], priv_names: &BTreeSet<String>) -> (Vec<S
     {
         match &stmt.kind
         {
-            StmtKind::VarDecl { name, is_private, .. } if !*is_private && !priv_names.contains(name) =>
-                push_unique(&mut vars, name),
-            StmtKind::ClassDef { name, is_private, .. } if !*is_private && !priv_names.contains(name) =>
-                push_unique(&mut classes, name),
+            StmtKind::VarDecl { name, is_private, .. } if !*is_private && !priv_names.contains(name) => push_unique(&mut vars, name),
+            StmtKind::VarUnpack { target, is_private: false, .. } => { let mut ns = std::collections::HashSet::new(); crate::analysis::ast_walk::collect_target_names(target, &mut ns); for n in ns { if !priv_names.contains(&n) { push_unique(&mut vars, &n); } } }
+            StmtKind::ClassDef { name, is_private, .. } if !*is_private && !priv_names.contains(name) => push_unique(&mut classes, name),
             StmtKind::If { body, orelse, .. } if !orelse.is_empty() =>
             {
                 let (bv, bc) = collect_branch_decls(body, priv_names);

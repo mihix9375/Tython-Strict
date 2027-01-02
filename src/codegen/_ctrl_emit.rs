@@ -8,14 +8,7 @@ use crate::codegen::_pat_emit::emit_case_pattern;
 use crate::codegen::expr_emit::emit_expr;
 use crate::syntax::ast::{Expr, MatchCase, Stmt, StmtKind, TryHandler};
 
-pub(super) fn emit_if(
-    em: &mut StmtEmitter<'_, '_>,
-    test: &Expr,
-    body: &[Stmt],
-    orelse: &[Stmt],
-    indent: &str,
-    class_tp: &[String],
-) -> Vec<String>
+pub(super) fn emit_if(em: &mut StmtEmitter<'_, '_>, test: &Expr, body: &[Stmt], orelse: &[Stmt], indent: &str, class_tp: &[String]) -> Vec<String>
 {
     let sub_indent = format!("{indent}    ");
     let mut lines = vec![format!("{indent}if {}:", emit_expr(test))];
@@ -40,15 +33,7 @@ pub(super) fn emit_if(
     lines
 }
 
-pub(super) fn emit_try(
-    em: &mut StmtEmitter<'_, '_>,
-    body: &[Stmt],
-    handlers: &[TryHandler],
-    orelse: &[Stmt],
-    finalbody: &[Stmt],
-    indent: &str,
-    class_tp: &[String],
-) -> Vec<String>
+pub(super) fn emit_try(em: &mut StmtEmitter<'_, '_>, body: &[Stmt], handlers: &[TryHandler], orelse: &[Stmt], finalbody: &[Stmt], indent: &str, class_tp: &[String]) -> Vec<String>
 {
     let sub_indent = format!("{indent}    ");
     let mut lines = vec![format!("{indent}try:")];
@@ -78,13 +63,7 @@ pub(super) fn emit_try(
     lines
 }
 
-pub(super) fn emit_match(
-    em: &mut StmtEmitter<'_, '_>,
-    subject: &Expr,
-    cases: &[MatchCase],
-    indent: &str,
-    class_tp: &[String],
-) -> Vec<String>
+pub(super) fn emit_match(em: &mut StmtEmitter<'_, '_>, subject: &Expr, cases: &[MatchCase], indent: &str, class_tp: &[String]) -> Vec<String>
 {
     let mut lines = vec![format!("{indent}match {}:", emit_expr(subject))];
     let (c_indent, b_indent) = (format!("{indent}    "), format!("{indent}        "));
@@ -105,13 +84,7 @@ pub(super) fn emit_match(
     lines
 }
 
-pub(super) fn emit_func(
-    em: &mut StmtEmitter<'_, '_>,
-    stmt: &Stmt,
-    indent: &str,
-    in_class: bool,
-    class_tp: &[String],
-) -> Vec<String>
+pub(super) fn emit_func(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str, in_class: bool, class_tp: &[String]) -> Vec<String>
 {
     let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, body, decorators, is_async, .. } = &stmt.kind
     else { return Vec::new(); };
@@ -177,9 +150,11 @@ pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str
     }
     let prev_tp = em.ctx.active_type_params.len(); em.ctx.active_type_params.extend(type_params.iter().cloned());
     let opt_fields: Vec<_> = fields.iter().filter(|f| f.optional).collect();
+    let is_enum = bases.iter().any(|b| crate::analysis::modules::pyi::types::expr_chain(b).is_some_and(|c| crate::analysis::decls::enum_synth::enum_kind_of_name(&c).is_some()));
     for s in rest.iter().filter(|s| !matches!(&s.kind, StmtKind::FuncDef { .. }))
     {
         if !opt_fields.is_empty() && matches!(&s.kind, StmtKind::Pass) { continue; }
+        if is_enum { if let StmtKind::VarDecl { name: vn, type_ann, value: Some(v), .. } = &s.kind { let lhs = match type_ann { Some(a) => format!("{vn}: {}", em.ctx.emit_type_node(a)), None => vn.clone() }; emitted.push(format!("{body_indent}{lhs} = {}", emit_expr(v))); continue; } }
         emitted.extend(em.emit_stmt(s, &body_indent, true, type_params));
     }
     for fld in opt_fields

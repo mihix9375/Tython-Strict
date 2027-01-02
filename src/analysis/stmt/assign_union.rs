@@ -87,6 +87,7 @@ pub(super) fn check_union_attr_write(
         {
             let at = resolve_attribute(t, attr, target, ctx);
             if matches!(at, TType::Never) { continue; }
+            if matches!(t, TType::Class(_)) && crate::analysis::type_subst::collect_class_bundle(t, &ctx.type_env).attrs.get(attr).is_some_and(|f| f.is_class_var) { ctx.expr_error(target, "TY204", format!("Cannot assign to ClassVar '{attr}' via instance")); continue; }
             (at.clone(), at, format!("Attribute '{attr}'"))
         };
         let vt = match op
