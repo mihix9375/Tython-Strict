@@ -13,6 +13,12 @@ pub(super) fn parse_paren_expr(c: &mut TokCursor<'_>) -> Result<ExprKind, Vec<Di
     let mut g = c.guard_depth(span)?;
     let c = &mut *g;
     if c.match_op(")") { return Ok(ExprKind::Tuple(Vec::new())); }
+    if c.peek_opt().is_some_and(|t| t.is_ident("yield"))
+    {
+        let mut y = parse_yield_expr(c)?;
+        c.expect_op(")")?;
+        return Ok(std::mem::replace(&mut y.kind, ExprKind::NoneLit));
+    }
     let mut first = if c.match_op("*") { parse_starred(c)? } else { parse_single_expr(c)? };
     if c.match_op(")") { return Ok(std::mem::replace(&mut first.kind, ExprKind::NoneLit)); }
     finish_paren_tail(c, first)
@@ -146,6 +152,28 @@ fn parse_starred(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
     let span = s.to(inner.span);
     let id = c.alloc();
     Ok(Expr { id, span, kind: ExprKind::Starred(Box::new(inner)) })
+}
+
+/// Parse `yield`, `yield expr`, `yield a, b`, or `yield from expr` at RHS / parenthesized position.
+pub(super) fn parse_yield_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>
+{
+    let start = c.advance()?.span;
+    if c.at_end() || c.peek_opt().is_some_and(|t| t.is_op(")")) { return Ok(Expr { id: c.alloc(), span: start, kind: ExprKind::Yield(None) }); }
+    if c.match_ident("from")
+    {
+        let sub = parse_single_expr(c)?;
+        return Ok(Expr { id: c.alloc(), span: start.to(sub.span), kind: ExprKind::YieldFrom(Box::new(sub)) });
+    }
+    let first = parse_star_or_expr(c)?;
+    let val = if c.match_op(",")
+    {
+        let mut items = vec![first];
+        while !c.at_end() && !c.peek_opt().is_some_and(|t| t.is_op(")")) { items.push(parse_star_or_expr(c)?); if !c.match_op(",") { break; } }
+        let span = items[0].span.to(c.prev_span());
+        Expr { id: c.alloc(), span, kind: ExprKind::Tuple(items) }
+    }
+    else { first };
+    Ok(Expr { id: c.alloc(), span: start.to(val.span), kind: ExprKind::Yield(Some(Box::new(val))) })
 }
 
 fn parse_star_or_expr(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnostic>>

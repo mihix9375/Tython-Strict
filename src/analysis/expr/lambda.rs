@@ -85,7 +85,7 @@ pub(crate) fn check_lambda(params: &[ParamNode], body: &Expr, expr: &Expr, ctx: 
             }
         }
     }
-    TType::Func(FuncType { params: p_types, ret: Box::new(ret_t), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
+    TType::Func(FuncType::simple(p_types, ret_t))
 }
 
 /// Immediately-invoked lambda `(lambda a, b: a + b)(1, 2)` evaluates args once and propagates `expected`.
@@ -132,7 +132,7 @@ pub(crate) fn check_lambda_iife(
         }
     }
     let exp_ret = expected.cloned().unwrap_or(TType::Unknown);
-    let exp_fn = TType::Func(FuncType { params: inferred, ret: Box::new(exp_ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
+    let exp_fn = TType::Func(FuncType::simple(inferred, exp_ret));
     let lam_t = check_lambda(params, body, lam_expr, ctx, Some(&exp_fn));
     ctx.expr_types.insert(lam_expr.id, lam_t.clone());
     if let TType::Func(f) = lam_t

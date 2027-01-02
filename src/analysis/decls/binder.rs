@@ -11,7 +11,9 @@ pub use crate::analysis::decls::decl_bind::{
     resolve_interface as bind_resolve_interface,
     resolve_params,
 };
-use crate::analysis::decls::decl_bind::{make_class_def_id, resolve_class_full, resolve_func_type_full, resolve_interface};
+use crate::analysis::decls::decl_bind::{make_class_def_id, resolve_class_full, resolve_func_type_with_specs, resolve_interface};
+use crate::analysis::decls::gen_check::body_has_yield;
+use crate::analysis::decls::overload_bind::{attach_overload_or_finalize, is_overload_dec, report_missing_overload_impls};
 use crate::analysis::module_loader::{real_file_path, CheckTypyFn, ModuleLoader};
 use crate::analysis::modules::import_bind::bind_import_stmt;
 pub use crate::analysis::modules::import_bind::{bind_import_stmt as bind_import, resolve_module_type};
@@ -95,11 +97,9 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         }
         if let Some((name, is_priv, is_func)) = decl_name(stmt)
         {
-            if !seen_names.insert(name.to_string())
-            {
-                diagnostics.push(Diagnostic::error(filename, stmt.span.line, stmt.span.col, "TY101", format!("Duplicate top-level definition '{name}'")));
-                continue;
-            }
+            let is_ov = matches!(&stmt.kind, StmtKind::FuncDef { decorators, .. } if is_overload_dec(decorators));
+            if !is_ov && !seen_names.insert(name.to_string()) { diagnostics.push(Diagnostic::error(filename, stmt.span.line, stmt.span.col, "TY101", format!("Duplicate top-level definition '{name}'"))); continue; }
+            if is_ov { continue; }
             primary_stmts.insert(stmt.id);
             if is_priv { private_names.insert(name.to_string()); }
             if !is_func
@@ -117,22 +117,22 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         let (line, col) = (stmt.span.line, stmt.span.col);
         match &stmt.kind
         {
-            StmtKind::TypeAlias { name, type_params, value, is_private } =>
+            StmtKind::TypeAlias { name, type_params, value, is_private, .. } =>
             {
                 let tp: BTreeSet<String> = type_params.iter().cloned().collect();
                 let resolved = resolve_type_node(value, &type_env, &mut diagnostics, filename, &tp, Some(name));
                 type_env.insert(name.clone(), resolved.clone());
                 scopes.define(root_scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, line, col, *is_private));
             }
-            StmtKind::InterfaceDef { name, type_params, fields, methods, is_private } =>
+            StmtKind::InterfaceDef { name, type_params, fields, methods, is_private, .. } =>
             {
                 let iface = TType::Interface(resolve_interface(name, type_params, fields, methods, &type_env, &mut diagnostics, filename));
                 type_env.insert(name.clone(), iface.clone());
                 scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private));
             }
-            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private, .. } =>
+            StmtKind::ClassDef { name, type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } =>
             {
-                let cls_t = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
+                let cls_t = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
                 let def_id = cls_t.def_id.clone();
                 let cls = TType::Class(cls_t);
                 type_env.insert(def_id, cls.clone());
@@ -147,7 +147,7 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
     for stmt in &module.body
     {
         if !primary_stmts.contains(&stmt.id) { continue; }
-        if let StmtKind::TypeAlias { name, type_params, value, is_private } = &stmt.kind
+        if let StmtKind::TypeAlias { name, type_params, value, is_private, .. } = &stmt.kind
         {
             if type_env.get(name).is_some_and(contains_type_ref)
             {
@@ -174,17 +174,23 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
     }
 
     prebind_if_vars(&module.body, &mut scopes, root_scope, &mut type_env, &mut ignored, filename, Some(&dc_aliases));
+    let mut pending_ov = HashMap::new();
     for stmt in &module.body
     {
-        if !primary_stmts.contains(&stmt.id) { continue; }
-        if let StmtKind::FuncDef { name, type_params, params, ret, body, is_async, is_private, .. } = &stmt.kind
+        if let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, body, decorators, is_async, is_private, .. } = &stmt.kind
         {
+            let is_ov = is_overload_dec(decorators);
+            if !is_ov && !primary_stmts.contains(&stmt.id) { continue; }
             let empty_tp = BTreeSet::new();
-            let mut fn_t = resolve_func_type_full(name, type_params, params, ret.as_ref(), *is_async, false, false, &type_env, &mut diagnostics, filename, None, &empty_tp);
+            let mut fn_t = resolve_func_type_with_specs(name, type_params, type_param_specs, params, ret.as_ref(), *is_async, body_has_yield(body), false, false, &type_env, &mut diagnostics, filename, None, &empty_tp);
             fn_t.orderable_tps = infer_orderable_tps(params, body, type_params);
-            scopes.define(root_scope, Symbol::new(name, TType::Func(fn_t), SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
+            if let Some(final_f) = attach_overload_or_finalize(&mut pending_ov, name, is_ov, fn_t)
+            {
+                scopes.define(root_scope, Symbol::new(name, TType::Func(final_f), SymbolKind::Func, stmt.span.line, stmt.span.col, *is_private));
+            }
         }
     }
+    report_missing_overload_impls(&pending_ov, &module.body, filename, &mut diagnostics);
     propagate_orderable_tps(module, &mut scopes, root_scope);
     BindResult { scopes, root_scope, type_env, private_names, diagnostics }
 }

@@ -8,10 +8,7 @@ pub(super) fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamTy
 pub(super) fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::VarArgs) }
 pub(super) fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwArgs) }
 pub(super) fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
-pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
-{
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
-}
+pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> TType { TType::Func(FuncType::simple(params, ret)) }
 
 /// Built-in methods available on `int` and `bool` instances.
 pub(crate) fn int_method(attr: &str) -> Option<TType>

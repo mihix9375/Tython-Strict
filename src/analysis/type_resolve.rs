@@ -10,9 +10,7 @@ use crate::syntax::ast::TypeNode;
 use crate::syntax::token::Span;
 use crate::types::format::format_type;
 use crate::types::subtyping::TypeEnv;
-use crate::types::typesys::{
-    make_union, FieldSpec, FuncType, ParamKind, ParamType, TType, TypedDictShape,
-};
+use crate::types::typesys::{make_union, FieldSpec, TType, TypedDictShape};
 
 fn lookup_primitive(name: &str) -> Option<TType>
 {
@@ -57,17 +55,7 @@ pub fn resolve_type_node(
             TType::TypedDict(TypedDictShape { name: alias_name.map(str::to_string), fields: fs })
         }
         TypeNode::Callable { params, ret, .. } =>
-        {
-            let any_params = params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. });
-            let ps = if any_params { Vec::new() }
-            else
-            {
-                resolve_list(params, type_env, diagnostics, filename, type_params).into_iter().enumerate()
-                    .map(|(i, ty)| ParamType::with_kind(format!("p{i}"), ty, false, ParamKind::PosOnly)).collect()
-            };
-            let rt = resolve_type_node(ret, type_env, diagnostics, filename, type_params, None);
-            TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params, is_lru_wrapped: false, orderable_tps: Vec::new() })
-        }
+            crate::analysis::type_resolve_ext::resolve_callable_node(params, ret, type_env, diagnostics, filename, type_params),
         TypeNode::Named { name, args, span, .. } => resolve_named(name, args, *span, type_env, diagnostics, filename, type_params),
     }
 }
@@ -110,8 +98,8 @@ fn resolve_named(
         if !args.is_empty() { err(diagnostics, filename, span, format!("Type '{name}' does not accept type arguments")); }
         return prim;
     }
-    if let Some(u) = resolve_unary_generic(name, args, span, type_env, diagnostics, filename, type_params) { return u; }
-    if matches!(name, "dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping")
+    if let Some(u) = crate::analysis::type_resolve_ext::resolve_ext_named(name, args, span, type_env, diagnostics, filename, type_params) { return u; }
+    if matches!(name, "dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping" | "MutableMapping" | "typing.MutableMapping" | "collections.abc.MutableMapping")
     {
         if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Error; }
         let (k, v) = (resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None));
@@ -160,39 +148,6 @@ fn resolve_named(
     }
     err(diagnostics, filename, span, format!("Unknown type '{name}'"));
     TType::Error
-}
-
-fn resolve_unary_generic(
-    name: &str, args: &[TypeNode], span: Span, type_env: &TypeEnv,
-    diagnostics: &mut Vec<Diagnostic>, filename: &str, type_params: &BTreeSet<String>,
-) -> Option<TType>
-{
-    let is_unary = matches!(
-        name,
-        "list" | "typing.List" | "set" | "typing.Set" | "type" | "typing.Type"
-        | "Sequence" | "typing.Sequence" | "collections.abc.Sequence"
-        | "Iterable" | "typing.Iterable" | "collections.abc.Iterable"
-        | "Iterator" | "typing.Iterator" | "collections.abc.Iterator"
-        | "DictView" | "Awaitable" | "typing.Awaitable" | "collections.abc.Awaitable"
-    );
-    if !is_unary { return None; }
-    if args.len() != 1 { err(diagnostics, filename, span, format!("{name} requires exactly 1 type argument")); return Some(TType::Error); }
-    let elem = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
-    if matches!(name, "set" | "typing.Set") && !is_hashable(&elem, type_env)
-    {
-        diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Set element type '{}' is not hashable", format_type(&elem))));
-    }
-    Some(match name
-    {
-        "list" | "typing.List" => TType::List(Box::new(elem)),
-        "set" | "typing.Set" => TType::Set(Box::new(elem)),
-        "type" | "typing.Type" => TType::Type(Box::new(elem)),
-        "Sequence" | "typing.Sequence" | "collections.abc.Sequence" => TType::Sequence(Box::new(elem)),
-        "Iterable" | "typing.Iterable" | "collections.abc.Iterable" => TType::Iterable(Box::new(elem)),
-        "Iterator" | "typing.Iterator" | "collections.abc.Iterator" => TType::Iterator(Box::new(elem)),
-        "DictView" => TType::DictView(Box::new(elem)),
-        _ => TType::Awaitable(Box::new(elem)),
-    })
 }
 
 fn err(diagnostics: &mut Vec<Diagnostic>, filename: &str, span: Span, msg: String) { diagnostics.push(Diagnostic::error_span(filename, span, "TY102", msg)); }

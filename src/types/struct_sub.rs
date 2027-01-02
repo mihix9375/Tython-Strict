@@ -52,6 +52,9 @@ pub fn strip_self_for(fn_t: &FuncType, is_static: bool) -> FuncType
                     any_params: fn_t.any_params,
                     is_lru_wrapped: fn_t.is_lru_wrapped,
                     orderable_tps: fn_t.orderable_tps.clone(),
+                    overloads: fn_t.overloads.iter().map(|o| strip_self_for(o, false)).collect(),
+                    param_spec: fn_t.param_spec.clone(),
+                    tp_bounds: fn_t.tp_bounds.clone(),
                 };
             }
         }

@@ -67,7 +67,7 @@ pub(super) fn parse_annotated(c: &mut TokCursor<'_>, start: Span) -> Result<Type
     Ok(TypeNode::Annotated { id, inner, meta, span: start.to(c.prev_span()) })
 }
 
-/// Parse `Callable[[P1, ...], R]` or `Callable[..., R]`.
+/// Parse `Callable[[P1, ...], R]`, `Callable[..., R]`, `Callable[P, R]`, or `Callable[Concatenate[..., P], R]`.
 pub(super) fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeNode, Vec<Diagnostic>>
 {
     let params = if c.match_op("...")
@@ -75,9 +75,8 @@ pub(super) fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeN
         let id = c.alloc();
         vec![TypeNode::Ellipsis { id, span: c.prev_span() }]
     }
-    else
+    else if c.match_op("[")
     {
-        c.expect_op("[")?;
         let mut ps = Vec::new();
         while !c.match_op("]")
         {
@@ -85,6 +84,10 @@ pub(super) fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeN
             if !c.match_op(",") { c.expect_op("]")?; break; }
         }
         ps
+    }
+    else
+    {
+        vec![parse_union(c)?]
     };
     c.expect_op(",")?;
     let ret = Box::new(parse_union(c)?);

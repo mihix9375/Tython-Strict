@@ -110,9 +110,9 @@ pub(crate) fn prebind_if_vars(
             let (mut tys, mut any_priv, mut first_span) = (Vec::new(), false, None);
             for cs in tss.into_iter().chain(ess.iter().copied())
             {
-                let StmtKind::ClassDef { type_params, bases, fields, methods, body, decorators, is_private, .. } = &cs.kind else { continue; };
+                let StmtKind::ClassDef { type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } = &cs.kind else { continue; };
                 if first_span.is_none() { first_span = Some(cs.span); }
-                let cls = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, env, diags, filename, cs.span, dc_aliases);
+                let cls = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, env, diags, filename, cs.span, dc_aliases);
                 let ct = TType::Class(cls.clone());
                 env.insert(cls.def_id, ct.clone());
                 tys.push(ct);

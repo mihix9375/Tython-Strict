@@ -8,7 +8,7 @@ use crate::analysis::decls::dataclass::is_dc_dec;
 use crate::analysis::expr::call_extra::unify_tv;
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::scope::{Symbol, SymbolKind};
-use crate::analysis::type_subst::{collect_class_members, substitute_type_vars};
+use crate::analysis::type_subst::collect_class_members;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::struct_sub::strip_self_for;
@@ -23,14 +23,25 @@ fn is_stdlib_dec_expr(dec: &Expr, ctx: &CheckContext) -> bool
     {
         ExprKind::Name(id) =>
         {
-            if matches!(id.as_str(), "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod")
+            if matches!(id.as_str(), "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod" | "contextmanager" | "asynccontextmanager" | "cached_property")
             {
                 return ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import);
             }
             BUILTIN_DECORATORS.contains(&id.as_str())
         }
-        ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter" | "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod"),
+        ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter" | "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod" | "contextmanager" | "asynccontextmanager" | "cached_property"),
         _ => false,
+    }
+}
+
+fn cm_dec_kind(dec: &Expr, ctx: &CheckContext) -> Option<bool>
+{
+    match &dec.kind
+    {
+        ExprKind::Name(id) if matches!(id.as_str(), "contextmanager" | "asynccontextmanager")
+            && ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import) => Some(id == "asynccontextmanager"),
+        ExprKind::Attribute { attr, .. } if matches!(attr.as_str(), "contextmanager" | "asynccontextmanager") => Some(attr == "asynccontextmanager"),
+        _ => None,
     }
 }
 
@@ -62,6 +73,23 @@ pub(crate) fn apply_decorators(decorators: &[Expr], mut cur: TType, ctx: &mut Ch
             if is_lru_cache_dec(dec, ctx)
             {
                 if let TType::Func(mut f) = cur { f.is_lru_wrapped = true; cur = TType::Func(f); used_user = true; }
+            }
+            if let Some(is_acm) = cm_dec_kind(dec, ctx)
+            {
+                if let TType::Func(mut f) = cur
+                {
+                    let elem = match (is_acm, resolve_type(&f.ret, &ctx.type_env))
+                    {
+                        (false, TType::Iterator(e) | TType::Iterable(e)) => Some(*e),
+                        (false, TType::Generator(g)) => Some(g.0),
+                        (true, TType::AsyncIterator(e) | TType::AsyncIterable(e)) => Some(*e),
+                        (true, TType::AsyncGenerator(g)) => Some(g.0),
+                        _ => None,
+                    };
+                    if let Some(el) = elem { f.is_async = false; f.ret = Box::new(crate::analysis::modules::stdlib::async_mod::gen_cm_class(el, is_acm)); }
+                    else { ctx.expr_error(dec, "TY204", if is_acm { "@asynccontextmanager function must return AsyncIterator/AsyncGenerator" } else { "@contextmanager function must return Iterator/Generator" }); }
+                    cur = TType::Func(f); used_user = true;
+                }
             }
             continue;
         }
@@ -123,9 +151,13 @@ fn apply_single_dec(dec: &Expr, dec_t: &TType, cur: &TType, ctx: &mut CheckConte
                 ctx.expr_error(dec, "TY204", "Decorator cannot take positional target");
                 return TType::Unknown;
             }
-            let (mut map, mut locked) = (HashMap::new(), HashSet::new());
+            let (mut map, mut locked, mut ps_map) = (HashMap::new(), HashSet::new(), HashMap::new());
             if !df.type_params.is_empty() { unify_tv(&p0.ty, cur, &mut map, &mut locked, false, &ctx.type_env); }
-            let exp0 = if map.is_empty() { p0.ty.clone() } else { substitute_type_vars(&p0.ty, &map) };
+            if let (TType::Func(pf), TType::Func(af)) = (resolve_type(&p0.ty, &ctx.type_env), resolve_type(cur, &ctx.type_env))
+            {
+                crate::analysis::expr::call_overload::capture_param_spec(&pf, &af, &mut ps_map);
+            }
+            let exp0 = crate::analysis::expr::call_overload::subst_tv_and_ps(&p0.ty, &map, &ps_map);
             if !is_assignable(cur, &exp0, &ctx.type_env)
             {
                 ctx.expr_error(dec, "TY204", format!("Decorator expects '{}', got '{}'", format_type(&exp0), format_type(cur)));
@@ -134,7 +166,7 @@ fn apply_single_dec(dec: &Expr, dec_t: &TType, cur: &TType, ctx: &mut CheckConte
             {
                 ctx.expr_error(dec, "TY204", "Decorator requires additional args");
             }
-            if map.is_empty() { (*df.ret).clone() } else { substitute_type_vars(&df.ret, &map) }
+            crate::analysis::expr::call_overload::subst_tv_and_ps(&df.ret, &map, &ps_map)
         }
         TType::Type(inner) =>
         {

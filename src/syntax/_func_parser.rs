@@ -152,7 +152,7 @@ pub(super) fn parse_func_def(
         return Err(param_err(filename, span, "Expected function name"));
     }
     let name = header[1].lexeme.clone();
-    let (type_params, idx) = parse_opt_type_params(header, 2, filename)?;
+    let (type_params, type_param_specs, idx) = parse_opt_type_params(header, 2, filename, &mut parser.next_id)?;
     if idx >= header.len() || !header[idx].is_op("(")
     {
         return Err(param_err(filename, span, "Expected '(' in function definition"));
@@ -185,6 +185,7 @@ pub(super) fn parse_func_def(
         {
             name,
             type_params,
+            type_param_specs,
             params,
             ret,
             body,

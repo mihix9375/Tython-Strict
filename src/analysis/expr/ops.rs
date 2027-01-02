@@ -22,7 +22,7 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     let mut out = Vec::new();
     for m in flatten_members(&res)
     {
-        let w = widen_literal(&m);
+        let w = match widen_literal(&m) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&b), o => o };
         if let Some(dt) = check_unary_dunder(op, &w, expr, ctx) { out.push(dt); continue; }
         let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float | Primitive::Complex)) };
         if !ok
@@ -60,10 +60,10 @@ pub(crate) fn check_bin_op(
     let mut out = Vec::new();
     for lm in &lmems
     {
-        let lt = widen_literal(lm);
+        let lt = match widen_literal(lm) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&b), o => o };
         for rm in &rmems
         {
-            let rt = widen_literal(rm);
+            let rt = match widen_literal(rm) { TType::TypeVar { bound: Some(b), .. } => widen_literal(&b), o => o };
             let res_opt = bin_single(op, &lt, &rt, right_expr)
                 .or_else(|| check_binop_dunder(op, &lt, &rt, expr, ctx));
             let Some(res) = res_opt else

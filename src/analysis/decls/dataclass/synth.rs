@@ -164,6 +164,7 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         {
             params: init_params, ret: Box::new(TType::none()),
             type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(),
+            overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new(),
         };
         cls_t.methods.retain(|(mn, _)| mn != "__init__");
         cls_t.methods.push(("__init__".to_string(), init_fn));

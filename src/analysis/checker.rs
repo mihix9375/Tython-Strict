@@ -109,9 +109,10 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
                 }
                 ctx.runtime_defined.insert(name.clone());
             }
-            StmtKind::FuncDef { name, .. } =>
+            StmtKind::FuncDef { name, decorators, .. } =>
             {
-                if seen_decls.insert(name.clone()) { check_func_header(stmt, &mut ctx, None, &[]); deferred_funcs.push(stmt); }
+                if crate::analysis::decls::overload_bind::is_overload_dec(decorators) { check_func_header(stmt, &mut ctx, None, &[]); }
+                else if seen_decls.insert(name.clone()) { check_func_header(stmt, &mut ctx, None, &[]); deferred_funcs.push(stmt); }
                 ctx.runtime_defined.insert(name.clone());
             }
             StmtKind::InterfaceDef { name, .. } => { check_interface_def(stmt, &mut ctx); ctx.runtime_defined.insert(name.clone()); }

@@ -130,8 +130,8 @@ fn collect_expr_refs(e: &Expr, locals: &HashSet<String>, env: &RefEnv<'_>, out: 
             if let Some(cn) = ctor_class_name(value, env.top) { out.insert(format!("{cn}.{attr}")); }
             collect_expr_refs(value, locals, env, out);
         }
-        ExprKind::Unary { operand: value, .. } | ExprKind::Await(value)
-        | ExprKind::Starred(value) | ExprKind::NamedExpr { value, .. } => collect_expr_refs(value, locals, env, out),
+        ExprKind::Unary { operand: value, .. } | ExprKind::Await(value) | ExprKind::Yield(Some(value))
+        | ExprKind::YieldFrom(value) | ExprKind::Starred(value) | ExprKind::NamedExpr { value, .. } => collect_expr_refs(value, locals, env, out),
         ExprKind::Binary { left, right, .. } => { collect_expr_refs(left, locals, env, out); collect_expr_refs(right, locals, env, out); }
         ExprKind::Call { func, args, keywords } =>
         {

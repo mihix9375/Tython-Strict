@@ -102,6 +102,8 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::Call { func, args, keywords } => check_call_and_post(expr, func, args, keywords, ctx, expected),
         ExprKind::IfExp { test, body, orelse } => check_ifexp(test, body, orelse, ctx, expected),
         ExprKind::Await(sub) => check_await(sub, expr, ctx, expected),
+        ExprKind::Yield(v) => crate::analysis::decls::gen_check::check_yield(v.as_deref(), expr, ctx),
+        ExprKind::YieldFrom(v) => crate::analysis::decls::gen_check::check_yield_from(v, expr, ctx),
         ExprKind::NamedExpr { target, value } => check_named_expr(target, value, expr, ctx),
         ExprKind::Lambda { params, body } => check_lambda(params, body, expr, ctx, expected),
         ExprKind::Starred(inner) => { let it = check_expr(inner, ctx, None); iter_elem_type(&it, inner, ctx) }
@@ -113,18 +115,12 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     if FORBIDDEN_CALLS.contains(&id) { ctx.expr_error(expr, "TY301", format!("Forbidden dynamic reference '{id}'")); return TType::Never; }
     if ctx.in_func && ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, id).is_none() && ctx.fn_local_decls.contains(id)
-    {
-        ctx.expr_error(expr, "TY202", format!("Local variable '{id}' referenced before declaration"));
-        return TType::Never;
-    }
+    { ctx.expr_error(expr, "TY202", format!("Local variable '{id}' referenced before declaration")); return TType::Never; }
     if !ctx.in_func && ctx.checking_top_level
     {
         let root = ctx.scopes.root();
         if ctx.scopes.lookup_local(root, id).is_some() && ctx.scopes.lookup_below(ctx.scope, root, id).is_none() && !ctx.runtime_defined.contains(id)
-        {
-            ctx.expr_error(expr, "TY202", format!("Identifier '{id}' used before its definition"));
-            return TType::Never;
-        }
+        { ctx.expr_error(expr, "TY202", format!("Identifier '{id}' used before its definition")); return TType::Never; }
     }
     if let Some(found) = ctx.lookup_var(id)
     {

@@ -20,6 +20,7 @@ fn bare_cls(name: &str, bases: &[&str]) -> ClassType
         properties: vec![], static_methods: BTreeSet::new(), class_methods: BTreeSet::new(),
         is_frozen: false, type_args: vec![], is_dataclass: false, is_ordered: false,
         match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(),
+        tp_defaults: vec![], tp_bounds: vec![], enum_members: None, is_enum_flag: false,
     }
 }
 
@@ -76,6 +77,7 @@ fn matrix_subst_func_shadows_local_type_params()
         ret: Box::new(t_var),
         type_params: vec!["T".into()],
         is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: vec![],
+        overloads: vec![], param_spec: None, tp_bounds: vec![],
     };
     let map = HashMap::from([("T".to_string(), TType::int()), ("U".to_string(), TType::str())]);
     let TType::Func(out) = substitute_type_vars(&TType::Func(inner), &map) else { panic!("expected Func"); };

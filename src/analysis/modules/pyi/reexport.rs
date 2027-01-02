@@ -163,9 +163,9 @@ pub(crate) fn snapshot_init_partial_exports(
                 if *is_private { private_names.insert(name.clone()); }
                 symbols.entry(name.clone()).or_insert_with(|| Symbol::new(name, TType::Func(ft), SymbolKind::Func, s.span.line, s.span.col, *is_private));
             }
-            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private, .. } =>
+            StmtKind::ClassDef { name, type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } =>
             {
-                let c = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &p_env, &mut ignored, filename, s.span, None);
+                let c = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, &p_env, &mut ignored, filename, s.span, None);
                 let did = c.def_id.clone();
                 let ct = TType::Class(c);
                 p_env.entry(did).or_insert_with(|| ct.clone());

@@ -31,8 +31,10 @@ pub fn collect_type_vars(ty: &TType, out: &mut Vec<String>)
             for (_, f) in &i.methods { collect_func_type_vars(f, out); }
         }
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
-        | TType::Iterator(e) | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) =>
-            collect_type_vars(e, out),
+        | TType::Iterator(e) | TType::AsyncIterable(e) | TType::AsyncIterator(e)
+        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => collect_type_vars(e, out),
+        TType::Generator(g) => { collect_type_vars(&g.0, out); collect_type_vars(&g.1, out); collect_type_vars(&g.2, out); }
+        TType::AsyncGenerator(g) => { collect_type_vars(&g.0, out); collect_type_vars(&g.1, out); }
         TType::Dict(k, v) => { collect_type_vars(k, out); collect_type_vars(v, out); }
         TType::Mapping(kv) => { collect_type_vars(&kv.0, out); collect_type_vars(&kv.1, out); }
         TType::GenericRef(b) => for a in &b.1 { collect_type_vars(a, out); },
@@ -43,18 +45,20 @@ pub fn collect_type_vars(ty: &TType, out: &mut Vec<String>)
     }
 }
 
-/// Apply positional generic `args` to `ty`, returning `None` on arity mismatch.
+/// Apply positional generic `args` to `ty`, filling trailing `tp_defaults` when available.
 pub fn apply_generic_args(ty: &TType, args: &[TType]) -> Option<TType>
 {
-    let mut t_params: Vec<String> = match ty
+    let (mut t_params, t_defs): (Vec<String>, Vec<Option<TType>>) = match ty
     {
-        TType::Class(c) => c.type_params.clone(),
-        TType::Interface(i) => i.type_params.clone(),
-        _ => Vec::new(),
+        TType::Class(c) => (c.type_params.clone(), c.tp_defaults.clone()),
+        TType::Interface(i) => (i.type_params.clone(), i.tp_defaults.clone()),
+        _ => (Vec::new(), Vec::new()),
     };
     if t_params.is_empty() { collect_type_vars(ty, &mut t_params); }
-    if args.len() != t_params.len() { return None; }
-    let mapping: HashMap<String, TType> = t_params.into_iter().zip(args.iter().cloned()).collect();
+    if args.len() > t_params.len() { return None; }
+    let mut full = args.to_vec();
+    for i in full.len()..t_params.len() { full.push(t_defs.get(i).and_then(|d| d.clone())?); }
+    let mapping: HashMap<String, TType> = t_params.into_iter().zip(full).collect();
     Some(substitute_type_vars(ty, &mapping))
 }
 
@@ -75,6 +79,10 @@ pub fn substitute_type_vars(ty: &TType, mapping: &HashMap<String, TType>) -> TTy
         TType::Sequence(e) => TType::Sequence(sub(e)),
         TType::Iterable(e) => TType::Iterable(sub(e)),
         TType::Iterator(e) => TType::Iterator(sub(e)),
+        TType::AsyncIterable(e) => TType::AsyncIterable(sub(e)),
+        TType::AsyncIterator(e) => TType::AsyncIterator(sub(e)),
+        TType::Generator(g) => TType::Generator(Box::new((substitute_type_vars(&g.0, mapping), substitute_type_vars(&g.1, mapping), substitute_type_vars(&g.2, mapping)))),
+        TType::AsyncGenerator(g) => TType::AsyncGenerator(Box::new((substitute_type_vars(&g.0, mapping), substitute_type_vars(&g.1, mapping)))),
         TType::DictView(e) => TType::DictView(sub(e)),
         TType::Awaitable(e) => TType::Awaitable(sub(e)),
         TType::Type(e) => TType::Type(sub(e)),
@@ -101,7 +109,7 @@ pub fn substitute_type_vars(ty: &TType, mapping: &HashMap<String, TType>) -> TTy
             name: i.name.clone(),
             attrs: subst_fields(&i.attrs, mapping),
             methods: i.methods.iter().map(|(n, f)| (n.clone(), subst_func(f, mapping))).collect(),
-            type_params: Vec::new(),
+            type_params: Vec::new(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
         }),
         _ => ty.clone(),
     }
@@ -138,7 +146,8 @@ fn subst_class(c: &ClassType, mapping: &HashMap<String, TType>) -> ClassType
         static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
         is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
         match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
-        abstract_methods: c.abstract_methods.clone(),
+        abstract_methods: c.abstract_methods.clone(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
+        enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag,
     }
 }
 
@@ -175,12 +184,12 @@ fn subst_func(fn_t: &FuncType, mapping: &HashMap<String, TType>) -> FuncType
     )).collect();
     FuncType
     {
-        params,
-        ret: Box::new(substitute_type_vars(&fn_t.ret, eff)),
-        type_params: fn_t.type_params.clone(),
-        is_async: fn_t.is_async,
-        any_params: fn_t.any_params,
-        is_lru_wrapped: fn_t.is_lru_wrapped,
+        params, ret: Box::new(substitute_type_vars(&fn_t.ret, eff)), type_params: fn_t.type_params.clone(),
+        is_async: f_async(fn_t), any_params: fn_t.any_params, is_lru_wrapped: fn_t.is_lru_wrapped,
         orderable_tps: fn_t.orderable_tps.clone(),
+        overloads: fn_t.overloads.iter().map(|o| subst_func(o, eff)).collect(),
+        param_spec: fn_t.param_spec.clone(),
+        tp_bounds: fn_t.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| substitute_type_vars(b, eff)).collect(), *c)).collect(),
     }
 }
+fn f_async(f: &FuncType) -> bool { f.is_async }

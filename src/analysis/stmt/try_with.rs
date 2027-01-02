@@ -120,7 +120,9 @@ fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut C
             if let (Some(em), true) = (methods.get(enter_m), methods.contains_key(exit_m))
             {
                 let raw_ret = (*em.ret).clone();
-                match &res { TType::Class(c) => crate::types::unfold::unfold_self_type(&raw_ret, &res, &c.name), _ => raw_ret }
+                let unfolded = match &res { TType::Class(c) => crate::types::unfold::unfold_self_type(&raw_ret, &res, &c.name), _ => raw_ret };
+                if is_async && !em.is_async { if let TType::Awaitable(inner) = resolve_type(&unfolded, &ctx.type_env) { return *inner; } }
+                unfolded
             }
             else
             {

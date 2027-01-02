@@ -6,7 +6,9 @@ use crate::analysis::check_ctx::CheckContext;
 use crate::analysis::constraints::infer_orderable_tps;
 use crate::analysis::decls::dataclass::{is_dc_dec, refresh_class_bases};
 use crate::analysis::decls::dec_apply::{apply_decorators, update_decorated_method};
-use crate::analysis::decls::decl_bind::{has_dec_name, make_class_def_id, prop_dec_target, resolve_func_type_full};
+use crate::analysis::decls::decl_bind::{has_dec_name, make_class_def_id, prop_dec_target, resolve_func_type_with_specs};
+use crate::analysis::decls::gen_check::{body_has_yield, gen_needs_return_check, is_stub_only_body, prepare_gen_ctx};
+use crate::analysis::decls::overload_bind::{is_overload_dec, resolve_tp_specs};
 use crate::analysis::decls::inherit_check::{check_class_bases, check_inheritance, check_prop_accessor};
 use crate::analysis::expr::check::check_expr;
 use crate::analysis::init::check_class_init;
@@ -38,7 +40,7 @@ fn self_type_for(in_class: Option<&str>, ctx: &CheckContext) -> Option<TType>
 
 fn resolve_fn_sig(stmt: &Stmt, ctx: &CheckContext, in_class: Option<&str>, class_tp: &[String]) -> (FuncType, bool, bool, Option<String>, Option<String>)
 {
-    let StmtKind::FuncDef { name, type_params, params, ret, decorators, is_async, .. } = &stmt.kind else { unreachable!() };
+    let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, body, decorators, is_async, .. } = &stmt.kind else { unreachable!() };
     let (is_st, is_cl) = (has_dec_name(decorators, "staticmethod"), has_dec_name(decorators, "classmethod"));
     let (setter_t, deleter_t) = (prop_dec_target(decorators, "setter"), prop_dec_target(decorators, "deleter"));
     let self_t = self_type_for(in_class, ctx);
@@ -46,8 +48,8 @@ fn resolve_fn_sig(stmt: &Stmt, ctx: &CheckContext, in_class: Option<&str>, class
     if let Some(ref st) = self_t { cls_env.insert("Self".to_string(), st.clone()); }
     let extra_tp: BTreeSet<String> = class_tp.iter().cloned().collect();
     let mut ignored = Vec::new();
-    let mut fn_type = resolve_func_type_full(name, type_params, params, ret.as_ref(), *is_async, is_st, is_cl, &cls_env, &mut ignored, &ctx.filename, self_t.as_ref(), &extra_tp);
-    if let StmtKind::FuncDef { body, .. } = &stmt.kind { fn_type.orderable_tps = infer_orderable_tps(params, body, type_params); }
+    let mut fn_type = resolve_func_type_with_specs(name, type_params, type_param_specs, params, ret.as_ref(), *is_async, body_has_yield(body), is_st, is_cl, &cls_env, &mut ignored, &ctx.filename, self_t.as_ref(), &extra_tp);
+    fn_type.orderable_tps = infer_orderable_tps(params, body, type_params);
     (fn_type, is_st, is_cl, setter_t, deleter_t)
 }
 
@@ -55,8 +57,9 @@ fn resolve_fn_sig(stmt: &Stmt, ctx: &CheckContext, in_class: Option<&str>, class
 pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: Option<&str>, class_tp: &[String])
 {
     let StmtKind::FuncDef { name, params, ret, decorators, is_async, is_private, .. } = &stmt.kind else { return; };
-    let (fn_type, is_st, is_cl, setter_t, deleter_t) = resolve_fn_sig(stmt, ctx, in_class, class_tp);
-    let is_prop = has_dec_name(decorators, "property");
+    let (mut fn_type, is_st, is_cl, setter_t, deleter_t) = resolve_fn_sig(stmt, ctx, in_class, class_tp);
+    let is_ov = is_overload_dec(decorators);
+    let is_prop = has_dec_name(decorators, "property") || has_dec_name(decorators, "cached_property");
     if in_class.is_none() && (is_st || is_cl || is_prop || setter_t.is_some() || deleter_t.is_some()) { ctx.span_error(stmt.span, "TY204", format!("Decorator on '{name}' is only valid on class methods")); }
     if in_class.is_some() && !is_st && params.is_empty() { ctx.span_error(stmt.span, "TY204", format!("Instance method '{name}' must declare 'self'")); }
     if in_class.is_some() && name == "__init__"
@@ -73,6 +76,8 @@ pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: O
     }
     let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
     if ret.is_none() && !omit_ret_ok { ctx.span_error(stmt.span, "TY201", format!("Function '{name}' requires a return annotation")); }
+    if is_ov { return; }
+    if in_class.is_none() { if let Some(TType::Func(prev)) = ctx.scopes.lookup_local(ctx.scope, name).map(|s| &s.ty) { fn_type.overloads = prev.overloads.clone(); } }
     let (final_ty, used_user) = apply_decorators(decorators, TType::Func(fn_type), ctx);
     if used_user
     {
@@ -85,44 +90,38 @@ pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: O
 /// Pass 2: check a function or method body with full module-level visibility (`#103`).
 pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader, in_class: Option<&str>, class_tp: &[String])
 {
-    let StmtKind::FuncDef { name, type_params, params, ret, body, is_async, .. } = &stmt.kind else { return; };
+    let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, body, decorators, is_async, .. } = &stmt.kind else { return; };
+    if is_overload_dec(decorators) || (is_stub_only_body(body) && has_dec_name(decorators, "abstractmethod")) { return; }
     let (fn_type, is_st, _is_cl, setter_t, deleter_t) = resolve_fn_sig(stmt, ctx, in_class, class_tp);
     let self_t = self_type_for(in_class, ctx);
     let mut cls_env = ctx.type_env.clone();
     if let Some(st) = self_t { cls_env.insert("Self".to_string(), st); }
     let fn_scope = ctx.child_scope();
+    let mut ignored = Vec::new();
+    let (_, _, local_vars) = resolve_tp_specs(type_param_specs, &cls_env, &mut ignored, &ctx.filename, &class_tp.iter().cloned().collect());
     for tp_name in class_tp.iter().chain(type_params.iter()) { cls_env.insert(tp_name.clone(), TType::TypeVar { name: tp_name.clone(), bound: None }); }
+    for (k, v) in local_vars { cls_env.insert(k, v); }
     for (p_node, p_type) in params.iter().zip(fn_type.params.iter())
     {
-        let bound_t = match p_type.kind
-        {
-            ParamKind::VarArgs => TType::Tuple { elems: vec![p_type.ty.clone()], variadic: true },
-            ParamKind::KwArgs => TType::Dict(Box::new(TType::str()), Box::new(p_type.ty.clone())),
-            _ => p_type.ty.clone(),
-        };
-        if !ctx.scopes.define(fn_scope, Symbol::new(&p_node.name, bound_t, SymbolKind::Param, p_node.span.line, p_node.span.col, false))
-        {
-            ctx.span_error(p_node.span, "TY101", format!("Duplicate parameter '{}'", p_node.name));
-        }
+        let is_ps_arg = matches!(&p_type.ty, TType::TypeVar { name: tn, .. } if tn.ends_with(".args") || tn.ends_with(".kwargs"));
+        let bound_t = match p_type.kind { _ if is_ps_arg => p_type.ty.clone(), ParamKind::VarArgs => TType::Tuple { elems: vec![p_type.ty.clone()], variadic: true }, ParamKind::KwArgs => TType::Dict(Box::new(TType::str()), Box::new(p_type.ty.clone())), _ => p_type.ty.clone() };
+        if !ctx.scopes.define(fn_scope, Symbol::new(&p_node.name, bound_t, SymbolKind::Param, p_node.span.line, p_node.span.col, false)) { ctx.span_error(p_node.span, "TY101", format!("Duplicate parameter '{}'", p_node.name)); }
     }
     let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
     let ret_t = if ret.is_none() && omit_ret_ok { TType::none() } else if ret.is_some() { (*fn_type.ret).clone() } else { TType::Error };
-
+    let is_gen = body_has_yield(body);
     let saved = ctx.enter_func(fn_scope, ret_t.clone(), in_class.map(str::to_string), cls_env);
     ctx.in_func = true; ctx.in_async = *is_async; ctx.in_staticmethod = is_st; ctx.fn_scope = fn_scope;
     ctx.fn_local_decls = collect_fn_local_decls(body); ctx.checking_top_level = false; ctx.flow.unassigned.clear();
-    let mut outer_names = ctx.fn_local_decls.clone();
-    outer_names.extend(params.iter().map(|p| p.name.clone()));
+    if is_gen { ctx.yield_ctx = Some(prepare_gen_ctx(name, stmt.span, &ret_t, ret.is_some(), *is_async, ctx)); }
+    let mut outer_names = ctx.fn_local_decls.clone(); outer_names.extend(params.iter().map(|p| p.name.clone()));
     ctx.closure_flow = crate::analysis::effects::ClosureFlow::from_body(body, &outer_names, &ctx.module_deps.global_mutated);
     check_block(body, ctx, loader);
-    if ret.is_some()
+    if ret.is_some() && (!is_gen || gen_needs_return_check(&ret_t, *is_async, &ctx.type_env))
     {
         let res_ret = resolve_type(&ret_t, &ctx.type_env);
-        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never | TType::Error)
-            && !block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types)
-        {
-            ctx.span_error(stmt.span, "TY208", format!("Function '{name}' does not return on all paths"));
-        }
+        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never | TType::Error) && !block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types)
+        { ctx.span_error(stmt.span, "TY208", format!("Function '{name}' does not return on all paths")); }
     }
     ctx.exit_func(saved);
 }

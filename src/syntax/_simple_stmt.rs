@@ -57,9 +57,22 @@ pub(super) fn parse_simple_stmt(
 
     if kw == "yield"
     {
-        let msg = if toks.get(1).is_some_and(|t| t.is_ident("from")) { "'yield from' is not supported yet" }
-        else { "'yield' is not supported yet" };
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", msg)]);
+        let e = if toks.len() == 1 { crate::syntax::ast::Expr { id: parser.alloc(), span, kind: crate::syntax::ast::ExprKind::Yield(None) } }
+        else if toks[1].is_ident("from")
+        {
+            if toks.len() < 3 { return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected expression after 'yield from'")]); }
+            let sub = crate::syntax::expr_parser::parse_expr(&toks[2..], filename, &mut parser.next_id)?;
+            let id = parser.alloc();
+            crate::syntax::ast::Expr { id, span: span.to(sub.span), kind: crate::syntax::ast::ExprKind::YieldFrom(Box::new(sub)) }
+        }
+        else
+        {
+            let sub = parse_expr_or_tuple(&toks[1..], filename, &mut parser.next_id)?;
+            let id = parser.alloc();
+            crate::syntax::ast::Expr { id, span: span.to(sub.span), kind: crate::syntax::ast::ExprKind::Yield(Some(Box::new(sub))) }
+        };
+        let id = parser.alloc();
+        return Ok(Stmt { id, span: e.span, kind: StmtKind::ExprStmt(e) });
     }
     if matches!(kw, "pass" | "break" | "continue")
     {

@@ -170,15 +170,15 @@ fn emit_raw(expr: &Expr) -> String
             else { format!("lambda {}: {}", emit_lambda_params(params), emit_expr(body)) }
         }
         ExprKind::Await(inner) => format!("await {}", emit_prec(inner, 16)),
+        ExprKind::Yield(Some(v)) => format!("(yield {})", emit_expr(v)),
+        ExprKind::Yield(None) => "(yield)".into(),
+        ExprKind::YieldFrom(v) => format!("(yield from {})", emit_expr(v)),
         ExprKind::Starred(inner) => format!("*{}", emit_prec(inner, 7)),
         ExprKind::NamedExpr { target, value } => format!("({target} := {})", emit_expr(value)),
     }
 }
 
-fn join_exprs(xs: &[Expr]) -> String
-{
-    xs.iter().map(emit_expr).collect::<Vec<_>>().join(", ")
-}
+fn join_exprs(xs: &[Expr]) -> String { xs.iter().map(emit_expr).collect::<Vec<_>>().join(", ") }
 
 fn emit_lambda_params(params: &[ParamNode]) -> String
 {

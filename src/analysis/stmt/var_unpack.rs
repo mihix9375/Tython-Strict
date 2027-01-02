@@ -90,6 +90,11 @@ fn compute_unpack_elems(elts: &[Expr], val_t: &TType, val_expr: &Expr, span: Spa
             crate::analysis::effects::invalidate_iter(&res, val_expr, false, ctx);
             elts.iter().map(|s| if matches!(s.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect()
         }
+        TType::Generator(g) =>
+        {
+            crate::analysis::effects::invalidate_iter(&res, val_expr, false, ctx);
+            elts.iter().map(|s| if matches!(s.kind, ExprKind::Starred(_)) { TType::List(Box::new(g.0.clone())) } else { g.0.clone() }).collect()
+        }
         TType::Tuple { elems, variadic: true } =>
         {
             let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) };
@@ -124,4 +129,27 @@ pub(super) fn check_ann_assign(stmt: &Stmt, ctx: &mut CheckContext)
         ExprKind::Subscript { value: cont, slice } => assign_subscript_val(cont, slice, &vt, val, stmt.span, ctx),
         _ => ctx.span_error(target.span, "TY204", "Unsupported annotated assignment target"),
     }
+}
+
+/// Check `return [value]` for both regular functions and sync/async generators (`#278`).
+pub(super) fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckContext)
+{
+    use crate::types::format::format_type;
+    use crate::types::typesys::Primitive;
+    let Some(ret) = ctx.ret_type.clone() else { ctx.span_error(stmt.span, "TY204", "'return' outside function"); return; };
+    if let Some(yc) = ctx.yield_ctx.clone()
+    {
+        if yc.is_async { if let Some(ve) = value { check_expr(ve, ctx, None); ctx.expr_error(ve, "TY204", "'return' with value in async generator"); } return; }
+        let ret_r = resolve_type(&yc.ret_ty, &ctx.type_env);
+        let Some(ve) = value else { if !matches!(ret_r, TType::Primitive(Primitive::None) | TType::Unknown | TType::Error) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&yc.ret_ty))); } return; };
+        let vt = check_expr(ve, ctx, Some(&yc.ret_ty));
+        if matches!(ret_r, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&vt, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never | TType::Error) { ctx.expr_error(ve, "TY204", "Generator returning None cannot return a value"); } return; }
+        if !matches!(ret_r, TType::Error) && !is_assignable(&vt, &yc.ret_ty, &ctx.type_env) { ctx.expr_error(ve, "TY204", format!("Return type '{}' incompatible with '{}'", format_type(&vt), format_type(&yc.ret_ty))); }
+        return;
+    }
+    let ret_res = resolve_type(&ret, &ctx.type_env);
+    let Some(val_expr) = value else { if !matches!(ret_res, TType::Primitive(Primitive::None) | TType::Unknown | TType::Error) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
+    let val_t = check_expr(val_expr, ctx, Some(&ret));
+    if matches!(ret_res, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never | TType::Error) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
+    if !is_assignable(&val_t, &ret, &ctx.type_env) { let (sa, sb) = format_type_pair(&val_t, &ret, &ctx.type_env, &ctx.filename); report_type_mismatch(val_expr, &val_t, &ret, format!("Return type '{sa}' incompatible with '{sb}'"), ctx); }
 }

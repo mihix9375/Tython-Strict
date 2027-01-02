@@ -39,7 +39,8 @@ fn push_expr_children(kind: ExprKind, exprs: &mut Vec<Expr>)
             for p in params { if let Some(d) = p.default { exprs.push(d); } }
             exprs.push(*body);
         }
-        ExprKind::Await(inner) | ExprKind::Starred(inner) => exprs.push(*inner),
+        ExprKind::Await(inner) | ExprKind::Yield(Some(inner)) | ExprKind::YieldFrom(inner) | ExprKind::Starred(inner) => exprs.push(*inner),
+        ExprKind::Yield(None) => {}
         ExprKind::Attribute { value, .. } | ExprKind::NamedExpr { value, .. } => exprs.push(*value),
         ExprKind::Binary { left, right, .. } => { exprs.push(*left); exprs.push(*right); }
         ExprKind::BoolOp { values, .. }

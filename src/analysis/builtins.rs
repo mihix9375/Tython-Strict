@@ -38,10 +38,7 @@ pub const EXCEPTION_NAMES: &[&str] = &[
 fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamType::new(name, ty, has_default) }
 fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::VarArgs) }
 fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
-fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
-{
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
-}
+fn fn_t(params: Vec<ParamType>, ret: TType) -> TType { TType::Func(FuncType::simple(params, ret)) }
 
 fn exception_parent(name: &str) -> Option<&'static str>
 {
@@ -67,11 +64,7 @@ fn exception_parent(name: &str) -> Option<&'static str>
 /// Construct the `TType::Class` representation for a built-in exception name.
 pub fn exception_class_type(name: &str) -> TType
 {
-    let init = FuncType
-    {
-        params: vec![p("self", TType::Unknown, false), va("args", TType::Unknown)],
-        ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(),
-    };
+    let init = FuncType::simple(vec![p("self", TType::Unknown, false), va("args", TType::Unknown)], TType::none());
     let bases = exception_parent(name).map(|b| vec![b.to_string()]).unwrap_or_default();
     let base_types = exception_parent(name).into_iter().map(exception_class_type).collect();
     let args_fld = crate::types::typesys::FieldSpec::new("args", TType::Tuple { elems: vec![TType::Unknown], variadic: true }, true, false);
@@ -81,7 +74,7 @@ pub fn exception_class_type(name: &str) -> TType
         bases, base_types, type_params: Vec::new(), type_args: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         is_dataclass: false, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true,
-        abstract_methods: BTreeSet::new(),
+        abstract_methods: BTreeSet::new(), tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false,
     })
 }
 

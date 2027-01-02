@@ -3,6 +3,22 @@
 use crate::codegen::expr_emit::emit_expr;
 use crate::codegen::type_emit::{emit_typed_dict_lines, ShapeField, TypeEmitContext};
 use crate::syntax::ast::{Expr, ExprKind, InterfaceField, InterfaceMethod, ParamKind, ParamNode, TypeNode};
+use crate::syntax::TypeParamSpec;
+
+/// Format PEP 695 type parameters for Python 3.12 output (preserving bounds/constraints/`**P`, stripping 3.13+ `= Default`).
+pub fn format_tp_bracket(type_params: &[String], specs: &[TypeParamSpec], ctx: &mut TypeEmitContext<'_>) -> String
+{
+    if specs.is_empty() { return if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) }; }
+    let parts: Vec<String> = specs.iter().map(|s|
+    {
+        if s.is_param_spec { return format!("**{}", s.name); }
+        if s.is_var_tuple { return format!("*{}", s.name); }
+        if let Some(ref b) = s.bound { return format!("{}: {}", s.name, ctx.emit_type_node(b)); }
+        if !s.constraints.is_empty() { return format!("{}: ({})", s.name, s.constraints.iter().map(|c| ctx.emit_type_node(c)).collect::<Vec<_>>().join(", ")); }
+        s.name.clone()
+    }).collect();
+    format!("[{}]", parts.join(", "))
+}
 
 pub use crate::codegen::_import_emit::{
     assemble_import_header, format_import_stmt, split_leading_imports,
@@ -40,6 +56,18 @@ pub fn format_params(params: &[ParamNode], ctx: &mut TypeEmitContext<'_>, stub_d
     parts.join(", ")
 }
 
+pub fn format_func_header_specs(
+    name: &str, type_params: &[String], specs: &[TypeParamSpec], params: &[ParamNode],
+    ret: Option<&TypeNode>, ctx: &mut TypeEmitContext<'_>, indent: &str, is_async: bool, in_class: bool, stub_defaults: bool,
+) -> String
+{
+    let prefix = if is_async { "async def " } else { "def " };
+    let tp = format_tp_bracket(type_params, specs, ctx);
+    let p_str = format_params(params, ctx, stub_defaults);
+    let ret_str = if let Some(r) = ret { format!(" -> {}", ctx.emit_type_node(r)) } else if in_class && name == "__init__" { " -> None".to_string() } else { String::new() };
+    format!("{indent}{prefix}{name}{tp}({p_str}){ret_str}:")
+}
+
 /// Render a `def` / `async def` signature header ending with `:`.
 #[allow(clippy::too_many_arguments)]
 pub fn format_func_header(
@@ -54,53 +82,38 @@ pub fn format_func_header(
     stub_defaults: bool,
 ) -> String
 {
-    let prefix = if is_async { "async def " } else { "def " };
-    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
-    let p_str = format_params(params, ctx, stub_defaults);
-    let ret_str = if let Some(r) = ret { format!(" -> {}", ctx.emit_type_node(r)) }
-    else if in_class && name == "__init__" { " -> None".to_string() }
-    else { String::new() };
-    format!("{indent}{prefix}{name}{tp}({p_str}){ret_str}:")
+    format_func_header_specs(name, type_params, &[], params, ret, ctx, indent, is_async, in_class, stub_defaults)
 }
 
 /// Emit a `TypeAlias` statement as `TypedDict` (for root `DictShape`) or PEP 695 `type` alias.
-pub fn emit_type_alias(
-    name: &str,
-    type_params: &[String],
-    value: &TypeNode,
-    ctx: &mut TypeEmitContext<'_>,
-) -> Vec<String>
+pub fn emit_type_alias(name: &str, type_params: &[String], value: &TypeNode, ctx: &mut TypeEmitContext<'_>) -> Vec<String>
+{
+    emit_type_alias_specs(name, type_params, &[], value, ctx)
+}
+
+pub fn emit_type_alias_specs(name: &str, type_params: &[String], specs: &[TypeParamSpec], value: &TypeNode, ctx: &mut TypeEmitContext<'_>) -> Vec<String>
 {
     if let TypeNode::DictShape { fields, .. } = value
     {
-        let norm: Vec<ShapeField> = fields
-            .iter()
-            .map(|f| (f.key.clone(), ctx.emit_type_node(&f.type_node), f.required))
-            .collect();
+        let norm: Vec<ShapeField> = fields.iter().map(|f| (f.key.clone(), ctx.emit_type_node(&f.type_node), f.required)).collect();
         return emit_typed_dict_lines(name, type_params, &norm, ctx);
     }
-    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
-    vec![format!("type {name}{tp} = {}", ctx.emit_type_node(value))]
+    vec![format!("type {name}{} = {}", format_tp_bracket(type_params, specs, ctx), ctx.emit_type_node(value))]
 }
 
 /// Emit an `InterfaceDef` statement as a `typing.Protocol` class.
-pub fn emit_interface(
-    name: &str,
-    type_params: &[String],
-    fields: &[InterfaceField],
-    methods: &[InterfaceMethod],
-    ctx: &mut TypeEmitContext<'_>,
-) -> Vec<String>
+pub fn emit_interface(name: &str, type_params: &[String], fields: &[InterfaceField], methods: &[InterfaceMethod], ctx: &mut TypeEmitContext<'_>) -> Vec<String>
+{
+    emit_interface_specs(name, type_params, &[], fields, methods, ctx)
+}
+
+pub fn emit_interface_specs(name: &str, type_params: &[String], specs: &[TypeParamSpec], fields: &[InterfaceField], methods: &[InterfaceMethod], ctx: &mut TypeEmitContext<'_>) -> Vec<String>
 {
     ctx.needed_typing.insert("Protocol".into());
     let proto_sym = ctx.typing_sym("Protocol");
-    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
+    let tp = format_tp_bracket(type_params, specs, ctx);
     let mut lines = vec![format!("class {name}{tp}({proto_sym}):")];
-    if fields.is_empty() && methods.is_empty()
-    {
-        lines.push("    pass".into());
-        return lines;
-    }
+    if fields.is_empty() && methods.is_empty() { lines.push("    pass".into()); return lines; }
     for fld in fields
     {
         let t_str = ctx.emit_type_node(&fld.type_ann);

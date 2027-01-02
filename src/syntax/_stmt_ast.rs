@@ -109,6 +109,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         value: TypeNode,
         is_private: bool,
     },
@@ -116,6 +117,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         fields: Vec<InterfaceField>,
         methods: Vec<InterfaceMethod>,
         is_private: bool,
@@ -124,6 +126,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         params: Vec<ParamNode>,
         ret: Option<TypeNode>,
         body: Vec<Stmt>,
@@ -135,6 +138,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         bases: Vec<Expr>,
         keywords: Vec<(Option<String>, Expr)>,
         fields: Vec<InterfaceField>,

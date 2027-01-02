@@ -80,7 +80,7 @@ fn check_single_class_init(
     if let Some(init) = methods.get("__init__")
     {
         let stripped = strip_self_for(init, cls.static_methods.contains("__init__"));
-        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() };
+        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: init.overloads.iter().map(|o| { let s = strip_self_for(o, cls.static_methods.contains("__init__")); FuncType { params: s.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: cls.tp_bounds.clone() } }).collect(), param_spec: init.param_spec.clone(), tp_bounds: cls.tp_bounds.clone() };
         check_func_args(&init_fn, call, args, keywords, ctx)
     }
     else
@@ -107,7 +107,14 @@ fn finalize_class_type_args(ret_t: TType, cls: &ClassType, expected: Option<&TTy
             _ => None,
         })
     });
-    rc.type_args = exp_args.unwrap_or_else(|| vec![TType::Unknown; rc.type_params.len()]);
+    rc.type_args = exp_args.unwrap_or_else(||
+    {
+        if rc.tp_defaults.len() == rc.type_params.len() && rc.tp_defaults.iter().all(Option::is_some)
+        {
+            rc.tp_defaults.iter().filter_map(|d| d.clone()).collect()
+        }
+        else { vec![TType::Unknown; rc.type_params.len()] }
+    });
     rc.type_params.clear();
     TType::Class(rc)
 }

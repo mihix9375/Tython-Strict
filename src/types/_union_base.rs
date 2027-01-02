@@ -131,6 +131,7 @@ pub fn intersect_member_bundles(bundles: Vec<MemberBundle>) -> MemberBundle
         {
             params, ret: Box::new(make_union(rets)), type_params: m0.type_params.clone(),
             is_async: m0.is_async, any_params: m0.any_params, is_lru_wrapped: m0.is_lru_wrapped, orderable_tps: m0.orderable_tps.clone(),
+            overloads: Vec::new(), param_spec: m0.param_spec.clone(), tp_bounds: m0.tp_bounds.clone(),
         });
         if s0 { out.static_methods.insert(name.clone()); }
         if c0 { out.class_methods.insert(name.clone()); }

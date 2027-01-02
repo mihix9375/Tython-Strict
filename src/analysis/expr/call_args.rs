@@ -14,29 +14,31 @@ use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type};
 use crate::types::typesys::{FuncType, ParamKind, TType};
 
-/// Check `args` and `keywords` against `fn_t`, returning the instantiated (or `Awaitable`) return type.
-pub(crate) fn check_func_args(
+pub(crate) fn check_func_args(fn_t: &FuncType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
+{
+    if !fn_t.overloads.is_empty() { return crate::analysis::expr::call_overload::check_overloaded_call(fn_t, call, args, keywords, ctx); }
+    check_func_args_single(fn_t, call, args, keywords, ctx)
+}
+
+/// Check `args` and `keywords` against a single non-overloaded `FuncType`.
+pub(crate) fn check_func_args_single(
     fn_t: &FuncType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext,
 ) -> TType
 {
     let wrap = |r: TType| if fn_t.is_async { TType::Awaitable(Box::new(r)) } else { r };
-    if fn_t.any_params
-    {
-        for a in args { match &a.kind { ExprKind::Starred(i) => check_expr(i, ctx, None), _ => check_expr(a, ctx, None) }; }
-        for (_, kv) in keywords { check_expr(kv, ctx, None); }
-        return wrap((*fn_t.ret).clone());
-    }
+    if crate::analysis::expr::call_overload::is_ps_forward(fn_t, args, ctx) { return crate::analysis::expr::call_overload::check_ps_forward(fn_t, args, keywords, ctx); }
+    if fn_t.any_params { for a in args { match &a.kind { ExprKind::Starred(i) => check_expr(i, ctx, None), _ => check_expr(a, ctx, None) }; } for (_, kv) in keywords { check_expr(kv, ctx, None); } return wrap((*fn_t.ret).clone()); }
     let (mut pos_slots, mut kw_map, mut pos_only) = (Vec::new(), HashMap::new(), HashSet::new());
     let (mut va_idx, mut kw_idx) = (None, None);
     for (i, p) in fn_t.params.iter().enumerate()
     {
-        match p.kind
+        if p.kind == ParamKind::VarArgs { va_idx = Some(i); }
+        else if p.kind == ParamKind::KwArgs { kw_idx = Some(i); }
+        else
         {
-            ParamKind::PosOnly => { pos_slots.push(i); pos_only.insert(p.name.as_str()); }
-            ParamKind::PosOrKw => { pos_slots.push(i); kw_map.insert(p.name.as_str(), i); }
-            ParamKind::KwOnly => { kw_map.insert(p.name.as_str(), i); }
-            ParamKind::VarArgs => va_idx = Some(i),
-            ParamKind::KwArgs => kw_idx = Some(i),
+            if p.kind == ParamKind::PosOnly { pos_slots.push(i); pos_only.insert(p.name.as_str()); }
+            else if p.kind == ParamKind::PosOrKw { pos_slots.push(i); kw_map.insert(p.name.as_str(), i); }
+            else { kw_map.insert(p.name.as_str(), i); }
         }
     }
 
@@ -104,19 +106,22 @@ pub(crate) fn check_func_args(
         else { check_expr(kw_val, ctx, None); ctx.expr_error(kw_val, "TY204", format!("Unexpected keyword argument '{k}'")); }
     }
 
-    if has_tv
+    let ret = if has_tv
     {
+        let ps_map = crate::analysis::expr::call_overload::collect_ps_map(&deferred, &ctx.type_env);
         check_fresh_literals(fresh, &mut map, &mut deferred, ctx);
+        crate::analysis::expr::call_overload::check_tp_bounds(&fn_t.tp_bounds, &mut map, call.span, ctx);
         finish_deferred(deferred, &map, ctx);
         crate::analysis::constraints::check_orderable_tps(fn_t, &map, call, ctx);
+        crate::analysis::expr::call_overload::subst_tv_and_ps(&fn_t.ret, &map, &ps_map)
     }
+    else if map.is_empty() { (*fn_t.ret).clone() } else { substitute_type_vars(&fn_t.ret, &map) };
     for (idx, p) in fn_t.params.iter().enumerate()
     {
         if bound.contains(&idx) || p.has_default || matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs) { continue; }
         if (unpacked_pos && matches!(p.kind, ParamKind::PosOnly | ParamKind::PosOrKw)) || (unpacked_kw && matches!(p.kind, ParamKind::PosOrKw | ParamKind::KwOnly)) { continue; }
         ctx.expr_error(call, "TY204", format!("Missing required argument '{}'", p.name));
     }
-    let ret = if map.is_empty() { (*fn_t.ret).clone() } else { substitute_type_vars(&fn_t.ret, &map) };
     wrap(ret)
 }
 

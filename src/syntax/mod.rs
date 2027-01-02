@@ -27,6 +27,7 @@ mod _stmt_extra;
 mod _tok_cursor;
 mod _try_parser;
 mod _type_ast;
+mod _type_param_parser;
 mod _type_sub;
 mod _unicode_name;
 mod _var_parser;
@@ -40,6 +41,7 @@ pub mod pattern_parser;
 pub mod stmt_parser;
 pub mod token;
 pub mod type_parser;
+pub use _type_param_parser::TypeParamSpec;
 
 use crate::diagnostics::Diagnostic;
 use crate::syntax::ast::{ModuleNode, TypeNode};

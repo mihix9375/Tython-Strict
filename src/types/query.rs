@@ -72,7 +72,10 @@ pub fn contains_never(ty: &TType) -> bool
     {
         TType::Never => true,
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
-        | TType::Iterator(e) | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_never(e),
+        | TType::Iterator(e) | TType::AsyncIterable(e) | TType::AsyncIterator(e)
+        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_never(e),
+        TType::Generator(g) => contains_never(&g.0) || contains_never(&g.1) || contains_never(&g.2),
+        TType::AsyncGenerator(g) => contains_never(&g.0) || contains_never(&g.1),
         TType::Dict(k, v) => contains_never(k) || contains_never(v),
         TType::Mapping(kv) => contains_never(&kv.0) || contains_never(&kv.1),
         TType::Tuple { elems, .. } | TType::Union(elems) => elems.iter().any(contains_never),

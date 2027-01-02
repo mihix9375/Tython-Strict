@@ -5,8 +5,8 @@ use crate::codegen::_import_filter::filter_used_imports;
 use crate::codegen::_stmt_emit::is_docstring_stmt;
 use crate::codegen::boundary::strip_boundary_decorators;
 use crate::codegen::emit_common::{
-    assemble_import_header, emit_interface, emit_type_alias, format_decorator, format_func_header,
-    split_leading_imports,
+    assemble_import_header, emit_interface_specs, emit_type_alias_specs, format_decorator,
+    format_func_header_specs, format_tp_bracket, split_leading_imports,
 };
 use crate::codegen::py_emit::GENERATED_HEADER;
 use crate::codegen::type_emit::{emit_typed_dict_lines, TypeEmitContext};
@@ -24,6 +24,7 @@ pub fn emit_pyi(result: &CheckResult) -> String
         _ => result.module.body.as_slice(),
     };
     let (leading_imports, rest_body) = split_leading_imports(after_doc);
+    let ov_names = collect_overload_names(rest_body);
     let mut body_sections: Vec<Vec<String>> = Vec::new();
     for stmt in rest_body
     {
@@ -32,6 +33,7 @@ pub fn emit_pyi(result: &CheckResult) -> String
             body_sections.extend(crate::codegen::_pyi_if::emit_stub_if(stmt, result, &mut ctx, ""));
             continue;
         }
+        if is_overloaded_impl(stmt, &ov_names) { continue; }
         let sec = emit_stub_stmt(stmt, &mut ctx, "", false);
         if !sec.is_empty() { body_sections.push(sec); }
     }
@@ -61,6 +63,22 @@ pub fn emit_pyi(result: &CheckResult) -> String
     out
 }
 
+fn collect_overload_names(stmts: &[Stmt]) -> std::collections::BTreeSet<String>
+{
+    stmts.iter().filter_map(|s| match &s.kind
+    {
+        StmtKind::FuncDef { name, decorators, is_private: false, .. }
+            if crate::analysis::decls::overload_bind::is_overload_dec(decorators) => Some(name.clone()),
+        _ => None,
+    }).collect()
+}
+
+fn is_overloaded_impl(stmt: &Stmt, ov_names: &std::collections::BTreeSet<String>) -> bool
+{
+    matches!(&stmt.kind, StmtKind::FuncDef { name, decorators, .. }
+        if ov_names.contains(name) && !crate::analysis::decls::overload_bind::is_overload_dec(decorators))
+}
+
 fn is_stmt_private(stmt: &Stmt) -> bool
 {
     match &stmt.kind
@@ -79,14 +97,14 @@ fn emit_stub_stmt(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_c
     if is_stmt_private(stmt) { return Vec::new(); }
     match &stmt.kind
     {
-        StmtKind::TypeAlias { name, type_params, value, .. } =>
+        StmtKind::TypeAlias { name, type_params, type_param_specs, value, .. } =>
         {
-            emit_type_alias(name, type_params, value, ctx)
+            emit_type_alias_specs(name, type_params, type_param_specs, value, ctx)
                 .into_iter().map(|ln| format!("{indent}{ln}")).collect()
         }
-        StmtKind::InterfaceDef { name, type_params, fields, methods, .. } =>
+        StmtKind::InterfaceDef { name, type_params, type_param_specs, fields, methods, .. } =>
         {
-            emit_interface(name, type_params, fields, methods, ctx)
+            emit_interface_specs(name, type_params, type_param_specs, fields, methods, ctx)
                 .into_iter().map(|ln| format!("{indent}{ln}")).collect()
         }
         StmtKind::VarDecl { kind, name, type_ann, .. } =>
@@ -119,13 +137,13 @@ fn emit_unpack_stub(tgt: &crate::syntax::ast::Expr, kind: crate::syntax::ast::Va
 
 fn emit_stub_func(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_class: bool) -> Vec<String>
 {
-    let StmtKind::FuncDef { name, type_params, params, ret, decorators, is_async, .. } = &stmt.kind
+    let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, decorators, is_async, .. } = &stmt.kind
     else { return Vec::new(); };
     let (_, kept_decs) = strip_boundary_decorators(decorators);
     let mut lines: Vec<String> = kept_decs.iter()
         .map(|d| format!("{indent}@{}", format_decorator(d, ctx))).collect();
-    let hdr = format_func_header(
-        name, type_params, params, ret.as_ref(), ctx, indent, *is_async, in_class, true,
+    let hdr = format_func_header_specs(
+        name, type_params, type_param_specs, params, ret.as_ref(), ctx, indent, *is_async, in_class, true,
     );
     lines.push(format!("{hdr} ..."));
     lines
@@ -133,9 +151,9 @@ fn emit_stub_func(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_c
 
 fn emit_stub_class(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str) -> Vec<String>
 {
-    let StmtKind::ClassDef { name, type_params, bases, keywords, fields, body, decorators, .. } = &stmt.kind else { return Vec::new(); };
+    let StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, body, decorators, .. } = &stmt.kind else { return Vec::new(); };
     let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", format_decorator(d, ctx))).collect();
-    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
+    let tp = format_tp_bracket(type_params, type_param_specs, ctx);
     let mut bp: Vec<String> = bases.iter().map(crate::codegen::expr_emit::emit_expr).collect();
     for (kw, v) in keywords { bp.push(match kw { Some(k) => format!("{k}={}", crate::codegen::expr_emit::emit_expr(v)), None => format!("**{}", crate::codegen::expr_emit::emit_expr(v)) }); }
     let bs = if bp.is_empty() { String::new() } else { format!("({})", bp.join(", ")) };
@@ -159,9 +177,10 @@ fn emit_stub_class(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str) -> 
             inner.push(format!("{body_indent}{}: {t_str} | None", fld.name));
         }
     }
+    let m_ov = collect_overload_names(body);
     for s in body
     {
-        if matches!(&s.kind, StmtKind::FuncDef { is_private: false, .. })
+        if matches!(&s.kind, StmtKind::FuncDef { is_private: false, .. }) && !is_overloaded_impl(s, &m_ov)
         {
             inner.extend(emit_stub_func(s, ctx, &body_indent, true));
         }

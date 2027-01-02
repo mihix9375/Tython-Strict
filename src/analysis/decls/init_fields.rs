@@ -89,8 +89,8 @@ pub(super) fn bind_nested_classes(
 {
     for s in body
     {
-        let StmtKind::ClassDef { name, type_params, bases, fields, methods, body: nb, decorators, is_private, .. } = &s.kind else { continue; };
-        let nested_cls = resolve_class_full(name, type_params, bases, fields, methods, nb, decorators, cls_env, diags, filename, s.span, aliases);
+        let StmtKind::ClassDef { name, type_params, type_param_specs, bases, fields, methods, body: nb, decorators, is_private, .. } = &s.kind else { continue; };
+        let nested_cls = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, nb, decorators, cls_env, diags, filename, s.span, aliases);
         let ct = TType::Class(nested_cls.clone());
         cls_env.insert(nested_cls.def_id, ct.clone());
         cls_env.insert(format!("{outer_name}.{name}"), ct.clone());

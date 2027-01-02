@@ -16,13 +16,13 @@ pub(super) fn parse_class_def(
     span: Span,
 ) -> Result<Stmt, Vec<Diagnostic>>
 {
-    let (name, type_params, bases, keywords, inline) = parse_class_header(parser, line_tokens, span)?;
+    let (name, type_params, type_param_specs, bases, keywords, inline) = parse_class_header(parser, line_tokens, span)?;
     let (fields, methods, body) = parse_class_body(parser, &inline, span)?;
     let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, bases, keywords, fields, methods, body, decorators, is_private: false } })
+    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, methods, body, decorators, is_private: false } })
 }
 
-type ClassHeader = (String, Vec<String>, Vec<Expr>, Vec<(Option<String>, Expr)>, Vec<Token>);
+type ClassHeader = (String, Vec<String>, Vec<crate::syntax::TypeParamSpec>, Vec<Expr>, Vec<(Option<String>, Expr)>, Vec<Token>);
 
 fn parse_class_header(
     parser: &mut Parser<'_>,
@@ -37,7 +37,7 @@ fn parse_class_header(
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected class name")]);
     }
     let name = header[1].lexeme.clone();
-    let (type_params, mut idx) = parse_opt_type_params(header, 2, filename)?;
+    let (type_params, type_param_specs, mut idx) = parse_opt_type_params(header, 2, filename, &mut parser.next_id)?;
     let (mut bases, mut keywords) = (Vec::new(), Vec::new());
     if idx < header.len() && header[idx].is_op("(")
     {
@@ -67,7 +67,7 @@ fn parse_class_header(
         let t = &header[idx];
         return Err(vec![Diagnostic::error(filename, t.span.line, t.span.col, "TY001", "Unexpected token in class header")]);
     }
-    Ok((name, type_params, bases, keywords, inline.to_vec()))
+    Ok((name, type_params, type_param_specs, bases, keywords, inline.to_vec()))
 }
 
 fn parse_class_body(

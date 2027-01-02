@@ -13,10 +13,57 @@ pub fn iterator_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
     {
         TType::Never => Some(TType::Never),
         TType::Iterator(e) => Some(*e),
+        TType::Generator(g) => Some(g.0.clone()),
         other @ (TType::Class(_) | TType::Interface(_)) =>
         {
             let b = collect_members_c3(&other, env, true, true, false);
             if b.methods.contains_key("__iter__") { b.methods.get("__next__").map(|m| (*m.ret).clone()) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// Extract element type for `AsyncIterator[T]`.
+pub fn async_iterator_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
+{
+    match widen_literal(&resolve_type(ty, env))
+    {
+        TType::Never => Some(TType::Never),
+        TType::AsyncIterator(e) => Some(*e),
+        TType::AsyncGenerator(g) => Some(g.0.clone()),
+        other @ (TType::Class(_) | TType::Interface(_)) =>
+        {
+            let b = collect_members_c3(&other, env, true, true, false);
+            if b.methods.contains_key("__aiter__")
+            {
+                let nr = resolve_type(&b.methods.get("__anext__")?.ret, env);
+                return Some(match nr { TType::Awaitable(e) => *e, o => o });
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Extract element type for `AsyncIterable[T]`.
+pub fn async_iterable_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
+{
+    match widen_literal(&resolve_type(ty, env))
+    {
+        TType::Never => Some(TType::Never),
+        TType::AsyncIterable(e) | TType::AsyncIterator(e) => Some(*e),
+        TType::AsyncGenerator(g) => Some(g.0.clone()),
+        TType::Union(ms) =>
+        {
+            let mut out = Vec::with_capacity(ms.len());
+            for m in ms { out.push(async_iterable_elem(&m, env)?); }
+            Some(make_union(out))
+        }
+        other @ (TType::Class(_) | TType::Interface(_)) =>
+        {
+            let b = collect_members_c3(&other, env, true, true, false);
+            let ai = b.methods.get("__aiter__")?;
+            async_iterator_elem(&ai.ret, env)
         }
         _ => None,
     }
@@ -70,6 +117,7 @@ fn iterable_elem_inner(ty: &TType, env: &TypeEnv, seen: &mut Vec<String>) -> Opt
         TType::Primitive(Primitive::Str) | TType::TypedDict(_) => Some(TType::str()),
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
         | TType::Iterator(e) | TType::DictView(e) | TType::Dict(e, _) => Some(*e),
+        TType::Generator(g) => Some(g.0.clone()),
         TType::Mapping(kv) => Some(kv.0),
         TType::Tuple { elems, .. } => Some(if elems.is_empty() { TType::Never } else { make_union(elems) }),
         TType::Union(ms) =>
@@ -86,6 +134,7 @@ fn iterable_elem_inner(ty: &TType, env: &TypeEnv, seen: &mut Vec<String>) -> Opt
             {
                 TType::Iterator(e) | TType::Iterable(e) | TType::List(e) | TType::Set(e)
                 | TType::Sequence(e) | TType::DictView(e) => Some(*e),
+                TType::Generator(g) => Some(g.0.clone()),
                 it @ (TType::Class(_) | TType::Interface(_)) =>
                 {
                     let ib = collect_members_c3(&it, env, true, true, false);

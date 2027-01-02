@@ -15,8 +15,10 @@ pub(crate) fn for_each_expr_child<'a>(expr: &'a Expr, include_lambdas: bool, f: 
         | ExprKind::RawPyStr(_) | ExprKind::Bytes(_) | ExprKind::NoneLit | ExprKind::Ellipsis
         | ExprKind::Name(_) => {}
         ExprKind::FString { parts } => for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { f(sub); } },
-        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand)
+        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Yield(Some(operand))
+        | ExprKind::YieldFrom(operand) | ExprKind::Starred(operand)
         | ExprKind::Attribute { value: operand, .. } | ExprKind::NamedExpr { value: operand, .. } => f(operand),
+        ExprKind::Yield(None) => {}
         ExprKind::Binary { left, right, .. } => { f(left); f(right); }
         ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Set(values) | ExprKind::Tuple(values) =>
             for v in values { f(v); },

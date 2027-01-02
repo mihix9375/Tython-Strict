@@ -53,7 +53,7 @@ pub(super) fn lookup_runtime_stdlib(module: &str) -> Option<ModuleExports>
         "functools" =>
         {
             let tv_f = TType::TypeVar { name: "F".into(), bound: None };
-            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
+            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() });
             m.vs(&["reduce", "partial", "cmp_to_key"], &TType::Unknown);
             m.gf("cache", &["F"], vec![p("f", tv_f.clone(), false)], tv_f.clone());
             m.gf("total_ordering", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);

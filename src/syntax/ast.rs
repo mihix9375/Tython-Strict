@@ -117,6 +117,8 @@ pub enum ExprKind
     DictComp { key: Box<Expr>, value: Box<Expr>, generators: Vec<Comprehension> },
     Lambda { params: Vec<ParamNode>, body: Box<Expr> },
     Await(Box<Expr>),
+    Yield(Option<Box<Expr>>),
+    YieldFrom(Box<Expr>),
     Starred(Box<Expr>),
     NamedExpr { target: String, value: Box<Expr> },
 }

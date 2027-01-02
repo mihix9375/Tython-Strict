@@ -139,6 +139,7 @@ impl<'a, 'b> WalkCtx<'a, 'b>
                 }
                 ExprKind::Unary { operand, .. } | ExprKind::Attribute { value: operand, .. }
                 | ExprKind::Lambda { body: operand, .. } | ExprKind::Await(operand)
+                | ExprKind::Yield(Some(operand)) | ExprKind::YieldFrom(operand)
                 | ExprKind::Starred(operand) | ExprKind::NamedExpr { value: operand, .. } => stack.push(operand),
                 ExprKind::Binary { left, right, .. } => { stack.push(right); stack.push(left); }
                 ExprKind::BoolOp { values, .. } | ExprKind::List(values)

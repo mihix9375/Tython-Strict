@@ -107,7 +107,8 @@ fn collect_expr_self_refs(
         }
         ExprKind::Lambda { body, .. } => collect_expr_self_refs(body, self_name, reads, calls),
         ExprKind::Binary { left, right, .. } => { collect_expr_self_refs(left, self_name, reads, calls); collect_expr_self_refs(right, self_name, reads, calls); }
-        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand)
+        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Yield(Some(operand))
+        | ExprKind::YieldFrom(operand) | ExprKind::Starred(operand)
         | ExprKind::NamedExpr { value: operand, .. } => collect_expr_self_refs(operand, self_name, reads, calls),
         ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Tuple(values) | ExprKind::Set(values) =>
             for v in values { collect_expr_self_refs(v, self_name, reads, calls); },

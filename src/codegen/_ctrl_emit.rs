@@ -3,7 +3,7 @@
 use crate::codegen::_global_scan::analyze_func_scope;
 use crate::codegen::_stmt_emit::{is_docstring_stmt, StmtEmitter};
 use crate::codegen::boundary::{emit_boundary_checks_with_thunks, strip_boundary_decorators};
-use crate::codegen::emit_common::{format_decorator, format_func_header};
+use crate::codegen::emit_common::{format_decorator, format_func_header_specs, format_tp_bracket};
 use crate::codegen::_pat_emit::emit_case_pattern;
 use crate::codegen::expr_emit::emit_expr;
 use crate::syntax::ast::{Expr, MatchCase, Stmt, StmtKind, TryHandler};
@@ -113,12 +113,12 @@ pub(super) fn emit_func(
     class_tp: &[String],
 ) -> Vec<String>
 {
-    let StmtKind::FuncDef { name, type_params, params, ret, body, decorators, is_async, .. } = &stmt.kind
+    let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, body, decorators, is_async, .. } = &stmt.kind
     else { return Vec::new(); };
     let (has_boundary, kept_decs) = strip_boundary_decorators(decorators);
     let mut lines: Vec<String> = kept_decs.iter().map(|d| format!("{indent}@{}", emit_expr(d))).collect();
-    lines.push(format_func_header(
-        name, type_params, params, ret.as_ref(), em.ctx, indent, *is_async, in_class, false,
+    lines.push(format_func_header_specs(
+        name, type_params, type_param_specs, params, ret.as_ref(), em.ctx, indent, *is_async, in_class, false,
     ));
     let hdr_len = lines.len();
     let body_indent = format!("{indent}    ");
@@ -160,9 +160,9 @@ pub(super) fn emit_func(
 
 pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str) -> Vec<String>
 {
-    let StmtKind::ClassDef { name, type_params, bases, keywords, fields, body, decorators, .. } = &stmt.kind else { return Vec::new(); };
+    let StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, body, decorators, .. } = &stmt.kind else { return Vec::new(); };
     let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", format_decorator(d, em.ctx))).collect();
-    let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
+    let tp = format_tp_bracket(type_params, type_param_specs, em.ctx);
     let mut bparts: Vec<String> = bases.iter().map(emit_expr).collect();
     for (kw, v) in keywords { bparts.push(match kw { Some(k) => format!("{k}={}", emit_expr(v)), None => format!("**{}", emit_expr(v)) }); }
     let bs = if bparts.is_empty() { String::new() } else { format!("({})", bparts.join(", ")) };

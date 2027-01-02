@@ -62,6 +62,14 @@ pub fn func_assignable(
 {
     if !is_assignable_inner(&effective_ret(src), &effective_ret(dst), env, visited) { return false; }
     if src.any_params || dst.any_params { return true; }
+    if dst.param_spec.is_some()
+    {
+        if src.param_spec.is_some() && src.param_spec != dst.param_spec { return false; }
+        let lead = dst.params.len();
+        return src.params.len() >= lead
+            && src.params.iter().zip(dst.params.iter()).all(|(sp, dp)| is_assignable_inner(&dp.ty, &sp.ty, env, visited));
+    }
+    if src.param_spec.is_some() { return false; }
     let sv = build_view(src);
     let dv = build_view(dst);
     let mut satisfied = vec![false; src.params.len()];

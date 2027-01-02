@@ -74,6 +74,7 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
         }
         SubscriptSlice::Index(idx) => idx,
     };
+    let val_t = match val_t { TType::TypeVar { bound: Some(b), .. } => (*b).clone(), o => o };
     let key_exp = match &val_t
     {
         TType::Dict(dk, _) => Some(dk.as_ref()),
