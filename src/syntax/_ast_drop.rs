@@ -31,7 +31,7 @@ fn push_expr_children(kind: ExprKind, exprs: &mut Vec<Expr>)
         | ExprKind::Name(_) => {}
         ExprKind::FString { parts } =>
         {
-            for part in parts { if let FStringPart::Interp { expr, .. } = part { exprs.push(*expr); } }
+            for part in parts { if let FStringPart::Interp { expr, fmt_exprs, .. } = part { exprs.push(*expr); exprs.extend(fmt_exprs); } }
         }
         ExprKind::Unary { operand, .. } => exprs.push(*operand),
         ExprKind::Lambda { params, body } =>

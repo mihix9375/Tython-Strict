@@ -172,8 +172,14 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
         ExprKind::Subscript { value: cont, slice } =>
         {
             let Some(ct) = check_sub_usable(cont, "delete from", ctx) else { return; };
-            match slice.as_ref() { SubscriptSlice::Index(idx) => { check_expr(idx, ctx, None); }, SubscriptSlice::Slice { lower, upper, step } => for p in [lower, upper, step].into_iter().flatten() { check_expr(p, ctx, None); } }
+            let key_t = match slice.as_ref() { SubscriptSlice::Index(idx) => check_expr(idx, ctx, None), SubscriptSlice::Slice { lower, upper, step } => { for p in [lower, upper, step].into_iter().flatten() { check_expr(p, ctx, None); } crate::analysis::builtins_types::slice_class_type() } };
             if matches!(ct, TType::Tuple { .. } | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes)) { ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct))); }
+            else if matches!(ct, TType::Class(_) | TType::Interface(_))
+            {
+                let b = crate::analysis::type_subst::collect_class_bundle(&ct, &ctx.type_env);
+                if let Some(dm) = b.methods.get("__delitem__") { let s = crate::types::struct_sub::strip_self_for(dm, b.static_methods.contains("__delitem__")); if let Some(p0) = s.params.first() { if !s.any_params && !is_assignable(&key_t, &p0.ty, &ctx.type_env) { ctx.expr_error(target, "TY204", format!("__delitem__ expects '{}', got '{}'", format_type(&p0.ty), format_type(&key_t))); } } }
+                else { ctx.expr_error(target, "TY204", format!("Type '{}' does not support item deletion", format_type(&ct))); }
+            }
             check_del_typed_dict(&ct, slice, target, ctx); crate::analysis::effects::invalidate_dunders(&ct, &["__delitem__"], ctx);
             if matches!(ct, TType::Dict(_, _)) { if let SubscriptSlice::Index(idx) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&idx.id).cloned() { crate::analysis::effects::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } } }
             crate::analysis::effects::invalidate_dict_alias(&ct, cont, ctx);

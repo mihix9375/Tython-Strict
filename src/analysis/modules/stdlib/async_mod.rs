@@ -96,7 +96,7 @@ fn build_asyncio(m: &mut StubMod)
     let (aw_t, aw_none, aw_bool) = (TType::Awaitable(Box::new(tv.clone())), TType::Awaitable(Box::new(TType::none())), TType::Awaitable(Box::new(TType::bool())));
     let opt_f = p("timeout", TType::Union(vec![TType::float(), TType::none()]), true);
     m.gf("run", &["T"], vec![p("main", aw_t.clone(), false)], tv.clone());
-    m.gf("create_task", &["T"], vec![p("coro", aw_t.clone(), false)], aw_t.clone());
+    m.gf("create_task", &["T"], vec![p("coro", aw_t.clone(), false)], TType::GenericRef(Box::new(("stdlib::Task".into(), vec![tv.clone()]))));
     m.gf("shield", &["T"], vec![p("arg", aw_t.clone(), false)], aw_t.clone());
     m.gf("wait_for", &["T"], vec![p("fut", aw_t.clone(), false), p("timeout", TType::Union(vec![TType::float(), TType::none()]), false)], aw_t.clone());
     let sleep1 = fn_t(vec![p("delay", TType::float(), false)], aw_none.clone());

@@ -32,7 +32,7 @@ pub(crate) fn expr_has_yield(root: &Expr) -> bool
             ExprKind::Yield(_) | ExprKind::YieldFrom(_) => return true,
             ExprKind::Lambda { .. } => {}
             ExprKind::FString { parts } =>
-                for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { stack.push(sub); } },
+                for p in parts { if let FStringPart::Interp { expr: sub, fmt_exprs, .. } = p { stack.push(sub); stack.extend(fmt_exprs.iter()); } },
             ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand)
             | ExprKind::Attribute { value: operand, .. } | ExprKind::NamedExpr { value: operand, .. } => stack.push(operand),
             ExprKind::Binary { left, right, .. } => { stack.push(left); stack.push(right); }

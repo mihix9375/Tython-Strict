@@ -19,7 +19,7 @@ pub(super) type CmpNarrowParts = (
 fn empty_cmp() -> CmpNarrowParts { (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new()) }
 
 /// Return `(then_vt, else_vt, then_dk, else_dk)` from a single comparison expression (`#79`).
-pub(super) fn narrow_compare_parts(cmp: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, type_env: &TypeEnv) -> CmpNarrowParts
+pub(super) fn narrow_compare_parts(cmp: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, resolve_cls: &dyn Fn(&Expr) -> Option<TType>, type_env: &TypeEnv) -> CmpNarrowParts
 {
     let ExprKind::Compare { left, ops, comparators } = &cmp.kind else { return empty_cmp(); };
     if ops.len() != 1 || comparators.len() != 1 { return empty_cmp(); }
@@ -32,7 +32,43 @@ pub(super) fn narrow_compare_parts(cmp: &Expr, lookup_var: &dyn Fn(&str) -> Opti
             return if op == CmpOp::In { (HashMap::new(), HashMap::new(), dk, HashMap::new()) }
             else { (HashMap::new(), HashMap::new(), HashMap::new(), dk) };
         }
+        if let (Some(vn), ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::Set(es)) = (extract_var_name(left), &right.kind)
+        {
+            if let Some(cur) = lookup_var(vn)
+            {
+                let lits: Option<Vec<TType>> = es.iter().map(|e| extract_const_literal(e).map(|o| o.map(TType::Literal).unwrap_or_else(TType::none))).collect();
+                if let Some(ls) = lits.filter(|v| !v.is_empty())
+                {
+                    let (cur_r, tgt) = (resolve_type(&cur, type_env), make_union(ls));
+                    let pos = filter_type(&cur_r, &tgt, type_env, true);
+                    if !matches!(pos, TType::Never)
+                    {
+                        let neg = filter_type(&cur_r, &tgt, type_env, false);
+                        let (tt, et) = if op == CmpOp::In { (pos, if matches!(neg, TType::Never) { cur_r } else { neg }) } else { (if matches!(neg, TType::Never) { cur_r } else { neg }, pos) };
+                        return (HashMap::from([(vn.to_string(), tt)]), HashMap::from([(vn.to_string(), et)]), HashMap::new(), HashMap::new());
+                    }
+                }
+            }
+        }
         return empty_cmp();
+    }
+    if matches!(op, CmpOp::Is | CmpOp::IsNot | CmpOp::Eq | CmpOp::NotEq)
+    {
+        let type_pair = match (&left.kind, &right.kind)
+        {
+            (ExprKind::Call { func, args, .. }, _) if matches!(&func.kind, ExprKind::Name(n) if n == "type") && args.len() == 1 => extract_var_name(&args[0]).and_then(|vn| resolve_cls(right).map(|t| (vn, t))),
+            (_, ExprKind::Call { func, args, .. }) if matches!(&func.kind, ExprKind::Name(n) if n == "type") && args.len() == 1 => extract_var_name(&args[0]).and_then(|vn| resolve_cls(left).map(|t| (vn, t))),
+            _ => None,
+        };
+        if let Some((vn, tgt)) = type_pair
+        {
+            if let Some(cur) = lookup_var(vn)
+            {
+                let (cur_r, is_eq) = (resolve_type(&cur, type_env), matches!(op, CmpOp::Is | CmpOp::Eq));
+                let (t_t, e_t) = (filter_type(&cur_r, &tgt, type_env, is_eq), filter_type(&cur_r, &tgt, type_env, !is_eq));
+                return (HashMap::from([(vn.to_string(), t_t)]), HashMap::from([(vn.to_string(), e_t)]), HashMap::new(), HashMap::new());
+            }
+        }
     }
     let Some((var_name, val_opt)) = extract_name_const(left, right) else { return empty_cmp(); };
     let Some(cur) = lookup_var(var_name) else { return empty_cmp(); };

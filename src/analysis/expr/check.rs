@@ -72,7 +72,7 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::Name(id) => check_name(id, expr, ctx),
         ExprKind::FString { parts } =>
         {
-            for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::effects::invalidate_fstring_interp(&st, ctx); } }
+            for p in parts { if let FStringPart::Interp { expr: sub, fmt_exprs, .. } = p { let st = check_expr(sub, ctx, None); crate::analysis::effects::invalidate_fstring_interp(&st, ctx); for fe in fmt_exprs { check_expr(fe, ctx, None); } } }
             TType::str()
         }
         ExprKind::Unary { op: op @ (UnaryOp::Neg | UnaryOp::Pos), operand } if lit =>
@@ -136,12 +136,23 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
     TType::Never
 }
 
+fn collect_walrus(root: &Expr, out: &mut std::collections::HashSet<String>)
+{
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop()
+    {
+        if let ExprKind::NamedExpr { target, .. } = &e.kind { out.insert(target.clone()); }
+        crate::analysis::ast_walk::for_each_expr_child(e, false, &mut |c| stack.push(c));
+    }
+}
+
 fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext, expected: Option<&TType>) -> TType
 {
     let (mut surviving, mut surviving_un, is_and) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone(), op == BoolOpKind::And);
-    let mut vts = Vec::with_capacity(values.len());
+    let (mut vts, mut cond_w) = (Vec::with_capacity(values.len()), std::collections::HashSet::new());
     for (idx, val) in values.iter().enumerate()
     {
+        if idx > 0 { collect_walrus(val, &mut cond_w); }
         let step_start = ctx.flow.facts.clone();
         let vt = check_expr(val, ctx, expected);
         if idx + 1 < values.len() { crate::analysis::expr::runtime_checks::check_truthy(&vt, val, ctx); }
@@ -150,26 +161,15 @@ fn check_boolop(op: BoolOpKind, values: &[Expr], ctx: &mut CheckContext, expecte
         surviving_un.extend(ctx.flow.unassigned.iter().cloned());
         if idx + 1 < values.len() { let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(val, ctx); ctx.flow.facts = combine_facts(&ctx.flow.facts, if is_and { &tf } else { &ef }); }
     }
+    surviving_un.extend(cond_w);
     ctx.flow.facts = surviving; ctx.flow.unassigned = surviving_un;
-    if !is_and && vts.len() > 1
-    {
-        let last = vts.pop().unwrap();
-        let mut narrowed: Vec<TType> = vts.iter().map(|v| narrow_none(&resolve_type(v, &ctx.type_env), false)).collect();
-        narrowed.push(last);
-        return make_union(narrowed);
-    }
+    if !is_and && vts.len() > 1 { let last = vts.pop().unwrap(); let mut narrowed: Vec<TType> = vts.iter().map(|v| narrow_none(&resolve_type(v, &ctx.type_env), false)).collect(); narrowed.push(last); return make_union(narrowed); }
     make_union(vts)
 }
 
 fn check_attr(value: &Expr, attr: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    if let ExprKind::Name(n) = &value.kind
-    {
-        if ctx.scopes.lookup(ctx.scope, n).is_none()
-        {
-            if let Some(m) = unbound_builtin_method(n, attr) { return m; }
-        }
-    }
+    if let ExprKind::Name(n) = &value.kind { if ctx.scopes.lookup(ctx.scope, n).is_none() { if let Some(m) = unbound_builtin_method(n, attr) { return m; } } }
     let raw = check_expr(value, ctx, None);
     let Some(obj_t) = require_usable(&raw, value, "access attribute on", ctx) else { return TType::Never; };
     resolve_attribute(&obj_t, attr, expr, ctx)
@@ -181,15 +181,15 @@ fn check_ifexp(test: &Expr, body: &Expr, orelse: &Expr, ctx: &mut CheckContext, 
     crate::analysis::expr::runtime_checks::check_truthy(&tt, test, ctx);
     let (tf, ef) = crate::analysis::narrowing::extract_narrowing_ctx(test, ctx);
     let (mut prev, base_un) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
+    let (mut wb, mut wo) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    collect_walrus(body, &mut wb); collect_walrus(orelse, &mut wo);
     let start_a = combine_facts(&prev, &tf);
-    ctx.flow.facts = start_a.clone();
-    let t_a = check_expr(body, ctx, expected);
-    let (end_a, un_a) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
+    ctx.flow.facts = start_a.clone(); let t_a = check_expr(body, ctx, expected); let (end_a, un_a) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
     let start_b = combine_facts(&prev, &ef);
-    ctx.flow.facts = start_b.clone(); ctx.flow.unassigned = base_un;
-    let t_b = check_expr(orelse, ctx, expected);
-    let (end_b, un_b) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
+    ctx.flow.facts = start_b.clone(); ctx.flow.unassigned = base_un; let t_b = check_expr(orelse, ctx, expected); let (end_b, un_b) = (ctx.flow.facts.clone(), ctx.flow.unassigned.clone());
     prev.retain_unmutated(&start_a, &end_a); prev.retain_unmutated(&start_b, &end_b);
-    ctx.flow.facts = prev; ctx.flow.unassigned = un_a.union(&un_b).cloned().collect();
+    let mut out_un: std::collections::HashSet<String> = un_a.union(&un_b).cloned().collect();
+    out_un.extend(wb.symmetric_difference(&wo).cloned());
+    ctx.flow.facts = prev; ctx.flow.unassigned = out_un;
     make_union(vec![t_a, t_b])
 }

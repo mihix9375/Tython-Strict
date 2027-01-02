@@ -56,6 +56,7 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
 {
     match &stmt.kind
     {
+        StmtKind::VarDecl { name, type_ann: Some(ann), value: Some(val), is_private, .. } if crate::analysis::expr::call_stdlib::is_type_alias_ann(ann) => { if !ctx.type_env.contains_key(name) { if let Some(tn) = crate::analysis::decls::base_bind::expr_to_type_node(val) { let r = resolve_type_node(&tn, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &BTreeSet::new(), Some(name)); ctx.type_env.insert(name.clone(), r.clone()); ctx.scopes.define(ctx.scope, Symbol::new(name, r, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private)); } } if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); } }
         StmtKind::VarDecl { .. } => check_var_decl(stmt, ctx),
         StmtKind::VarUnpack { .. } => crate::analysis::stmt::var_unpack::check_var_unpack(stmt, ctx),
         StmtKind::AnnAssign { .. } => crate::analysis::stmt::var_unpack::check_ann_assign(stmt, ctx),

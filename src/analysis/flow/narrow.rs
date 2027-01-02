@@ -63,11 +63,13 @@ fn extract_narrowing_impl(
         ExprKind::Call { .. } =>
         {
             let (pos, neg, neg_ni) = narrow_isinstance(cur, lookup_var, not_int, resolve_cls, type_env);
-            (NarrowFacts::from_parts(pos, HashMap::new(), BTreeSet::new()), NarrowFacts::from_parts(neg, HashMap::new(), neg_ni))
+            if !pos.is_empty() || !neg.is_empty() || !neg_ni.is_empty()
+            { (NarrowFacts::from_parts(pos, HashMap::new(), BTreeSet::new()), NarrowFacts::from_parts(neg, HashMap::new(), neg_ni)) }
+            else { narrow_call_extra(cur, lookup_var, ctx_opt, type_env) }
         }
         ExprKind::Compare { .. } =>
         {
-            let (tv, ev, td, ed) = narrow_compare_parts(cur, lookup_var, type_env);
+            let (tv, ev, td, ed) = narrow_compare_parts(cur, lookup_var, resolve_cls, type_env);
             (NarrowFacts::from_parts(tv, td, BTreeSet::new()), NarrowFacts::from_parts(ev, ed, BTreeSet::new()))
         }
         _ => (empty_facts(), empty_facts()),
@@ -101,4 +103,45 @@ fn narrow_boolop(
         invalidate_expr_facts_opt(val, &mut acc, ctx_opt);
     }
     if is_and { (acc, empty_facts()) } else { (NarrowFacts::join_or_branches(&or_thens), acc) }
+}
+
+fn narrow_call_extra(call: &Expr, lookup_var: &dyn Fn(&str) -> Option<TType>, ctx_opt: Option<&CheckContext>, env: &TypeEnv) -> (NarrowFacts, NarrowFacts)
+{
+    let ExprKind::Call { func, args, .. } = &call.kind else { return (empty_facts(), empty_facts()); };
+    let Some(first) = args.first() else { return (empty_facts(), empty_facts()); };
+    let Some(vname) = crate::analysis::flow::narrow_rules::extract_var_name(first) else { return (empty_facts(), empty_facts()); };
+    let Some(cur) = lookup_var(vname) else { return (empty_facts(), empty_facts()); };
+    let cur_r = resolve_type(&cur, env);
+    if matches!(&func.kind, ExprKind::Name(n) if n == "callable") && args.len() == 1
+    {
+        let is_call = |m: &TType| matches!(resolve_type(m, env), TType::Func(_) | TType::Type(_)) || crate::types::protocols::callable_sig(m, env).is_some();
+        let ms = crate::types::query::flatten_union(&cur_r);
+        let pos = crate::types::typesys::make_union(ms.iter().filter(|m| is_call(m)).cloned().collect());
+        let neg = crate::types::typesys::make_union(ms.iter().filter(|m| !is_call(m)).cloned().collect());
+        let mut tf = empty_facts(); let mut ef = empty_facts();
+        if pos != cur_r && !matches!(pos, TType::Never) { tf.set_var_type(vname.to_string(), pos); }
+        if neg != cur_r && !matches!(neg, TType::Never) { ef.set_var_type(vname.to_string(), neg); }
+        return (tf, ef);
+    }
+    let fn_t = match &func.kind
+    {
+        ExprKind::Name(n) => lookup_var(n).map(|t| resolve_type(&t, env)),
+        _ => ctx_opt.and_then(|c| c.expr_types.get(&func.id).cloned()).map(|t| resolve_type(&t, env)),
+    };
+    if let Some(TType::Func(f)) = fn_t
+    {
+        match resolve_type(&f.ret, env)
+        {
+            TType::TypeGuard(t) => { let mut tf = empty_facts(); tf.set_var_type(vname.to_string(), *t); return (tf, empty_facts()); }
+            TType::TypeIs(t) =>
+            {
+                let (mut tf, mut ef) = (empty_facts(), empty_facts());
+                tf.set_var_type(vname.to_string(), crate::analysis::flow::narrow_rules::filter_type(&cur_r, &t, env, true));
+                ef.set_var_type(vname.to_string(), crate::analysis::flow::narrow_rules::filter_type(&cur_r, &t, env, false));
+                return (tf, ef);
+            }
+            _ => {}
+        }
+    }
+    (empty_facts(), empty_facts())
 }

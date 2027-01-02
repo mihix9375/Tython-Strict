@@ -32,7 +32,7 @@ pub fn collect_type_vars(ty: &TType, out: &mut Vec<String>)
         }
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
         | TType::Iterator(e) | TType::AsyncIterable(e) | TType::AsyncIterator(e)
-        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => collect_type_vars(e, out),
+        | TType::DictView(e) | TType::Awaitable(e) | TType::TypeGuard(e) | TType::TypeIs(e) | TType::Type(e) => collect_type_vars(e, out),
         TType::Generator(g) => { collect_type_vars(&g.0, out); collect_type_vars(&g.1, out); collect_type_vars(&g.2, out); }
         TType::AsyncGenerator(g) => { collect_type_vars(&g.0, out); collect_type_vars(&g.1, out); }
         TType::Dict(k, v) => { collect_type_vars(k, out); collect_type_vars(v, out); }
@@ -85,6 +85,8 @@ pub fn substitute_type_vars(ty: &TType, mapping: &HashMap<String, TType>) -> TTy
         TType::AsyncGenerator(g) => TType::AsyncGenerator(Box::new((substitute_type_vars(&g.0, mapping), substitute_type_vars(&g.1, mapping)))),
         TType::DictView(e) => TType::DictView(sub(e)),
         TType::Awaitable(e) => TType::Awaitable(sub(e)),
+        TType::TypeGuard(e) => TType::TypeGuard(sub(e)),
+        TType::TypeIs(e) => TType::TypeIs(sub(e)),
         TType::Type(e) => TType::Type(sub(e)),
         TType::Dict(k, v) => TType::Dict(sub(k), sub(v)),
         TType::Mapping(kv) => TType::Mapping(Box::new((

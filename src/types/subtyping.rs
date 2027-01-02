@@ -120,6 +120,8 @@ fn is_assignable_body(src: &TType, dst: &TType, env: &TypeEnv, visited: &mut Vis
         (TType::TypeVar { bound: Some(b), .. }, _) => is_assignable_inner(b, dst, env, visited),
         (TType::Literal(sv), TType::Literal(dv)) => sv == dv,
         (TType::Literal(sv), _) => is_assignable_inner(&literal_primitive(sv), dst, env, visited),
+        (TType::TypeGuard(_) | TType::TypeIs(_), TType::Primitive(Primitive::Bool)) => true,
+        (TType::TypeGuard(a), TType::TypeGuard(b)) | (TType::TypeIs(a), TType::TypeIs(b)) => is_assignable_inner(a, b, env, visited),
         (TType::Primitive(sp), TType::Primitive(dp)) => sp == dp
             || (*sp == Primitive::Int && matches!(*dp, Primitive::Float | Primitive::Complex))
             || (*sp == Primitive::Float && *dp == Primitive::Complex),

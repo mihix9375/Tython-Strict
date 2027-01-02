@@ -90,6 +90,8 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
         TType::Generator(g) => { ctx.needed_abc.insert("Generator".into()); Some(format!("{}[{}, {}, {}]", ctx.abc_sym("Generator"), elem_checked(ctx, &g.0)?, elem_checked(ctx, &g.1)?, elem_checked(ctx, &g.2)?)) }
         TType::AsyncGenerator(g) => { ctx.needed_abc.insert("AsyncGenerator".into()); Some(format!("{}[{}, {}]", ctx.abc_sym("AsyncGenerator"), elem_checked(ctx, &g.0)?, elem_checked(ctx, &g.1)?)) }
         TType::Awaitable(e) => { ctx.needed_abc.insert("Awaitable".into()); Some(format!("{}[{}]", ctx.abc_sym("Awaitable"), elem_checked(ctx, e)?)) }
+        TType::TypeGuard(e) => { ctx.needed_typing.insert("TypeGuard".into()); Some(format!("{}[{}]", ctx.typing_sym("TypeGuard"), elem_checked(ctx, e)?)) }
+        TType::TypeIs(e) => { ctx.needed_typing.insert("TypeIs".into()); Some(format!("{}[{}]", ctx.typing_sym("TypeIs"), elem_checked(ctx, e)?)) }
         TType::Type(e) => Some(format!("type[{}]", elem_checked(ctx, e)?)),
         TType::Tuple { elems, variadic } => emit_tuple_ttype(ctx, elems, *variadic),
         TType::Union(members) => emit_union_ttype(ctx, members),

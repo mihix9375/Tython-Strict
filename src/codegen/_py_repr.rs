@@ -90,7 +90,7 @@ pub fn emit_fstring(parts: &[FStringPart]) -> String
         {
             FStringPart::Literal(lit) => emit_fstring_lit(lit, quote, &mut out),
             FStringPart::NamedUnicode(raw) => out.push_str(raw),
-            FStringPart::Interp { expr, conversion, fmt_spec } =>
+            FStringPart::Interp { expr, conversion, fmt_spec, .. } =>
             {
                 let mut rendered = emit_expr(expr);
                 if matches!(&expr.kind, ExprKind::Lambda { .. }) { rendered = format!("({rendered})"); }

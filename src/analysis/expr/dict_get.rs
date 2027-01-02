@@ -104,6 +104,7 @@ pub(crate) fn check_await(sub: &Expr, expr: &Expr, ctx: &mut CheckContext, expec
     {
         TType::Never => TType::Never,
         TType::Awaitable(inner) => *inner,
+        TType::Class(c) if matches!(c.def_id.as_str(), "stdlib::Task" | "stdlib::Future") => c.type_args.first().cloned().unwrap_or(TType::Unknown),
         TType::Union(ms) if ms.iter().all(|m| matches!(resolve_type(m, &ctx.type_env), TType::Awaitable(_))) =>
             make_union(ms.into_iter().filter_map(|m| if let TType::Awaitable(i) = resolve_type(&m, &ctx.type_env) { Some(*i) } else { None }).collect()),
         other => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not awaitable", format_type(&other))); TType::Never }

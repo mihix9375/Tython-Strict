@@ -15,7 +15,7 @@ pub const TYPING_SYMBOLS: &[&str] = &[
     "Mapping", "Match", "MutableMapping", "MutableSequence", "MutableSet", "NamedTuple",
     "Never", "NewType", "NoReturn", "NotRequired", "Optional", "OrderedDict",
     "ParamSpec", "Pattern", "Protocol", "Required", "Self", "Sequence", "Set",
-    "TextIO", "Tuple", "Type", "TypeAlias", "TypedDict", "TypeVar", "TypeVarTuple",
+    "TextIO", "Tuple", "Type", "TypeAlias", "TypedDict", "TypeGuard", "TypeIs", "TypeVar", "TypeVarTuple",
     "Union", "Unpack",
 ];
 

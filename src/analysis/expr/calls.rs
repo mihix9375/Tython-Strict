@@ -39,11 +39,13 @@ pub(crate) fn check_call_expr(
             return TType::Never;
         }
         if let Some(special) = check_special_builtin(name, call, args, keywords, ctx, expected) { return special; }
+        if let Some(st_res) = crate::analysis::expr::call_stdlib::try_check_stdlib_call(func, call, args, keywords, ctx) { return st_res; }
         if ctx.is_dc_field(name) { return check_dataclass_field(call, args, keywords, ctx, expected); }
         if ctx.dc_aliases.is_dc_replace(name) { return crate::analysis::decls::dataclass::check_dataclass_replace(call, args, keywords, ctx); }
     }
     let raw_callee = if let ExprKind::Attribute { value, attr } = &func.kind
     {
+        if let Some(st_res) = crate::analysis::expr::call_stdlib::try_check_stdlib_call(func, call, args, keywords, ctx) { return st_res; }
         if matches!(attr.as_str(), "field" | "replace")
         {
             if let ExprKind::Name(m) = &value.kind

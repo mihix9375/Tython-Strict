@@ -77,21 +77,27 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
     };
     let key_exp = match &val_t { TType::Dict(dk, _) => Some(dk.as_ref()), TType::Mapping(kv) => Some(&kv.0), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
-    match &val_t
+    check_index_ty(&val_t, value, idx_expr, &idx_t, expr, ctx)
+}
+
+fn check_index_ty(val_t: &TType, value: &Expr, idx_expr: &Expr, idx_t: &TType, expr: &Expr, ctx: &mut CheckContext) -> TType
+{
+    match val_t
     {
-        TType::List(elem) | TType::Sequence(elem) => { check_int_idx(idx_expr, &idx_t, "Sequence", ctx); (**elem).clone() }
-        TType::Range => { check_int_idx(idx_expr, &idx_t, "range", ctx); TType::int() }
-        TType::Primitive(Primitive::Str) => { check_int_idx(idx_expr, &idx_t, "str", ctx); TType::str() }
-        TType::Primitive(Primitive::Bytes) => { check_int_idx(idx_expr, &idx_t, "bytes", ctx); TType::int() }
-        TType::Tuple { elems, variadic } => check_tuple_index(elems, *variadic, idx_expr, &idx_t, ctx),
-        TType::Dict(dk, dv) => check_kv_index("Dict", dk, dv, value, idx_expr, &idx_t, expr, ctx),
-        TType::Mapping(kv) => check_kv_index("Mapping", &kv.0, &kv.1, value, idx_expr, &idx_t, expr, ctx),
+        TType::Union(ms) => make_union(ms.iter().map(|m| check_index_ty(m, value, idx_expr, idx_t, expr, ctx)).collect()),
+        TType::List(elem) | TType::Sequence(elem) => { check_int_idx(idx_expr, idx_t, "Sequence", ctx); (**elem).clone() }
+        TType::Range => { check_int_idx(idx_expr, idx_t, "range", ctx); TType::int() }
+        TType::Primitive(Primitive::Str) => { check_int_idx(idx_expr, idx_t, "str", ctx); TType::str() }
+        TType::Primitive(Primitive::Bytes) => { check_int_idx(idx_expr, idx_t, "bytes", ctx); TType::int() }
+        TType::Tuple { elems, variadic } => check_tuple_index(elems, *variadic, idx_expr, idx_t, ctx),
+        TType::Dict(dk, dv) => check_kv_index("Dict", dk, dv, value, idx_expr, idx_t, expr, ctx),
+        TType::Mapping(kv) => check_kv_index("Mapping", &kv.0, &kv.1, value, idx_expr, idx_t, expr, ctx),
         TType::TypedDict(shape) => check_shape_index(shape, value, idx_expr, expr, ctx),
-        TType::Class(c) if crate::analysis::decls::namedtuple::namedtuple_elems(c).is_some() => { let es = crate::analysis::decls::namedtuple::namedtuple_elems(c).unwrap_or_default(); check_tuple_index(&es, false, idx_expr, &idx_t, ctx) }
+        TType::Class(c) if crate::analysis::decls::namedtuple::namedtuple_elems(c).is_some() => { let es = crate::analysis::decls::namedtuple::namedtuple_elems(c).unwrap_or_default(); check_tuple_index(&es, false, idx_expr, idx_t, ctx) }
         TType::Class(_) | TType::Interface(_) =>
-            check_getitem_dunder(&val_t, &idx_t, idx_expr, ctx)
-                .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t))); TType::Never }),
-        _ => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(&val_t))); TType::Never }
+            check_getitem_dunder(val_t, idx_t, idx_expr, ctx)
+                .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(val_t))); TType::Never }),
+        _ => { ctx.expr_error(expr, "TY204", format!("Type '{}' is not subscriptable", format_type(val_t))); TType::Never }
     }
 }
 

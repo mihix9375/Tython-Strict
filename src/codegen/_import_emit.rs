@@ -99,12 +99,12 @@ pub fn assemble_import_header(
                 {
                     local_from.push((*level, module.clone(), format_import_stmt(imp)));
                 }
-                else if is_stdlib_module(root) && names.iter().all(|(_, a)| a.is_none())
+                else if is_stdlib_module(root) && names.iter().all(|(n, a)| n != "*" && a.is_none())
                 {
                     std_from.entry(module.clone()).or_default().extend(names.iter().map(|(n, _)| n.clone()));
                 }
                 else if is_stdlib_module(root) { std_raw.push((module.clone(), format_import_stmt(imp))); }
-                else if names.iter().all(|(_, a)| a.is_none())
+                else if names.iter().all(|(n, a)| n != "*" && a.is_none())
                 {
                     other_from.entry(module.clone()).or_default().extend(names.iter().map(|(n, _)| n.clone()));
                 }
