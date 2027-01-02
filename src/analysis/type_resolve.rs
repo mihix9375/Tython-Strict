@@ -99,14 +99,14 @@ fn resolve_named(
         return prim;
     }
     if let Some(u) = crate::analysis::type_resolve_ext::resolve_ext_named(name, args, span, type_env, diagnostics, filename, type_params) { return u; }
-    if matches!(name, "dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping" | "MutableMapping" | "typing.MutableMapping" | "collections.abc.MutableMapping")
+    if matches!(name, "dict" | "Dict" | "typing.Dict" | "Mapping" | "typing.Mapping" | "collections.abc.Mapping" | "MutableMapping" | "typing.MutableMapping" | "collections.abc.MutableMapping")
     {
         if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Error; }
         let (k, v) = (resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None));
-        if matches!(name, "dict" | "typing.Dict") { if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); } return TType::Dict(Box::new(k), Box::new(v)); }
+        if matches!(name, "dict" | "Dict" | "typing.Dict") { if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); } return TType::Dict(Box::new(k), Box::new(v)); }
         return TType::Mapping(Box::new((k, v)));
     }
-    if matches!(name, "tuple" | "typing.Tuple")
+    if matches!(name, "tuple" | "Tuple" | "typing.Tuple")
     {
         if args.len() == 2 && matches!(args[1], TypeNode::Ellipsis { .. }) { return TType::Tuple { elems: vec![resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None)], variadic: true }; }
         return TType::Tuple { elems: resolve_list(args, type_env, diagnostics, filename, type_params), variadic: false };

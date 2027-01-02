@@ -23,10 +23,11 @@ Tython (`.typy`) is a strict, TypeScript-inspired typed superset of Python that 
   * `if x is None: return` and `if isinstance(x, T):` automatically narrow subsequent code.
   * Object attributes (such as `n.v`) are not narrowed across separate reads because intervening calls, properties, or aliases could mutate them. Bind a local variable first (e.g., `const v = n.v` then `if v is not None: ...`).
   * `match` checks all tagged-union variants, `Literal`s, `bool`, and `None`, reporting `TY210` if incomplete.
-* **Safe Indexing, Unsupported Syntax & Forbidden Dynamic Calls**
+* **Safe Indexing, Forbidden Dynamic Calls & Python 3.12+ Features**
   * Generic `dict[K, V]` indexing and optional `TypedDict` keys require `key in d` narrowing or `.get()`. Active `key in d` facts are cleared on `del` and on any mutating or unknown call (because an alias or callee may delete the key).
   * `eval`, `exec`, `setattr`, `getattr`, `globals`, `locals`, 3-arg `type()`, and bare `except:` are statically rejected (`TY301`/`TY302`).
-  * Generator `yield` / `yield from` and complex literals (e.g. `1.5j`) are not supported yet and are rejected with `TY001`.
+  * Generators (`yield` / `yield from`), async generators, `@contextmanager` / `@asynccontextmanager`, and `Generator[Y, S, R]` are supported; crossing `yield` invalidates module-level and nonlocal narrowing facts because callers may mutate outer state while suspended.
+  * Complex literals (`1.5j`), destructuring `const` / `let` (including `*rest` and nested tuples), `Enum` / `IntEnum` / `StrEnum` / `Flag` / `IntFlag` (with exhaustive `match`), `@overload`, and PEP 695/696 type parameter bounds, constraints, defaults (stripped for Python 3.12 output), and `**P` (`ParamSpec`) are supported.
 * **Runtime Boundary Protection (`@boundary`)**
   * `@boundary` generates standalone `_tython_check(...)` guards at function entry to validate untrusted Python callers at runtime.
 

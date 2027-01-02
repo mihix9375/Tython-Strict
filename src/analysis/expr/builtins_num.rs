@@ -146,6 +146,7 @@ fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
     let elem = match it_t
     {
         TType::Iterator(e) => *e,
+        TType::Generator(g) => g.0,
         other @ (TType::Class(_) | TType::Interface(_)) => invoke_dunder(&other, "__next__", &[], &args[0], ctx)
             .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }),
         other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }

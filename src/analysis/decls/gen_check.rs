@@ -12,22 +12,12 @@ use crate::types::typesys::{Primitive, TType};
 
 /// Active generator checking context inside a function containing `yield` / `yield from`.
 #[derive(Debug, Clone)]
-pub(crate) struct YieldCtx
-{
-    pub yield_ty: TType,
-    pub send_ty: TType,
-    pub ret_ty: TType,
-    pub is_async: bool,
-}
+pub(crate) struct YieldCtx { pub yield_ty: TType, pub send_ty: TType, pub ret_ty: TType, pub is_async: bool }
 
 /// Return `true` if `body` (skipping optional leading docstring) is a single `...` or `pass`.
 pub(crate) fn is_stub_only_body(body: &[Stmt]) -> bool
 {
-    let rest = if matches!(body.first().map(|s| &s.kind), Some(StmtKind::ExprStmt(e)) if matches!(&e.kind, ExprKind::Str(_) | ExprKind::RawPyStr(_)))
-    {
-        &body[1..]
-    }
-    else { body };
+    let rest = if matches!(body.first().map(|s| &s.kind), Some(StmtKind::ExprStmt(e)) if matches!(&e.kind, ExprKind::Str(_) | ExprKind::RawPyStr(_))) { &body[1..] } else { body };
     matches!(rest, [Stmt { kind: StmtKind::Pass, .. }] | [Stmt { kind: StmtKind::ExprStmt(Expr { kind: ExprKind::Ellipsis, .. }), .. }])
 }
 
@@ -130,63 +120,43 @@ pub(crate) fn gen_needs_return_check(ret_t: &TType, is_async: bool, env: &TypeEn
     !matches!(resolve_type(&g.2, env), TType::Primitive(Primitive::None) | TType::Never | TType::Error | TType::Unknown)
 }
 
+fn invalidate_across_yield(ctx: &mut CheckContext)
+{
+    invalidate_all_nl_gl(ctx);
+    let outer: Vec<String> = ctx.flow.facts.var_types_iter().map(|(v, _)| v.clone())
+        .filter(|v| ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, v).is_none() && ctx.scopes.lookup(ctx.scope, v).is_none_or(|s| s.kind != crate::analysis::scope::SymbolKind::Const))
+        .collect();
+    for v in outer { ctx.flow.facts.invalidate_var(&v); for f in &mut ctx.loop_frames { f.written.insert(v.clone()); } }
+}
+
 /// Type-check `yield [value]` and invalidate narrowed outer/dict state across suspension.
 pub(crate) fn check_yield(val: Option<&Expr>, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    let Some(yc) = ctx.yield_ctx.clone() else
-    {
-        if let Some(v) = val { check_expr(v, ctx, None); }
-        ctx.expr_error(expr, "TY204", "'yield' outside generator function");
-        return TType::Never;
-    };
+    let Some(yc) = ctx.yield_ctx.clone() else { if let Some(v) = val { check_expr(v, ctx, None); } ctx.expr_error(expr, "TY204", "'yield' outside generator function"); return TType::Never; };
     let yt = match val { Some(v) => check_expr(v, ctx, Some(&yc.yield_ty)), None => TType::none() };
-    if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&yt, &yc.yield_ty, &ctx.type_env)
-    {
-        let err_e = val.unwrap_or(expr);
-        ctx.expr_error(err_e, "TY204", format!("Yielded type '{}' incompatible with '{}'", format_type(&yt), format_type(&yc.yield_ty)));
-    }
-    invalidate_all_nl_gl(ctx);
+    if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&yt, &yc.yield_ty, &ctx.type_env) { ctx.expr_error(val.unwrap_or(expr), "TY204", format!("Yielded type '{}' incompatible with '{}'", format_type(&yt), format_type(&yc.yield_ty))); }
+    invalidate_across_yield(ctx);
     yc.send_ty
 }
 
 /// Type-check `yield from expr` (forbidden in async generators) and invalidate narrowing.
 pub(crate) fn check_yield_from(val: &Expr, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
-    let Some(yc) = ctx.yield_ctx.clone() else
-    {
-        check_expr(val, ctx, None);
-        ctx.expr_error(expr, "TY204", "'yield from' outside generator function");
-        return TType::Never;
-    };
-    if yc.is_async
-    {
-        check_expr(val, ctx, None);
-        ctx.expr_error(expr, "TY204", "'yield from' is not allowed inside async generator");
-        invalidate_all_nl_gl(ctx);
-        return TType::Never;
-    }
+    let Some(yc) = ctx.yield_ctx.clone() else { check_expr(val, ctx, None); ctx.expr_error(expr, "TY204", "'yield from' outside generator function"); return TType::Never; };
+    if yc.is_async { check_expr(val, ctx, None); ctx.expr_error(expr, "TY204", "'yield from' is not allowed inside async generator"); invalidate_across_yield(ctx); return TType::Never; }
     let vt = resolve_type(&check_expr(val, ctx, None), &ctx.type_env);
     let ret = if let TType::Generator(g) = vt
     {
-        if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&g.0, &yc.yield_ty, &ctx.type_env)
-        {
-            ctx.expr_error(val, "TY204", format!("'yield from' yields '{}', incompatible with '{}'", format_type(&g.0), format_type(&yc.yield_ty)));
-        }
-        if !matches!(yc.send_ty, TType::Error) && !is_assignable(&yc.send_ty, &g.1, &ctx.type_env)
-        {
-            ctx.expr_error(val, "TY204", format!("'yield from' expects send type '{}', got '{}'", format_type(&g.1), format_type(&yc.send_ty)));
-        }
+        if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&g.0, &yc.yield_ty, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("'yield from' yields '{}', incompatible with '{}'", format_type(&g.0), format_type(&yc.yield_ty))); }
+        if !matches!(yc.send_ty, TType::Error) && !is_assignable(&yc.send_ty, &g.1, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("'yield from' expects send type '{}', got '{}'", format_type(&g.1), format_type(&yc.send_ty))); }
         g.2
     }
     else
     {
         let elem = iter_elem_type(&vt, val, ctx);
-        if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&elem, &yc.yield_ty, &ctx.type_env)
-        {
-            ctx.expr_error(val, "TY204", format!("'yield from' yields '{}', incompatible with '{}'", format_type(&elem), format_type(&yc.yield_ty)));
-        }
+        if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&elem, &yc.yield_ty, &ctx.type_env) { ctx.expr_error(val, "TY204", format!("'yield from' yields '{}', incompatible with '{}'", format_type(&elem), format_type(&yc.yield_ty))); }
         TType::none()
     };
-    invalidate_all_nl_gl(ctx);
+    invalidate_across_yield(ctx);
     ret
 }

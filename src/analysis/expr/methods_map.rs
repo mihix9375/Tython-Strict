@@ -22,6 +22,12 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
         TType::Range => range_method(attr),
         TType::Tuple { elems, .. } => tuple_method(elems, attr),
         TType::TypedDict(shape) => typed_dict_method(ty, shape, attr),
+        TType::Generator(g) => match attr
+        {
+            "send" => Some(fn_t(vec![p("value", g.1.clone(), false)], g.0.clone())),
+            "close" => Some(fn_t(vec![], TType::none())),
+            _ => None,
+        },
         _ => None,
     }
 }

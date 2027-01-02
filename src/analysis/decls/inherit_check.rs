@@ -113,7 +113,8 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
         if let Some(pf) = base_b.attrs.get(&cf.name)
         {
             if !pf.is_private && cf.is_private { ctx.span_error(sp, "TY211", format!("Cannot redeclare public field '{}' as private", cf.name)); }
-            if !is_assignable(&cf.ty, &pf.ty, &ctx.type_env) || !is_assignable(&pf.ty, &cf.ty, &ctx.type_env) || (pf.required && !cf.required)
+            let inv_ok = (cls.enum_members.is_some() && cf.name == "value") || is_assignable(&pf.ty, &cf.ty, &ctx.type_env);
+            if !is_assignable(&cf.ty, &pf.ty, &ctx.type_env) || !inv_ok || (pf.required && !cf.required)
             {
                 ctx.span_error(sp, "TY204", format!("Field '{}' in '{}' incompatible with base field '{}'", cf.name, cls.name, format_type(&pf.ty)));
             }
