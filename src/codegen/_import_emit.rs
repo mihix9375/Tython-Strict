@@ -99,16 +99,18 @@ pub fn assemble_import_header(
                 {
                     local_from.push((*level, module.clone(), format_import_stmt(imp)));
                 }
-                else if is_stdlib_module(root) && names.iter().all(|(n, a)| n != "*" && a.is_none())
+                else if is_stdlib_module(root)
                 {
-                    std_from.entry(module.clone()).or_default().extend(names.iter().map(|(n, _)| n.clone()));
+                    let (plain, aliased): (Vec<_>, Vec<_>) = names.iter().filter(|(n, _)| !(module == "typing" && n == "TypeIs")).partition(|(n, a)| n != "*" && a.is_none());
+                    if !plain.is_empty() { std_from.entry(module.clone()).or_default().extend(plain.into_iter().map(|(n, _)| n.clone())); }
+                    for (n, a) in aliased { std_raw.push((module.clone(), format!("from {module} import {}", format_import_names(&[(n.clone(), a.clone())])))); }
                 }
-                else if is_stdlib_module(root) { std_raw.push((module.clone(), format_import_stmt(imp))); }
-                else if names.iter().all(|(n, a)| n != "*" && a.is_none())
+                else
                 {
-                    other_from.entry(module.clone()).or_default().extend(names.iter().map(|(n, _)| n.clone()));
+                    let (plain, aliased): (Vec<_>, Vec<_>) = names.iter().partition(|(n, a)| n != "*" && a.is_none());
+                    if !plain.is_empty() { other_from.entry(module.clone()).or_default().extend(plain.into_iter().map(|(n, _)| n.clone())); }
+                    for (n, a) in aliased { other_raw.push((module.clone(), format!("from {module} import {}", format_import_names(&[(n.clone(), a.clone())])))); }
                 }
-                else { other_raw.push((module.clone(), format_import_stmt(imp))); }
             }
             _ => {}
         }

@@ -11,5 +11,9 @@ mod branch_inherit_274_275;
 mod dataclass;
 #[path = "decls_classes/enum_typing_282_286.rs"]
 mod enum_typing_282_286;
+#[path = "decls_classes/enum_namedtuple_300.rs"]
+mod enum_namedtuple_300;
+#[path = "decls_classes/init_abstract_classbody_292_302_303.rs"]
+mod init_abstract_classbody_292_302_303;
 #[path = "decls_classes/init_dep_order.rs"]
 mod init_dep_order;

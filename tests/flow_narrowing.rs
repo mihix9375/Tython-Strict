@@ -27,3 +27,7 @@ mod generators_278;
 mod loops_del_branches;
 #[path = "flow_narrowing/union_writes_276.rs"]
 mod union_writes_276;
+#[path = "flow_narrowing/with_except_gen_293_297_298_299.rs"]
+mod with_except_gen_293_297_298_299;
+#[path = "flow_narrowing/stdlib_narrowing_304_305.rs"]
+mod stdlib_narrowing_304_305;

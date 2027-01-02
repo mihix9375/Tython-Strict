@@ -9,5 +9,7 @@ mod nominal_265_266;
 mod packages_pyi;
 #[path = "modules_imports/pyi_compat_288.rs"]
 mod pyi_compat_288;
+#[path = "modules_imports/pyi_fidelity_290_294.rs"]
+mod pyi_fidelity_290_294;
 #[path = "modules_imports/stdlib_stubs.rs"]
 mod stdlib_stubs;

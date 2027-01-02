@@ -170,6 +170,7 @@ pub(super) fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckCon
     let ret_res = resolve_type(&ret, &ctx.type_env);
     let Some(val_expr) = value else { if !matches!(ret_res, TType::Primitive(Primitive::None) | TType::Unknown | TType::Error) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
     let val_t = check_expr(val_expr, ctx, Some(&ret));
+    if matches!(ret_res, TType::TypeGuard(_) | TType::TypeIs(_)) && is_assignable(&val_t, &TType::bool(), &ctx.type_env) { return; }
     if matches!(ret_res, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never | TType::Error) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
     if !is_assignable(&val_t, &ret, &ctx.type_env) { let (sa, sb) = format_type_pair(&val_t, &ret, &ctx.type_env, &ctx.filename); report_type_mismatch(val_expr, &val_t, &ret, format!("Return type '{sa}' incompatible with '{sb}'"), ctx); }
 }

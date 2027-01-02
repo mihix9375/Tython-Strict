@@ -135,6 +135,7 @@ impl<'a> TypeEmitContext<'a>
     fn emit_named(&mut self, name: &str, args: &[TypeNode]) -> String
     {
         if name == "unknown" { return "object".to_string(); }
+        if matches!(name, "TypeIs" | "typing.TypeIs") { return "bool".to_string(); }
         if matches!(name, "never" | "Never" | "typing.Never" | "NoReturn" | "typing.NoReturn")
         {
             if name.starts_with("typing.") || !self.collisions.contains(name) { self.needed_typing.insert("Never".into()); return self.typing_sym("Never"); }

@@ -146,12 +146,18 @@ pub fn resolve_type_expr(expr: &Expr, ctx: &CheckContext) -> Option<TType>
         },
         ExprKind::Attribute { value, attr } =>
         {
+            if let Some(chain) = crate::analysis::modules::pyi::types::expr_chain(expr)
+            {
+                if let Some(nested) = crate::analysis::decls::init_fields::lookup_nested_class_in_env(&chain, &ctx.type_env) { return unwrap_class_runtime(&nested, &ctx.type_env); }
+            }
             let ExprKind::Name(mname) = &value.kind else { return None; };
             let sym = ctx.scopes.lookup(ctx.scope, mname)?;
-            let TType::Module(m) = resolve_type(&sym.ty, &ctx.type_env) else { return None; };
-            if m.private_names.contains(attr) { return None; }
-            let (_, ty) = m.types.iter().find(|(k, _)| k == attr).or_else(|| m.members.iter().find(|(k, _)| k == attr))?;
-            unwrap_class_runtime(ty, &ctx.type_env)
+            match resolve_type(&sym.ty, &ctx.type_env)
+            {
+                TType::Module(m) => { if m.private_names.contains(attr) { return None; } let (_, ty) = m.types.iter().find(|(k, _)| k == attr).or_else(|| m.members.iter().find(|(k, _)| k == attr))?; unwrap_class_runtime(ty, &ctx.type_env) }
+                TType::Type(inner) => match resolve_type(&inner, &ctx.type_env) { TType::Class(c) => unwrap_class_runtime(&c.attrs.iter().find(|a| a.name == *attr && a.is_class_var)?.ty, &ctx.type_env), _ => None },
+                _ => None,
+            }
         }
         _ => None,
     }
