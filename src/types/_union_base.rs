@@ -155,7 +155,7 @@ pub fn unimplemented_abstract_methods(cls: &ClassType, env: &TypeEnv) -> BTreeSe
         let TType::Class(c) = node else { continue; };
         for (mn, _) in &c.methods { if !c.abstract_methods.contains(mn) { unimpl.remove(mn); } }
         for p in &c.properties { if !c.abstract_methods.contains(&p.name) { unimpl.remove(&p.name); } }
-        for a in &c.attrs { unimpl.remove(&a.name); }
+        for a in &c.attrs { if !c.is_dataclass || a.has_default { unimpl.remove(&a.name); } }
         for am in &c.abstract_methods { unimpl.insert(am.clone()); }
     }
     unimpl

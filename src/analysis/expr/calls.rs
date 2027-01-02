@@ -62,7 +62,7 @@ pub(crate) fn check_call_expr(
                 if let Some(m) = unbound_builtin_method(n, attr)
                 {
                     ctx.expr_types.insert(func.id, m.clone());
-                    let ret = dispatch_callee(&m, call, args, keywords, ctx, expected);
+                    let ret = dispatch_callee(&m, func, call, args, keywords, ctx, expected);
                     crate::analysis::expr::runtime_checks::check_direct_call_extras(func, args, call, ctx);
                     return ret;
                 }
@@ -92,7 +92,7 @@ pub(crate) fn check_call_expr(
         check_expr(func, ctx, None)
     };
     let callee_t = resolve_type(&raw_callee, &ctx.type_env);
-    let ret = dispatch_callee(&callee_t, call, args, keywords, ctx, expected);
+    let ret = dispatch_callee(&callee_t, func, call, args, keywords, ctx, expected);
     crate::analysis::expr::runtime_checks::check_direct_call_extras(func, args, call, ctx);
     if !ctx.in_func && ctx.checking_top_level
     {
@@ -102,7 +102,7 @@ pub(crate) fn check_call_expr(
 }
 
 fn dispatch_callee(
-    callee_t: &TType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
+    callee_t: &TType, func: &Expr, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
     ctx: &mut CheckContext, expected: Option<&TType>,
 ) -> TType
 {
@@ -130,10 +130,10 @@ fn dispatch_callee(
     {
         TType::Type(inner) => match resolve_type(inner, &ctx.type_env)
         {
-            TType::Class(cls) => check_class_call(&cls, call, args, keywords, ctx, expected),
+            TType::Class(cls) => check_class_call(&cls, call, args, keywords, ctx, expected, crate::analysis::decls::overload_check::is_direct_class_expr(func, ctx)),
             TType::TypedDict(shape) => crate::analysis::decls::legacy_bind::check_typeddict_ctor(&shape, call, args, keywords, ctx),
             TType::Union(ms) if crate::types::_union_base::is_class_union(&TType::Union(ms.clone()), &ctx.type_env) =>
-                make_union(ms.iter().map(|m| dispatch_callee(&TType::Type(Box::new(m.clone())), call, args, keywords, ctx, expected)).collect()),
+                make_union(ms.iter().map(|m| dispatch_callee(&TType::Type(Box::new(m.clone())), func, call, args, keywords, ctx, expected)).collect()),
             TType::Unknown => { for a in args { check_expr(a, ctx, None); } for (_, kv) in keywords { check_expr(kv, ctx, None); } TType::Unknown }
             TType::Error => { for a in args { check_expr(a, ctx, None); } for (_, kv) in keywords { check_expr(kv, ctx, None); } TType::Error }
             other => { ctx.expr_error(call, "TY204", format!("Type 'type[{}]' is not callable", format_type(&other))); TType::Never }
@@ -143,7 +143,7 @@ fn dispatch_callee(
         TType::Union(ms) =>
         {
             let mark = ctx.diagnostics.len(); let saved = ctx.flow.clone(); let mut out = Vec::new();
-            for (i, m) in ms.iter().enumerate() { if i > 0 { ctx.flow = saved.clone(); } out.push(dispatch_callee(&resolve_type(m, &ctx.type_env), call, args, keywords, ctx, expected)); }
+            for (i, m) in ms.iter().enumerate() { if i > 0 { ctx.flow = saved.clone(); } out.push(dispatch_callee(&resolve_type(m, &ctx.type_env), func, call, args, keywords, ctx, expected)); }
             crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); make_union(out)
         }
         _ =>

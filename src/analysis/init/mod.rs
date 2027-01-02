@@ -38,7 +38,7 @@ pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: 
 {
     let StmtKind::ClassDef { methods, decorators, .. } = &stmt.kind else { return; };
     if cls.enum_members.is_some() || crate::analysis::decls::namedtuple::namedtuple_elems(cls).is_some() { return; }
-    let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__init__"));
+    let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name, decorators, .. } if name == "__init__" && !crate::analysis::decls::overload_bind::is_overload_dec(decorators)));
     let dc_init_false = crate::analysis::decls::dataclass::has_dc_flag_false(decorators, &ctx.dc_aliases, "init");
     if has_dc && !dc_init_false && !has_init { check_dc_post_init(stmt, cls, ctx); return; }
     let base_bundle = collect_concrete_base_bundle(cls, &ctx.type_env);
@@ -46,7 +46,7 @@ pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: 
     let base_req: Vec<&str> = base_bundle.attrs.values().filter(|f| f.required && !f.has_default).map(|f| f.name.as_str()).collect();
     let mut req_read: Vec<&str> = req_own.clone();
     for br in &base_req { if !req_read.contains(br) { req_read.push(br); } }
-    let Some(init_fn) = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__init__")) else
+    let Some(init_fn) = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, decorators, .. } if name == "__init__" && !crate::analysis::decls::overload_bind::is_overload_dec(decorators))) else
     {
         let base_has_init = base_bundle.methods.contains_key("__init__");
         let missing: Vec<&str> = req_own.into_iter().filter(|f| !(base_has_init && base_bundle.attrs.contains_key(*f))).collect();

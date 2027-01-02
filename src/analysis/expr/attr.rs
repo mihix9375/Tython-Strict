@@ -166,6 +166,10 @@ fn resolve_super_attr(cls_id: &str, attr: &str, err_node: &Expr, ctx: &mut Check
         crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return make_union(out);
     }
     if check_priv(find_private_owner_in_bases(&c, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
+    if let Some(bc) = crate::types::mro::c3_mro_nodes(&TType::Class(c.clone()), &ctx.type_env, false).into_iter().find_map(|n| match n { TType::Class(bc) if bc.methods.iter().any(|(m, _)| m == attr) || bc.properties.iter().any(|p| p.name == attr) => Some(bc), _ => None })
+    {
+        if bc.abstract_stub_methods.contains(attr) { ctx.expr_error(err_node, "TY204", format!("Cannot call unimplemented abstract method '{attr}' via super()")); }
+    }
     let bundle = collect_base_bundle(&c, &ctx.type_env);
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return ty; }
     if attr == "__init__" { return TType::Func(FuncType::simple(Vec::new(), TType::none())); }

@@ -98,7 +98,7 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
             },
             StmtKind::ClassDef { name, .. } =>
             {
-                if !matches!(ctx.type_env.get(name), Some(TType::TypedDict(_))) && seen_decls.insert(name.clone()) { check_class_header(stmt, &mut ctx); check_class_body_immediate(stmt, &mut ctx, loader); deferred_classes.push(stmt); }
+                if !matches!(ctx.type_env.get(name), Some(TType::TypedDict(_) | TType::Interface(_))) && seen_decls.insert(name.clone()) { check_class_header(stmt, &mut ctx); check_class_body_immediate(stmt, &mut ctx, loader); deferred_classes.push(stmt); }
                 ctx.runtime_defined.insert(name.clone());
             }
             StmtKind::FuncDef { name, decorators, .. } =>
@@ -145,7 +145,8 @@ fn register_dc_stmts(stmts: &[crate::syntax::ast::Stmt], ctx: &mut CheckContext)
             if !orelse.is_empty() { register_dc_stmts(body, ctx); register_dc_stmts(orelse, ctx); }
             continue;
         }
-        let StmtKind::ClassDef { name, methods, decorators, is_private, .. } = &stmt.kind else { continue; };
+        let StmtKind::ClassDef { name, methods, body, decorators, is_private, .. } = &stmt.kind else { continue; };
+        register_dc_stmts(body, ctx);
         let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
         let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name: mn, .. } if mn == "__init__"));
         let did = crate::analysis::decls::decl_bind::make_class_def_id(&ctx.filename, stmt.span, name);

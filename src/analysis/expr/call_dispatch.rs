@@ -39,15 +39,18 @@ pub(super) fn check_instance_call(
 
 pub(super) fn check_class_call(
     cls: &ClassType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)],
-    ctx: &mut CheckContext, expected: Option<&TType>,
+    ctx: &mut CheckContext, expected: Option<&TType>, is_direct: bool,
 ) -> TType
 {
     let cls_t = TType::Class(cls.clone());
-    let unimpl = crate::types::_union_base::unimplemented_abstract_methods(cls, &ctx.type_env);
-    if !unimpl.is_empty()
+    if is_direct
     {
-        let names: Vec<String> = unimpl.into_iter().collect();
-        ctx.expr_error(call, "TY204", format!("Cannot instantiate abstract class '{}' with unimplemented abstract method(s): {}", cls.name, names.join(", ")));
+        let unimpl = crate::types::_union_base::unimplemented_abstract_methods(cls, &ctx.type_env);
+        if !unimpl.is_empty()
+        {
+            let names: Vec<String> = unimpl.into_iter().collect();
+            ctx.expr_error(call, "TY204", format!("Cannot instantiate abstract class '{}' with unimplemented abstract method(s): {}", cls.name, names.join(", ")));
+        }
     }
     if let Some((ow_id, ow_name)) = find_private_owner(&cls_t, "__init__", &ctx.type_env)
     {
@@ -80,7 +83,7 @@ fn check_single_class_init(
     if let Some(init) = methods.get("__init__")
     {
         let stripped = strip_self_for(init, cls.static_methods.contains("__init__"));
-        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: init.overloads.iter().map(|o| { let s = strip_self_for(o, cls.static_methods.contains("__init__")); FuncType { params: s.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: cls.tp_bounds.clone() } }).collect(), param_spec: init.param_spec.clone(), tp_bounds: cls.tp_bounds.clone() };
+        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: init.overloads.iter().map(|o| { let s = strip_self_for(o, cls.static_methods.contains("__init__")); let mut tps = cls.type_params.clone(); for t in &s.type_params { if !tps.contains(t) { tps.push(t.clone()); } } let mut bds = cls.tp_bounds.clone(); for b in &s.tp_bounds { if !bds.iter().any(|x| x.0 == b.0) { bds.push(b.clone()); } } FuncType { params: s.params, ret: Box::new(cls_t.clone()), type_params: tps, is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: s.param_spec, tp_bounds: bds } }).collect(), param_spec: init.param_spec.clone(), tp_bounds: cls.tp_bounds.clone() };
         check_func_args(&init_fn, call, args, keywords, ctx)
     }
     else

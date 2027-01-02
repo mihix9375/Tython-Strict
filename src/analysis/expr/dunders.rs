@@ -82,6 +82,12 @@ pub(crate) fn invoke_dunder(
     }
     crate::analysis::dep_order::check_member_order(&res, name, err_node.span, ctx);
     crate::analysis::effects::invalidate_member(&res, name, ctx);
+    if !m.overloads.is_empty()
+    {
+        for ov in &m.overloads { if dunder_arity_ok(ov, arg_ts.len()) && arg_ts.iter().zip(ov.params.iter()).all(|(at, p)| is_assignable(at, &p.ty, &ctx.type_env)) { return Some(unfold_ret((*ov.ret).clone(), &res)); } }
+        ctx.expr_error(err_node, "TY204", format!("No overload of '{}' {name} matches argument types", format_type(&res)));
+        return Some(TType::Never);
+    }
     if !dunder_arity_ok(&m, arg_ts.len())
     {
         ctx.expr_error(err_node, "TY204", format!("'{}' {name} must accept {} argument(s)", format_type(&res), arg_ts.len()));

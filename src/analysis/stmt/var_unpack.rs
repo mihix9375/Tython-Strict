@@ -127,7 +127,25 @@ pub(super) fn check_ann_assign(stmt: &Stmt, ctx: &mut CheckContext)
     }
     match &target.kind
     {
-        ExprKind::Attribute { value: obj, attr } => assign_attr(target, obj, attr, Err((&vt, val)), None, ctx),
+        ExprKind::Attribute { value: obj, attr } =>
+        {
+            if let Some(ref cls_id) = ctx.in_class
+            {
+                if matches!(&obj.kind, ExprKind::Name(n) if n == "self")
+                {
+                    if let Some(TType::Class(c)) = ctx.type_env.get(cls_id)
+                    {
+                        let b = crate::analysis::type_subst::collect_class_bundle(&TType::Class(c.clone()), &ctx.type_env);
+                        if !b.attrs.contains_key(attr) && !b.properties.contains_key(attr)
+                        {
+                            ctx.span_error(target.span, "TY204", format!("Instance field '{attr}' must be declared at class level or in '__init__'"));
+                            return;
+                        }
+                    }
+                }
+            }
+            assign_attr(target, obj, attr, Err((&vt, val)), None, ctx);
+        }
         ExprKind::Subscript { value: cont, slice } => assign_subscript_val(cont, slice, &vt, val, stmt.span, ctx),
         _ => ctx.span_error(target.span, "TY204", "Unsupported annotated assignment target"),
     }

@@ -92,8 +92,11 @@ pub(crate) fn check_inheritance(stmt: &Stmt, cls: &ClassType, ctx: &mut CheckCon
         if mn != "__init__" { if let Some(p_fn) = base_b.methods.get(mn)
         {
             let (cs, cc, ps, pc) = (cls.static_methods.contains(mn), cls.class_methods.contains(mn), base_b.static_methods.contains(mn), base_b.class_methods.contains(mn));
+            let self_ty = TType::Class(cls.clone());
+            let c_un = match crate::types::unfold::unfold_self_type(&TType::Func(strip_self_for(c_fn, cs)), &self_ty, &cls.name) { TType::Func(f) => f, _ => strip_self_for(c_fn, cs) };
+            let p_un = match crate::types::unfold::unfold_self_type(&TType::Func(strip_self_for(p_fn, ps)), &self_ty, &cls.name) { TType::Func(f) => f, _ => strip_self_for(p_fn, ps) };
             if cs != ps || cc != pc { ctx.span_error(sp, "TY204", format!("Method '{mn}' in '{}' changes static/classmethod kind", cls.name)); }
-            else if !func_assignable(&strip_self_for(c_fn, cs), &strip_self_for(p_fn, ps), &ctx.type_env, &mut vis)
+            else if !func_assignable(&c_un, &p_un, &ctx.type_env, &mut vis)
             {
                 ctx.span_error(sp, "TY204", format!("Method '{mn}' in '{}' incompatible with base signature", cls.name));
             }

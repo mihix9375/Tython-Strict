@@ -135,8 +135,8 @@ pub(super) fn resolve_pyi_class(
     {
         def_id, name: name.to_string(), attrs, methods: resolved_methods, bases: kept, base_types,
         type_params: eff_tp, type_args: Vec::new(), private_methods: BTreeSet::new(), properties, static_methods,
-        class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods,
-        tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false,
+        class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true, abstract_stub_methods: abstract_methods.clone(), abstract_methods,
+        tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false, is_newtype: false,
     };
     if is_dc { synthesize_pyi_dataclass(&mut cls, decorators, &cls_env, &self_ref); }
     let fake_stmt = Stmt { id: 0, span, kind: StmtKind::ClassDef { name: name.to_string(), type_params: Vec::new(), type_param_specs: Vec::new(), bases: bases.to_vec(), keywords: Vec::new(), fields: fields.to_vec(), methods: owned_methods, body: owned_body, decorators: decorators.to_vec(), is_private: false } };

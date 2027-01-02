@@ -19,11 +19,9 @@ pub(crate) fn check_overloaded_call(
 {
     for ov in &fn_t.overloads
     {
-        if let Some(ret) = ctx.probe(|_, _| true, |c| check_func_args_single(ov, call, args, keywords, c))
-        {
-            return ret;
-        }
+        if let Some(ret) = ctx.probe(|_, _| true, |c| check_func_args_single(ov, call, args, keywords, c)) { return ret; }
     }
+    if let Some(ret) = crate::analysis::decls::overload_check::check_overload_union_call(&fn_t.overloads, call, args, keywords, ctx) { return ret; }
     for a in args { check_expr(a, ctx, None); }
     for (_, kv) in keywords { check_expr(kv, ctx, None); }
     ctx.expr_error(call, "TY204", format!("No overload matches call arguments ({} overload(s) tried)", fn_t.overloads.len()));

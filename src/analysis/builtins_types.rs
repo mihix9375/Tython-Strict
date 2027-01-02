@@ -13,8 +13,8 @@ fn empty_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, FuncType)>) 
         bases: Vec::new(), base_types: Vec::new(), type_params: Vec::new(), type_args: Vec::new(),
         private_methods: BTreeSet::new(), properties: Vec::new(), static_methods: BTreeSet::new(),
         class_methods: BTreeSet::new(), is_frozen: true, is_dataclass: false, is_ordered: false,
-        match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(),
-        tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false,
+        match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(), abstract_stub_methods: BTreeSet::new(),
+        tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false, is_newtype: false,
     })
 }
 

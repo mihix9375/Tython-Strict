@@ -16,8 +16,8 @@ fn make_class(name: &str) -> ClassType
         type_params: vec![], private_methods: BTreeSet::new(), properties: vec![],
         static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         type_args: vec![], is_dataclass: false, is_ordered: false, match_args: None,
-        unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(),
-        tp_defaults: vec![], tp_bounds: vec![], enum_members: None, is_enum_flag: false,
+        unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(), abstract_stub_methods: BTreeSet::new(),
+        tp_defaults: vec![], tp_bounds: vec![], enum_members: None, is_enum_flag: false, is_newtype: false,
     }
 }
 

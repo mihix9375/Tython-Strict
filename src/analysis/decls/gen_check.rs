@@ -17,8 +17,9 @@ pub(crate) struct YieldCtx { pub yield_ty: TType, pub send_ty: TType, pub ret_ty
 /// Return `true` if `body` (skipping optional leading docstring) is a single `...` or `pass`.
 pub(crate) fn is_stub_only_body(body: &[Stmt]) -> bool
 {
-    let rest = if matches!(body.first().map(|s| &s.kind), Some(StmtKind::ExprStmt(e)) if matches!(&e.kind, ExprKind::Str(_) | ExprKind::RawPyStr(_))) { &body[1..] } else { body };
-    matches!(rest, [Stmt { kind: StmtKind::Pass, .. }] | [Stmt { kind: StmtKind::ExprStmt(Expr { kind: ExprKind::Ellipsis, .. }), .. }])
+    let has_doc = matches!(body.first().map(|s| &s.kind), Some(StmtKind::ExprStmt(e)) if matches!(&e.kind, ExprKind::Str(_) | ExprKind::RawPyStr(_)));
+    let rest = if has_doc { &body[1..] } else { body };
+    (has_doc && rest.is_empty()) || matches!(rest, [Stmt { kind: StmtKind::Pass, .. }] | [Stmt { kind: StmtKind::ExprStmt(Expr { kind: ExprKind::Ellipsis, .. }), .. }])
 }
 
 fn expr_has_yield(root: &Expr) -> bool

@@ -41,7 +41,7 @@ fn self_type_for(in_class: Option<&str>, ctx: &CheckContext) -> Option<TType>
 fn resolve_fn_sig(stmt: &Stmt, ctx: &CheckContext, in_class: Option<&str>, class_tp: &[String]) -> (FuncType, bool, bool, Option<String>, Option<String>)
 {
     let StmtKind::FuncDef { name, type_params, type_param_specs, params, ret, body, decorators, is_async, .. } = &stmt.kind else { unreachable!() };
-    let (is_st, is_cl) = (has_dec_name(decorators, "staticmethod"), has_dec_name(decorators, "classmethod"));
+    let (is_st, is_cl) = (has_dec_name(decorators, "staticmethod"), has_dec_name(decorators, "classmethod") || matches!(name.as_str(), "__init_subclass__" | "__class_getitem__"));
     let (setter_t, deleter_t) = (prop_dec_target(decorators, "setter"), prop_dec_target(decorators, "deleter"));
     let self_t = self_type_for(in_class, ctx);
     let mut cls_env = ctx.type_env.clone();
@@ -58,26 +58,24 @@ pub(crate) fn check_func_header(stmt: &Stmt, ctx: &mut CheckContext, in_class: O
 {
     let StmtKind::FuncDef { name, params, ret, decorators, is_async, is_private, .. } = &stmt.kind else { return; };
     let (mut fn_type, is_st, is_cl, setter_t, deleter_t) = resolve_fn_sig(stmt, ctx, in_class, class_tp);
-    let is_ov = is_overload_dec(decorators);
-    let is_prop = has_dec_name(decorators, "property") || has_dec_name(decorators, "cached_property");
+    let (is_ov, is_prop) = (is_overload_dec(decorators), has_dec_name(decorators, "property") || has_dec_name(decorators, "cached_property"));
     if in_class.is_none() && (is_st || is_cl || is_prop || setter_t.is_some() || deleter_t.is_some()) { ctx.span_error(stmt.span, "TY204", format!("Decorator on '{name}' is only valid on class methods")); }
     if in_class.is_some() && !is_st && params.is_empty() { ctx.span_error(stmt.span, "TY204", format!("Instance method '{name}' must declare 'self'")); }
-    if in_class.is_some() && name == "__init__"
-    {
-        if *is_async { ctx.span_error(stmt.span, "TY204", "'__init__' cannot be async"); }
-        if ret.is_some() && !matches!(resolve_type(&fn_type.ret, &ctx.type_env), TType::Primitive(Primitive::None)) { ctx.span_error(stmt.span, "TY204", format!("'__init__' must return None, got '{}'", format_type(&fn_type.ret))); }
-    }
+    if in_class.is_some() && name == "__init__" { if *is_async { ctx.span_error(stmt.span, "TY204", "'__init__' cannot be async"); } if ret.is_some() && !matches!(resolve_type(&fn_type.ret, &ctx.type_env), TType::Primitive(Primitive::None)) { ctx.span_error(stmt.span, "TY204", format!("'__init__' must return None, got '{}'", format_type(&fn_type.ret))); } }
     check_prop_accessor(stmt, in_class, setter_t.as_deref(), deleter_t.as_deref(), params.len(), &fn_type.params, ctx);
+    let allow_el_def = is_ov || has_dec_name(decorators, "abstractmethod");
     for (idx, p) in params.iter().enumerate()
     {
         if idx == 0 && in_class.is_some() && !is_st && (p.name == "self" || p.name == "cls") { continue; }
         if p.type_ann.is_none() { ctx.span_error(p.span, "TY201", format!("Parameter '{}' requires a type annotation", p.name)); }
-        if let Some(def_expr) = &p.default { let pt = &fn_type.params[idx].ty; let dt = check_expr(def_expr, ctx, Some(pt)); if !is_assignable(&dt, pt, &ctx.type_env) { let (sa, sb) = format_type_pair(&dt, pt, &ctx.type_env, &ctx.filename); ctx.expr_error(def_expr, "TY204", format!("Default value '{sa}' incompatible with '{sb}'")); } }
+        if let Some(def_expr) = &p.default { if allow_el_def && matches!(&def_expr.kind, crate::syntax::ast::ExprKind::Ellipsis) { continue; } let pt = &fn_type.params[idx].ty; let dt = check_expr(def_expr, ctx, Some(pt)); if !is_assignable(&dt, pt, &ctx.type_env) { let (sa, sb) = format_type_pair(&dt, pt, &ctx.type_env, &ctx.filename); ctx.expr_error(def_expr, "TY204", format!("Default value '{sa}' incompatible with '{sb}'")); } }
     }
     let omit_ret_ok = in_class.is_some() && (name == "__init__" || setter_t.is_some() || deleter_t.is_some());
     if ret.is_none() && !omit_ret_ok { ctx.span_error(stmt.span, "TY201", format!("Function '{name}' requires a return annotation")); }
     if is_ov { return; }
-    if in_class.is_none() { if let Some(TType::Func(prev)) = ctx.scopes.lookup_local(ctx.scope, name).map(|s| &s.ty) { fn_type.overloads = prev.overloads.clone(); } }
+    if let Some(cls_n) = in_class { if let Some(TType::Class(c)) = ctx.type_env.get(cls_n) { if let Some((_, m)) = c.methods.iter().find(|(mn, _)| mn == name) { fn_type.overloads = m.overloads.clone(); } } }
+    else if let Some(TType::Func(prev)) = ctx.scopes.lookup_local(ctx.scope, name).map(|s| &s.ty) { fn_type.overloads = prev.overloads.clone(); }
+    if !fn_type.overloads.is_empty() { crate::analysis::decls::overload_check::check_overload_impl_compat(&fn_type.overloads, &fn_type, stmt.span, ctx); }
     let (final_ty, used_user) = apply_decorators(decorators, TType::Func(fn_type), ctx);
     if used_user
     {
@@ -134,6 +132,7 @@ pub(crate) fn check_class_header_with_bases(stmt: &Stmt, ctx: &mut CheckContext,
     let StmtKind::ClassDef { name, type_params, bases, body, decorators, is_private, .. } = &stmt.kind else { return; };
     let def_id = make_class_def_id(&ctx.filename, stmt.span, name);
     if check_bases { check_class_bases(name, &def_id, bases, type_params, ctx); }
+    crate::analysis::decls::protocol_bind::check_class_keywords(stmt, ctx);
     for s in body { if matches!(&s.kind, StmtKind::FuncDef { .. }) { check_func_header(s, ctx, Some(&def_id), type_params); } }
     if let Some(TType::Class(mut cls_t)) = ctx.type_env.get(&def_id).cloned()
     {
@@ -175,13 +174,9 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
                 ctx.scopes.redefine(cls_scope, Symbol::new(fname, f_ty, SymbolKind::Let, s.span.line, s.span.col, *is_private));
             }
             StmtKind::Assign { value, op: None, .. } if is_enum => { check_expr(value, ctx, None); }
-            StmtKind::FuncDef { .. } | StmtKind::Pass | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
-            _ =>
-            {
-                let (pl, pf, pr) = (std::mem::replace(&mut ctx.loop_depth, 0), std::mem::replace(&mut ctx.in_func, false), ctx.ret_type.take());
-                check_stmt(s, ctx, loader);
-                ctx.loop_depth = pl; ctx.in_func = pf; ctx.ret_type = pr;
-            }
+            StmtKind::FuncDef { name: mn, decorators, is_private, .. } => { let (ft, _, _, _, _) = resolve_fn_sig(s, ctx, Some(&def_id), type_params); if !is_overload_dec(decorators) { ctx.scopes.redefine(cls_scope, Symbol::new(mn, TType::Func(ft), SymbolKind::Func, s.span.line, s.span.col, *is_private)); } }
+            StmtKind::Pass | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
+            _ => { let (pl, pf, pr) = (std::mem::replace(&mut ctx.loop_depth, 0), std::mem::replace(&mut ctx.in_func, false), ctx.ret_type.take()); check_stmt(s, ctx, loader); ctx.loop_depth = pl; ctx.in_func = pf; ctx.ret_type = pr; }
         }
     }
     ctx.scope = prev_scope;

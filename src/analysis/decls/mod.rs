@@ -13,4 +13,6 @@ pub(crate) mod init_fields;
 pub(crate) mod legacy_bind;
 pub(crate) mod namedtuple;
 pub(crate) mod overload_bind;
+pub(crate) mod overload_check;
+pub(crate) mod protocol_bind;
 pub(crate) mod sig;

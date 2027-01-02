@@ -120,12 +120,15 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
             }
             StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, methods, body, decorators, is_private, .. } =>
             {
+                if crate::analysis::decls::protocol_bind::is_protocol_base(bases, &type_env)
+                {
+                    let iface = crate::analysis::decls::protocol_bind::build_protocol_interface(name, type_params, type_param_specs, bases, fields, methods, body, &type_env, &mut diagnostics, filename);
+                    type_env.insert(name.clone(), iface.clone()); scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private)); continue;
+                }
                 if crate::analysis::decls::namedtuple::is_typeddict_base(bases, &type_env)
                 {
                     let td = crate::analysis::decls::namedtuple::build_typeddict_class(name, bases, keywords, fields, body, &type_env, &mut diagnostics, filename);
-                    type_env.insert(name.clone(), td.clone());
-                    scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(td)), SymbolKind::Class, line, col, *is_private));
-                    continue;
+                    type_env.insert(name.clone(), td.clone()); scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(td)), SymbolKind::Class, line, col, *is_private)); continue;
                 }
                 let mut cls_t = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
                 let def_id = cls_t.def_id.clone();

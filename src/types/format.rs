@@ -128,6 +128,7 @@ fn format_type_inner(ty: &TType, ctx: Option<&DisambigCtx<'_>>) -> String
         TType::TypeVar { name, .. } => name.clone(),
         TType::TypeRef(name) =>
         {
+            if name == "__Self__" { return "Self".to_string(); }
             if let Some(c) = ctx { if let TType::Class(cls) = resolve_type(ty, c.env) { return qualify_class_name(&cls.name, &cls.def_id, c); } }
             display_type_ref(name).to_string()
         }

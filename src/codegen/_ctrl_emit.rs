@@ -151,9 +151,10 @@ pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str
     let prev_tp = em.ctx.active_type_params.len(); em.ctx.active_type_params.extend(type_params.iter().cloned());
     let opt_fields: Vec<_> = fields.iter().filter(|f| f.optional).collect();
     let is_enum = bases.iter().any(|b| crate::analysis::modules::pyi::types::expr_chain(b).is_some_and(|c| crate::analysis::decls::enum_synth::enum_kind_of_name(&c).is_some()));
-    for s in rest.iter().filter(|s| !matches!(&s.kind, StmtKind::FuncDef { .. }))
+    for s in rest
     {
         if !opt_fields.is_empty() && matches!(&s.kind, StmtKind::Pass) { continue; }
+        if matches!(&s.kind, StmtKind::FuncDef { .. }) { if !emitted.is_empty() { emitted.push(String::new()); } emitted.extend(em.emit_stmt(s, &body_indent, true, type_params)); continue; }
         if is_enum { if let StmtKind::VarDecl { name: vn, type_ann, value: Some(v), .. } = &s.kind { let lhs = match type_ann { Some(a) => format!("{vn}: {}", em.ctx.emit_type_node(a)), None => vn.clone() }; emitted.push(format!("{body_indent}{lhs} = {}", emit_expr(v))); continue; } }
         emitted.extend(em.emit_stmt(s, &body_indent, true, type_params));
     }
@@ -161,11 +162,6 @@ pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str
     {
         let t_str = em.ctx.emit_type_node(&fld.type_ann);
         emitted.push(format!("{body_indent}{}: {t_str} | None = None", fld.name));
-    }
-    for m in rest.iter().filter(|s| matches!(&s.kind, StmtKind::FuncDef { .. }))
-    {
-        if !emitted.is_empty() { emitted.push(String::new()); }
-        emitted.extend(em.emit_stmt(m, &body_indent, true, type_params));
     }
     em.ctx.active_type_params.truncate(prev_tp);
     if emitted.is_empty() { lines.push(format!("{body_indent}pass")); } else { lines.extend(emitted); }

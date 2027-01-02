@@ -146,8 +146,8 @@ fn subst_class(c: &ClassType, mapping: &HashMap<String, TType>) -> ClassType
         static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
         is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
         match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
-        abstract_methods: c.abstract_methods.clone(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
-        enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag,
+        abstract_methods: c.abstract_methods.clone(), abstract_stub_methods: c.abstract_stub_methods.clone(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
+        enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag, is_newtype: c.is_newtype,
     }
 }
 
