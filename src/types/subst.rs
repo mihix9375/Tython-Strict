@@ -32,7 +32,7 @@ pub fn collect_type_vars(ty: &TType, out: &mut Vec<String>)
         }
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
         | TType::Iterator(e) | TType::AsyncIterable(e) | TType::AsyncIterator(e)
-        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => collect_type_vars(e, out),
+        | TType::DictView(e) | TType::Awaitable(e) | TType::TypeGuard(e) | TType::TypeIs(e) | TType::Type(e) => collect_type_vars(e, out),
         TType::Generator(g) => { collect_type_vars(&g.0, out); collect_type_vars(&g.1, out); collect_type_vars(&g.2, out); }
         TType::AsyncGenerator(g) => { collect_type_vars(&g.0, out); collect_type_vars(&g.1, out); }
         TType::Dict(k, v) => { collect_type_vars(k, out); collect_type_vars(v, out); }
@@ -85,6 +85,8 @@ pub fn substitute_type_vars(ty: &TType, mapping: &HashMap<String, TType>) -> TTy
         TType::AsyncGenerator(g) => TType::AsyncGenerator(Box::new((substitute_type_vars(&g.0, mapping), substitute_type_vars(&g.1, mapping)))),
         TType::DictView(e) => TType::DictView(sub(e)),
         TType::Awaitable(e) => TType::Awaitable(sub(e)),
+        TType::TypeGuard(e) => TType::TypeGuard(sub(e)),
+        TType::TypeIs(e) => TType::TypeIs(sub(e)),
         TType::Type(e) => TType::Type(sub(e)),
         TType::Dict(k, v) => TType::Dict(sub(k), sub(v)),
         TType::Mapping(kv) => TType::Mapping(Box::new((
@@ -146,8 +148,8 @@ fn subst_class(c: &ClassType, mapping: &HashMap<String, TType>) -> ClassType
         static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
         is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
         match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
-        abstract_methods: c.abstract_methods.clone(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
-        enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag,
+        abstract_methods: c.abstract_methods.clone(), abstract_stub_methods: c.abstract_stub_methods.clone(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
+        enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag, is_newtype: c.is_newtype,
     }
 }
 

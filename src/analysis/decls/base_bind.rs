@@ -28,16 +28,11 @@ pub(crate) fn expr_to_type_node(e: &Expr) -> Option<TypeNode>
         ExprKind::Str(s) => Some(TypeNode::Literal { id, value: LiteralVal::Str(s.clone()), span }),
         ExprKind::Int(n) => n.parse::<i128>().ok().map(|v| TypeNode::Literal { id, value: LiteralVal::Int(v), span }),
         ExprKind::Name(_) | ExprKind::Attribute { .. } => expr_chain(e).map(|name| TypeNode::Named { id, name, args: vec![], span }),
-        ExprKind::Binary { op: BinOp::BitOr, left, right } =>
-            Some(TypeNode::Union { id, members: vec![expr_to_type_node(left)?, expr_to_type_node(right)?], span }),
+        ExprKind::Binary { op: BinOp::BitOr, left, right } => Some(TypeNode::Union { id, members: vec![expr_to_type_node(left)?, expr_to_type_node(right)?], span }),
         ExprKind::Subscript { value, slice } =>
         {
             let SubscriptSlice::Index(idx) = slice.as_ref() else { return None; };
-            let args = match &idx.kind
-            {
-                ExprKind::Tuple(vs) => vs.iter().filter_map(expr_to_type_node).collect(),
-                _ => vec![expr_to_type_node(idx)?],
-            };
+            let args = match &idx.kind { ExprKind::Tuple(vs) => vs.iter().filter_map(expr_to_type_node).collect(), _ => vec![expr_to_type_node(idx)?] };
             Some(TypeNode::Named { id, name: expr_chain(value)?, args, span })
         }
         _ => None,
@@ -79,26 +74,21 @@ pub(super) fn resolve_class_bases(
     bases: &[Expr], env: &TypeEnv, diags: &mut Vec<Diagnostic>, filename: &str, tp: &BTreeSet<String>,
 ) -> (Vec<String>, Vec<TType>)
 {
+    let is_enum = bases.iter().any(|b| expr_chain(b).is_some_and(|c| crate::analysis::decls::enum_synth::enum_kind_of_name(&c).is_some()));
     let (mut names, mut tys) = (Vec::new(), Vec::new());
     for b in bases
     {
         match &b.kind
         {
-            ExprKind::Name(id) if id != "Generic" =>
-            {
-                names.push(id.clone());
-                if id == "object" { tys.push(TType::TypeRef("object".to_string())); }
-                else if EXCEPTION_NAMES.contains(&id.as_str()) { tys.push(exception_class_type(id)); }
-                else if let Some(t) = env.get(id) { tys.push(t.clone()); }
-            }
-            ExprKind::Attribute { .. } => if let Some(c) = expr_chain(b)
-            {
-                if !matches!(c.as_str(), "typing.Generic" | "typing.Protocol")
-                {
-                    names.push(c.clone());
-                    if let Some(t) = resolve_module_type(&c, &[], b.span, env, diags, filename, tp) { tys.push(t); }
-                }
-            },
+        ExprKind::Name(id) if id != "Generic" =>
+        {
+            names.push(id.clone());
+            if id == "object" { tys.push(TType::TypeRef("object".to_string())); }
+            else if is_enum && matches!(id.as_str(), "str" | "int" | "float" | "bytes") { tys.push(match id.as_str() { "str" => TType::str(), "int" => TType::int(), "float" => TType::float(), _ => TType::bytes() }); }
+            else if EXCEPTION_NAMES.contains(&id.as_str()) { tys.push(exception_class_type(id)); }
+            else if let Some(t) = env.get(id) { tys.push(t.clone()); }
+        }
+        ExprKind::Attribute { .. } => if let Some(c) = expr_chain(b) { if !matches!(c.as_str(), "typing.Generic" | "typing.Protocol") { names.push(c.clone()); if let Some(t) = resolve_module_type(&c, &[], b.span, env, diags, filename, tp).or_else(|| crate::analysis::decls::init_fields::lookup_nested_class_in_env(&c, env)) { tys.push(t); } } },
             ExprKind::Subscript { value, slice } => if let Some(head) = expr_chain(value)
             {
                 if matches!(head.as_str(), "Generic" | "typing.Generic") { continue; }
@@ -136,17 +126,18 @@ fn unwrap_base(ty: &TType, env: &TypeEnv) -> TType
 pub(crate) fn check_class_bases(cls_name: &str, cls_def_id: &str, bases: &[Expr], tp: &[String], ctx: &mut CheckContext)
 {
     let tp_set: BTreeSet<String> = tp.iter().cloned().collect();
+    let is_enum = bases.iter().any(|b| expr_chain(b).is_some_and(|c| crate::analysis::decls::enum_synth::enum_kind_of_name(&c).is_some()));
     for b in bases
     {
         match &b.kind
         {
-            ExprKind::Name(id) => check_base_name(cls_name, cls_def_id, id, b.span, ctx),
+            ExprKind::Name(id) => check_base_name(cls_name, cls_def_id, id, b.span, is_enum, ctx),
             ExprKind::Attribute { .. } => if let Some(chain) = expr_chain(b) { if !matches!(chain.as_str(), "typing.Generic" | "typing.Protocol") { check_dotted_base(cls_name, cls_def_id, &chain, b.span, ctx); } } else { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid base class expression"); },
             ExprKind::Subscript { value, slice } =>
             {
                 let Some(head) = expr_chain(value) else { check_expr(b, ctx, None); ctx.span_error(b.span, "TY204", "Invalid generic base class"); continue; };
                 if matches!(head.as_str(), "Generic" | "typing.Generic") { continue; }
-                if head.contains('.') { check_dotted_base(cls_name, cls_def_id, &head, b.span, ctx); } else { check_base_name(cls_name, cls_def_id, &head, value.span, ctx); }
+                if head.contains('.') { check_dotted_base(cls_name, cls_def_id, &head, b.span, ctx); } else { check_base_name(cls_name, cls_def_id, &head, value.span, is_enum, ctx); }
                 if let SubscriptSlice::Index(idx) = slice.as_ref()
                 {
                     let items = match &idx.kind { ExprKind::Tuple(vs) => vs.as_slice(), _ => std::slice::from_ref(idx.as_ref()) };
@@ -158,10 +149,10 @@ pub(crate) fn check_class_bases(cls_name: &str, cls_def_id: &str, bases: &[Expr]
     }
 }
 
-fn check_base_name(cls_name: &str, cls_def_id: &str, id: &str, span: Span, ctx: &mut CheckContext)
+fn check_base_name(cls_name: &str, cls_def_id: &str, id: &str, span: Span, is_enum: bool, ctx: &mut CheckContext)
 {
     if id == cls_name { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); return; }
-    if matches!(id, "Generic" | "object") || EXCEPTION_NAMES.contains(&id) { return; }
+    if matches!(id, "Generic" | "object") || EXCEPTION_NAMES.contains(&id) || (is_enum && matches!(id, "str" | "int" | "float" | "bytes")) { return; }
     if ctx.in_func && ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, id).is_none() && ctx.fn_local_decls.contains(id) { ctx.span_error(span, "TY202", format!("Local name '{id}' referenced before declaration")); return; }
     if let Some(sym) = ctx.scopes.lookup(ctx.scope, id)
     {
@@ -184,13 +175,18 @@ fn check_dotted_base(cls_name: &str, cls_def_id: &str, chain: &str, span: Span, 
     let mut cur = resolve_type(&sym.ty, &ctx.type_env);
     for part in &parts[1..]
     {
-        let TType::Module(m) = cur else { ctx.span_error(span, "TY204", format!("Invalid base class '{chain}'")); return; };
-        if m.private_names.contains(*part) { ctx.span_error(span, "TY211", format!("Member '{part}' is private to module '{}'", m.name)); return; }
-        let Some((_, nt)) = m.types.iter().find(|(k, _)| k == part).or_else(|| m.members.iter().find(|(k, _)| k == part)) else
+        match cur
         {
-            ctx.span_error(span, "TY204", format!("Module '{}' has no member '{part}'", m.name)); return;
-        };
-        cur = resolve_type(nt, &ctx.type_env);
+            TType::Module(m) =>
+            {
+                if m.private_names.contains(*part) { ctx.span_error(span, "TY211", format!("Member '{part}' is private to module '{}'", m.name)); return; }
+                let Some((_, nt)) = m.types.iter().find(|(k, _)| k == part).or_else(|| m.members.iter().find(|(k, _)| k == part)) else { ctx.span_error(span, "TY204", format!("Module '{}' has no member '{part}'", m.name)); return; };
+                cur = resolve_type(nt, &ctx.type_env);
+            }
+            TType::Type(inner) => cur = resolve_type(&inner, &ctx.type_env),
+            TType::Class(c) => { let Some(f) = c.attrs.iter().find(|a| a.name == *part && a.is_class_var) else { ctx.span_error(span, "TY204", format!("Invalid base class '{chain}'")); return; }; cur = resolve_type(&f.ty, &ctx.type_env); }
+            _ => { ctx.span_error(span, "TY204", format!("Invalid base class '{chain}'")); return; }
+        }
     }
     let base_t = unwrap_base(&cur, &ctx.type_env);
     if matches!(&base_t, TType::Class(c) if c.def_id == cls_def_id) { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); }

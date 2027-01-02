@@ -13,7 +13,7 @@ use crate::types::typesys::{
 pub fn unfold_self_type(ty: &TType, self_ty: &TType, cls_name: &str) -> TType
 {
     let self_id = match self_ty { TType::Class(c) => Some(c.def_id.as_str()), _ => None };
-    let is_self = |r: &str| r == cls_name || self_id == Some(r);
+    let is_self = |r: &str| r == "__Self__" || r == cls_name || self_id == Some(r);
     map_type_rec(ty, &|t| match t
     {
         TType::TypeRef(r) if is_self(r) => Some(self_ty.clone()),
@@ -119,10 +119,9 @@ fn map_type_rec(ty: &TType, hook: &impl Fn(&TType) -> Option<TType>, enter_nomin
         TType::AsyncIterator(e) => TType::AsyncIterator(go(e)),
         TType::Generator(g) => TType::Generator(Box::new((map_type_rec(&g.0, hook, enter_nominal), map_type_rec(&g.1, hook, enter_nominal), map_type_rec(&g.2, hook, enter_nominal)))),
         TType::AsyncGenerator(g) => TType::AsyncGenerator(Box::new((map_type_rec(&g.0, hook, enter_nominal), map_type_rec(&g.1, hook, enter_nominal)))),
-        TType::DictView(e) => TType::DictView(go(e)),
-        TType::Awaitable(e) => TType::Awaitable(go(e)),
-        TType::Type(e) => TType::Type(go(e)),
-        TType::Dict(k, v) => TType::Dict(go(k), go(v)),
+        TType::DictView(e) => TType::DictView(go(e)), TType::Awaitable(e) => TType::Awaitable(go(e)),
+        TType::TypeGuard(e) => TType::TypeGuard(go(e)), TType::TypeIs(e) => TType::TypeIs(go(e)),
+        TType::Type(e) => TType::Type(go(e)), TType::Dict(k, v) => TType::Dict(go(k), go(v)),
         TType::Mapping(kv) => TType::Mapping(Box::new((map_type_rec(&kv.0, hook, enter_nominal), map_type_rec(&kv.1, hook, enter_nominal)))),
         TType::Tuple { elems, variadic } => TType::Tuple { elems: elems.iter().map(|e| map_type_rec(e, hook, enter_nominal)).collect(), variadic: *variadic },
         TType::Union(ms) => make_union(ms.iter().map(|m| map_type_rec(m, hook, enter_nominal)).collect()),
@@ -159,10 +158,10 @@ fn map_type_rec(ty: &TType, hook: &impl Fn(&TType) -> Option<TType>, enter_nomin
             static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
             is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
             match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
-            abstract_methods: c.abstract_methods.clone(),
+            abstract_methods: c.abstract_methods.clone(), abstract_stub_methods: c.abstract_stub_methods.clone(),
             tp_defaults: c.tp_defaults.iter().map(|d| d.as_ref().map(|t| map_type_rec(t, hook, enter_nominal))).collect(),
             tp_bounds: c.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| map_type_rec(b, hook, enter_nominal)).collect(), *c)).collect(),
-            enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag,
+            enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag, is_newtype: c.is_newtype,
         }),
         _ => ty.clone(),
     }

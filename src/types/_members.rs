@@ -161,10 +161,12 @@ pub struct ClassType
     pub unsafe_hash: bool,
     pub dc_eq: bool,
     pub abstract_methods: BTreeSet<String>,
+    pub abstract_stub_methods: BTreeSet<String>,
     pub tp_defaults: Vec<Option<TType>>,
     pub tp_bounds: Vec<(String, Vec<TType>, bool)>,
     pub enum_members: Option<Vec<String>>,
     pub is_enum_flag: bool,
+    pub is_newtype: bool,
 }
 
 /// Imported module namespace exposing public symbols and types.

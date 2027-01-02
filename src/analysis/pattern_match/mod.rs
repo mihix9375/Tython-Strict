@@ -116,7 +116,7 @@ pub(crate) fn check_match_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
             check_block(&case.body, c, loader);
             (pg, save_flow(c))
         });
-        if !block_terminates_with_never(&case.body, &ctx.exhausted_matches, &ctx.expr_types)
+        if !block_terminates_with_never(&case.body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with)
         {
             non_term_flows.push(filter_flow_to_scope(arm_exit, case_scope, &cur_flow.unassigned, ctx));
         }

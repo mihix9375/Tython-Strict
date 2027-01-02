@@ -80,6 +80,12 @@ pub(crate) fn resolve_ext_named(
         }
     }
     let s = strip_prefix(name);
+    if matches!(s, "TypeGuard" | "TypeIs")
+    {
+        if args.len() != 1 { err(diagnostics, filename, span, format!("{name} requires exactly 1 type argument")); return Some(TType::Error); }
+        let inner = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
+        return Some(if s == "TypeGuard" { TType::TypeGuard(Box::new(inner)) } else { TType::TypeIs(Box::new(inner)) });
+    }
     if matches!(s, "LiteralString") { return Some(TType::str()); }
     if matches!(s, "AnyStr") { return Some(make_union(vec![TType::str(), TType::bytes()])); }
     if matches!(s, "TypeAlias") { return Some(TType::Unknown); }

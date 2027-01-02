@@ -81,14 +81,26 @@ pub(crate) fn str_method(attr: &str) -> Option<TType>
 /// Built-in methods available on `bytes` instances.
 pub(crate) fn bytes_method(attr: &str) -> Option<TType>
 {
-    let sep = p("sep", make_union(vec![TType::bytes(), TType::none()]), true);
+    let (sep, mx, opt_b, req_b) = (p("sep", make_union(vec![TType::bytes(), TType::none()]), true), p("max", TType::int(), true), p("b", TType::bytes(), true), p("b", TType::bytes(), false));
+    let i_opt = p("i", TType::int(), true);
     match attr
     {
         "decode" => Some(fn_t(vec![p("encoding", TType::str(), true), p("errors", TType::str(), true)], TType::str())),
-        "strip" => Some(fn_t(vec![], TType::bytes())),
-        "split" => Some(fn_t(vec![sep], TType::List(Box::new(TType::bytes())))),
-        "startswith" => Some(fn_t(vec![p("prefix", TType::bytes(), false)], TType::bool())),
-        "endswith" => Some(fn_t(vec![p("suffix", TType::bytes(), false)], TType::bool())),
+        "upper" | "lower" | "title" | "capitalize" | "swapcase" => Some(fn_t(vec![], TType::bytes())),
+        "strip" | "lstrip" | "rstrip" => Some(fn_t(vec![opt_b], TType::bytes())),
+        "split" | "rsplit" => Some(fn_t(vec![sep, mx], TType::List(Box::new(TType::bytes())))),
+        "splitlines" => Some(fn_t(vec![p("keepends", TType::bool(), true)], TType::List(Box::new(TType::bytes())))),
+        "join" => Some(fn_t(vec![p("items", TType::Iterable(Box::new(TType::bytes())), false)], TType::bytes())),
+        "replace" => Some(fn_t(vec![req_b, p("new", TType::bytes(), false), mx], TType::bytes())),
+        "removeprefix" | "removesuffix" => Some(fn_t(vec![req_b], TType::bytes())),
+        "startswith" | "endswith" => Some(fn_t(vec![p("prefix", make_union(vec![TType::bytes(), TType::Tuple { elems: vec![TType::bytes()], variadic: true }]), false)], TType::bool())),
+        "find" | "rfind" | "index" | "rindex" | "count" => Some(fn_t(vec![req_b, i_opt.clone(), i_opt], TType::int())),
+        "isdigit" | "isalpha" | "isalnum" | "isascii" | "islower" | "isupper" | "isspace" | "istitle" => Some(fn_t(vec![], TType::bool())),
+        "hex" => Some(fn_t(vec![p("sep", TType::str(), true), p("bytes_per_sep", TType::int(), true)], TType::str())),
+        "center" | "ljust" | "rjust" => Some(fn_t(vec![p("width", TType::int(), false), p("fillbyte", TType::bytes(), true)], TType::bytes())),
+        "zfill" => Some(fn_t(vec![p("width", TType::int(), false)], TType::bytes())),
+        "partition" | "rpartition" => Some(fn_t(vec![req_b], TType::Tuple { elems: vec![TType::bytes(), TType::bytes(), TType::bytes()], variadic: false })),
+        "expandtabs" => Some(fn_t(vec![p("tabsize", TType::int(), true)], TType::bytes())),
         _ => None,
     }
 }

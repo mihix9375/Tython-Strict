@@ -42,7 +42,8 @@ pub(super) fn parse_fstring_parts(
             }
             if let Some(pref) = sc.debug_prefix { parts.push(FStringPart::Literal(pref)); }
             let expr = parse_interp_expr(&sc.expr_str, span, filename, next_id, depth + 1)?;
-            parts.push(FStringPart::Interp { expr: Box::new(expr), conversion: sc.conversion, fmt_spec: sc.fmt_spec });
+            let fmt_exprs = match &sc.fmt_spec { Some(s) => parse_fmt_spec_exprs(s, span, filename, next_id, depth + 1)?, None => Vec::new() };
+            parts.push(FStringPart::Interp { expr: Box::new(expr), conversion: sc.conversion, fmt_spec: sc.fmt_spec, fmt_exprs });
             i = sc.end_idx + 1;
             continue;
         }
@@ -162,4 +163,22 @@ fn parse_interp_expr(
         })
         .collect();
     parse_expr_at_depth(&toks, filename, next_id, depth)
+}
+
+fn parse_fmt_spec_exprs(spec: &str, span: Span, filename: &str, next_id: &mut NodeId, depth: usize) -> Result<Vec<Expr>, Vec<Diagnostic>>
+{
+    let (mut out, chars, mut i): (Vec<Expr>, Vec<char>, usize) = (Vec::new(), spec.chars().collect(), 0);
+    while i < chars.len()
+    {
+        if chars[i] == '{'
+        {
+            if chars.get(i + 1) == Some(&'{') { i += 2; continue; }
+            let sc = scan_interp(&chars, i + 1, span, filename)?;
+            out.push(parse_interp_expr(&sc.expr_str, span, filename, next_id, depth)?);
+            if let Some(ref nested) = sc.fmt_spec { out.extend(parse_fmt_spec_exprs(nested, span, filename, next_id, depth + 1)?); }
+            i = sc.end_idx + 1; continue;
+        }
+        i += 1;
+    }
+    Ok(out)
 }

@@ -79,16 +79,27 @@ pub(super) fn resolve_pyi_type_node(
     }
 }
 
-fn resolve_pyi_named(
-    raw_name: &str, args: &[TypeNode], type_env: &TypeEnv, type_params: &BTreeSet<String>, self_type: Option<&TType>,
-) -> TType
+fn resolve_pyi_named(raw_name: &str, args: &[TypeNode], type_env: &TypeEnv, type_params: &BTreeSet<String>, self_type: Option<&TType>) -> TType
 {
     let name = strip_typing_prefix(raw_name);
     if args.is_empty()
     {
         if name == "Self" { return self_type.cloned().unwrap_or(TType::Unknown); }
         if type_params.contains(name) { return TType::TypeVar { name: name.to_string(), bound: None }; }
-        return pyi_primitive(name).or_else(|| type_env.get(name).cloned()).unwrap_or(TType::Unknown);
+        if let Some(t) = pyi_primitive(name).or_else(|| type_env.get(name).cloned()) { return t; }
+        if name.contains('.')
+        {
+            if let Some(n) = crate::analysis::decls::init_fields::lookup_nested_class_in_env(name, type_env) { return n; }
+        if let Some((head, attr)) = name.split_once('.')
+        {
+            if let Some(TType::Module(m)) = type_env.get(head)
+            {
+                if let Some((_, t)) = m.types.iter().find(|(k, _)| k == attr) { return t.clone(); }
+                if let Some((_, t)) = m.members.iter().find(|(k, _)| k == attr) { return match t { TType::Type(i) => (**i).clone(), o => o.clone() }; }
+            }
+        }
+        }
+        return TType::Unknown;
     }
     if WRAPPER_BASES.contains(&name) { return resolve_pyi_type_node(&args[0], type_env, type_params, self_type); }
     if args.len() == 1
@@ -96,11 +107,9 @@ fn resolve_pyi_named(
         let e = || Box::new(resolve_pyi_type_node(&args[0], type_env, type_params, self_type));
         match name
         {
-            "list" | "List" => return TType::List(e()), "set" | "Set" => return TType::Set(e()),
-            "Sequence" => return TType::Sequence(e()),
-            "type" | "Type" => return TType::Type(e()), "Iterable" => return TType::Iterable(e()),
-            "Iterator" => return TType::Iterator(e()), "DictView" => return TType::DictView(e()),
-            "Awaitable" => return TType::Awaitable(e()), "Optional" => return make_union(vec![*e(), TType::none()]),
+            "list" | "List" => return TType::List(e()), "set" | "Set" => return TType::Set(e()), "Sequence" => return TType::Sequence(e()),
+            "type" | "Type" => return TType::Type(e()), "Iterable" => return TType::Iterable(e()), "Iterator" => return TType::Iterator(e()),
+            "DictView" => return TType::DictView(e()), "Awaitable" => return TType::Awaitable(e()), "Optional" => return make_union(vec![*e(), TType::none()]),
             _ => {}
         }
     }
@@ -108,19 +117,11 @@ fn resolve_pyi_named(
     {
         let k = || Box::new(resolve_pyi_type_node(&args[0], type_env, type_params, self_type));
         let v = || Box::new(resolve_pyi_type_node(&args[1], type_env, type_params, self_type));
-        match name
-        {
-            "dict" | "Dict" => return TType::Dict(k(), v()),
-            "Mapping" | "MutableMapping" => return TType::Mapping(Box::new((*k(), *v()))),
-            _ => {}
-        }
+        match name { "dict" | "Dict" => return TType::Dict(k(), v()), "Mapping" | "MutableMapping" => return TType::Mapping(Box::new((*k(), *v()))), _ => {} }
     }
     if matches!(name, "tuple" | "Tuple")
     {
-        if args.len() == 2 && matches!(args[1], TypeNode::Ellipsis { .. })
-        {
-            return TType::Tuple { elems: vec![resolve_pyi_type_node(&args[0], type_env, type_params, self_type)], variadic: true };
-        }
+        if args.len() == 2 && matches!(args[1], TypeNode::Ellipsis { .. }) { return TType::Tuple { elems: vec![resolve_pyi_type_node(&args[0], type_env, type_params, self_type)], variadic: true }; }
         return TType::Tuple { elems: resolve_pyi_list(args, type_env, type_params, self_type), variadic: false };
     }
     if name == "Union" { return make_union(resolve_pyi_list(args, type_env, type_params, self_type)); }

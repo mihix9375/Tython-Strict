@@ -26,20 +26,22 @@ pub(crate) fn check_func_args_single(
 ) -> TType
 {
     let wrap = |r: TType| if fn_t.is_async { TType::Awaitable(Box::new(r)) } else { r };
-    if crate::analysis::expr::call_overload::is_ps_forward(fn_t, args, ctx) { return crate::analysis::expr::call_overload::check_ps_forward(fn_t, args, keywords, ctx); }
+    if let Some(ref ps) = fn_t.param_spec
+    {
+        if crate::analysis::expr::call_overload::is_ps_forward(fn_t, args, keywords, ctx) { return crate::analysis::expr::call_overload::check_ps_forward(fn_t, args, keywords, ctx); }
+        let lead = fn_t.params.len();
+        for (i, a) in args.iter().enumerate() { match &a.kind { ExprKind::Starred(in_e) => check_expr(in_e, ctx, None), _ => check_expr(a, ctx, (i < lead).then(|| &fn_t.params[i].ty)) }; }
+        for (_, kv) in keywords { check_expr(kv, ctx, None); }
+        ctx.expr_error(call, "TY204", format!("Call to ParamSpec callable requires forwarding '*{ps}.args, **{ps}.kwargs'"));
+        return wrap((*fn_t.ret).clone());
+    }
     if fn_t.any_params { for a in args { match &a.kind { ExprKind::Starred(i) => check_expr(i, ctx, None), _ => check_expr(a, ctx, None) }; } for (_, kv) in keywords { check_expr(kv, ctx, None); } return wrap((*fn_t.ret).clone()); }
     let (mut pos_slots, mut kw_map, mut pos_only) = (Vec::new(), HashMap::new(), HashSet::new());
     let (mut va_idx, mut kw_idx) = (None, None);
     for (i, p) in fn_t.params.iter().enumerate()
     {
-        if p.kind == ParamKind::VarArgs { va_idx = Some(i); }
-        else if p.kind == ParamKind::KwArgs { kw_idx = Some(i); }
-        else
-        {
-            if p.kind == ParamKind::PosOnly { pos_slots.push(i); pos_only.insert(p.name.as_str()); }
-            else if p.kind == ParamKind::PosOrKw { pos_slots.push(i); kw_map.insert(p.name.as_str(), i); }
-            else { kw_map.insert(p.name.as_str(), i); }
-        }
+        if p.kind == ParamKind::VarArgs { va_idx = Some(i); } else if p.kind == ParamKind::KwArgs { kw_idx = Some(i); }
+        else { if p.kind == ParamKind::PosOnly { pos_slots.push(i); pos_only.insert(p.name.as_str()); } else if p.kind == ParamKind::PosOrKw { pos_slots.push(i); kw_map.insert(p.name.as_str(), i); } else { kw_map.insert(p.name.as_str(), i); } }
     }
 
     let named_kw: HashSet<usize> = keywords.iter().filter_map(|(k, _)| k.as_deref().and_then(|n| kw_map.get(n).copied())).collect();
@@ -66,15 +68,7 @@ pub(crate) fn check_func_args_single(
             if matches!(it, TType::Never) { continue; }
             let elem_t = iter_elem_type(&it, inner, ctx);
             if pos_cur >= pos_slots.len() && va_idx.is_none() { ctx.expr_error(arg, "TY204", "Too many positional arguments"); }
-            else
-            {
-                for &idx in &pos_slots[pos_cur..]
-                {
-                    if named_kw.contains(&idx) { continue; }
-                    record_arg(inner, &elem_t, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred);
-                }
-                if let Some(va) = va_idx { bound.insert(va); record_arg(inner, &elem_t, &fn_t.params[va].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); }
-            }
+            else { for &idx in &pos_slots[pos_cur..] { if !named_kw.contains(&idx) { record_arg(inner, &elem_t, &fn_t.params[idx].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); } } if let Some(va) = va_idx { bound.insert(va); record_arg(inner, &elem_t, &fn_t.params[va].ty, ctx, &mut map, &mut locked, has_tv, &mut deferred); } }
             continue;
         }
         if !unpacked_pos && pos_cur < pos_slots.len()
@@ -113,7 +107,7 @@ pub(crate) fn check_func_args_single(
         crate::analysis::expr::call_overload::check_tp_bounds(&fn_t.tp_bounds, &mut map, call.span, ctx);
         finish_deferred(deferred, &map, ctx);
         crate::analysis::constraints::check_orderable_tps(fn_t, &map, call, ctx);
-        crate::analysis::expr::call_overload::subst_tv_and_ps(&fn_t.ret, &map, &ps_map)
+        crate::analysis::expr::call_fresh::propagate_unbound_tps(crate::analysis::expr::call_overload::subst_tv_and_ps(&fn_t.ret, &map, &ps_map), fn_t, &map)
     }
     else if map.is_empty() { (*fn_t.ret).clone() } else { substitute_type_vars(&fn_t.ret, &map) };
     for (idx, p) in fn_t.params.iter().enumerate()

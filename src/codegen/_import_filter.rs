@@ -24,7 +24,7 @@ pub(super) fn merge_import_group(
 {
     raw.sort();
     raw.dedup();
-    let mut items: Vec<(String, u8, String)> = raw.into_iter().map(|(m, l)| (m, 0u8, l)).collect();
+    let mut items: Vec<(String, u8, String)> = raw.into_iter().map(|(m, l)| { let r = if l.ends_with(" import *") { 0u8 } else { 2u8 }; (m, r, l) }).collect();
     for (m, names) in from_map
     {
         let sorted: Vec<String> = names.into_iter().collect();

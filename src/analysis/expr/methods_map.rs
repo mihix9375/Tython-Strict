@@ -25,7 +25,15 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
         TType::Generator(g) => match attr
         {
             "send" => Some(fn_t(vec![p("value", g.1.clone(), false)], g.0.clone())),
+            "throw" => Some(fn_t(vec![p("typ", TType::Unknown, false), p("val", TType::Unknown, true), p("tb", TType::Unknown, true)], g.0.clone())),
             "close" => Some(fn_t(vec![], TType::none())),
+            _ => None,
+        },
+        TType::AsyncGenerator(g) => match attr
+        {
+            "asend" => Some(fn_t(vec![p("value", g.1.clone(), false)], TType::Awaitable(Box::new(g.0.clone())))),
+            "athrow" => Some(fn_t(vec![p("typ", TType::Unknown, false), p("val", TType::Unknown, true), p("tb", TType::Unknown, true)], TType::Awaitable(Box::new(g.0.clone())))),
+            "aclose" => Some(fn_t(vec![], TType::Awaitable(Box::new(TType::none())))),
             _ => None,
         },
         _ => None,

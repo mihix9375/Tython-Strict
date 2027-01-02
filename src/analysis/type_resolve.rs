@@ -134,6 +134,13 @@ fn resolve_named(
     }
     if EXCEPTION_NAMES.contains(&name)
     {
+        if matches!(name, "ExceptionGroup" | "BaseExceptionGroup")
+        {
+            if args.is_empty() { return crate::analysis::builtins::exception_group_type(name, exception_class_type(if name == "ExceptionGroup" { "Exception" } else { "BaseException" })); }
+            if args.len() != 1 { err(diagnostics, filename, span, format!("{name} requires at most 1 type argument")); return TType::Error; }
+            let elem = resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None);
+            return crate::analysis::builtins::exception_group_type(name, elem);
+        }
         if !args.is_empty() { err(diagnostics, filename, span, format!("Type '{name}' does not accept type arguments")); }
         return exception_class_type(name);
     }

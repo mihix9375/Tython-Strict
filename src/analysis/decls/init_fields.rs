@@ -13,26 +13,47 @@ use crate::types::typesys::{FieldSpec, TType};
 /// Collect undeclared `self.<attr>: Type [= val]` fields from `__init__` into `attrs`.
 pub(super) fn append_init_ann_fields(
     methods: &[Stmt], existing: &mut Vec<FieldSpec>, cls_env: &TypeEnv,
-    diags: &mut Vec<Diagnostic>, filename: &str, tp: &BTreeSet<String>,
+    diags: &mut Vec<Diagnostic>, filename: &str, tp: &BTreeSet<String>, has_dc: bool,
 )
 {
-    let Some(init_fn) = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__init__")) else { return; };
-    let StmtKind::FuncDef { params, body, .. } = &init_fn.kind else { return; };
-    let Some(self_name) = params.first().map(|p| p.name.as_str()) else { return; };
-    let mut seen: HashSet<String> = existing.iter().map(|f| f.name.clone()).collect();
-    let mut found: Vec<(String, crate::syntax::ast::TypeNode, bool)> = Vec::new();
-    scan_ann_stmts(body, self_name, &mut seen, &mut found);
-    for (fname, type_ann, has_val) in found
+    let init_fn = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, decorators, .. } if name == "__init__" && !crate::analysis::decls::overload_bind::is_overload_dec(decorators)));
+    if let Some(Stmt { kind: StmtKind::FuncDef { params, body, .. }, .. }) = init_fn
     {
-        let ty = resolve_type_node(&type_ann, cls_env, diags, filename, tp, None);
-        existing.push(FieldSpec::with_default(fname, ty, true, false, has_val));
+        if let Some(self_name) = params.first().map(|p| p.name.as_str())
+        {
+            let mut seen: HashSet<String> = existing.iter().map(|f| f.name.clone()).collect();
+            let mut found: Vec<(String, crate::syntax::ast::TypeNode, bool)> = Vec::new();
+            scan_ann_stmts(body, self_name, &mut seen, &mut found);
+            for (fname, type_ann, _) in found
+            {
+                let ty = resolve_type_node(&type_ann, cls_env, diags, filename, tp, None);
+                existing.push(FieldSpec::with_default(fname, ty, true, false, false));
+            }
+        }
+    }
+    if has_dc
+    {
+        if let Some(Stmt { kind: StmtKind::FuncDef { params, body, .. }, .. }) = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__post_init__"))
+        {
+            if let Some(self_name) = params.first().map(|p| p.name.as_str())
+            {
+                let mut seen: HashSet<String> = existing.iter().map(|f| f.name.clone()).collect();
+                let mut found = Vec::new();
+                scan_ann_stmts(body, self_name, &mut seen, &mut found);
+                for (fname, type_ann, _) in found
+                {
+                    let ty = resolve_type_node(&type_ann, cls_env, diags, filename, tp, None);
+                    existing.push(FieldSpec { name: fname, ty, required: true, is_private: false, has_default: true, dc_init: false, dc_kw_only: None, dc_compare: false, dc_init_only: false, is_class_var: false });
+                }
+            }
+        }
     }
 }
 
 /// Collect undeclared `self.<attr>: Type [= val]` as `InterfaceField`s (for `.pyi` stubs).
 pub(crate) fn collect_init_ann_interface_fields(methods: &[Stmt], existing: &[InterfaceField]) -> Vec<InterfaceField>
 {
-    let Some(init_fn) = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__init__")) else { return Vec::new(); };
+    let Some(init_fn) = methods.iter().find(|m| matches!(&m.kind, StmtKind::FuncDef { name, decorators, .. } if name == "__init__" && !crate::analysis::decls::overload_bind::is_overload_dec(decorators))) else { return Vec::new(); };
     let StmtKind::FuncDef { params, body, .. } = &init_fn.kind else { return Vec::new(); };
     let Some(self_name) = params.first().map(|p| p.name.as_str()) else { return Vec::new(); };
     let mut seen: HashSet<String> = existing.iter().map(|f| f.name.clone()).collect();
@@ -92,6 +113,17 @@ pub(super) fn bind_nested_classes(
         let StmtKind::ClassDef { name, type_params, type_param_specs, bases, fields, methods, body: nb, decorators, is_private, .. } = &s.kind else { continue; };
         let mut nested_cls = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, nb, decorators, cls_env, diags, filename, s.span, aliases);
         crate::analysis::decls::legacy_bind::finalize_special_class(s, bases, &mut nested_cls, cls_env, diags, filename);
+        if aliases.is_some_and(|a| decorators.iter().any(|d| crate::analysis::decls::dataclass::is_dc_dec(d, a)))
+        {
+            nested_cls.is_dataclass = true;
+            let (ps, _) = crate::analysis::decls::dataclass::synth::collect_dataclass_info(&nested_cls, cls_env);
+            if !nested_cls.methods.iter().any(|(mn, _)| mn == "__init__")
+            {
+                let mut init_ps = vec![crate::types::typesys::ParamType::new("self", TType::TypeRef(nested_cls.def_id.clone()), false)];
+                init_ps.extend(ps);
+                nested_cls.methods.push(("__init__".into(), crate::types::typesys::FuncType::simple(init_ps, TType::none())));
+            }
+        }
         let ct = TType::Class(nested_cls.clone());
         cls_env.insert(nested_cls.def_id, ct.clone());
         cls_env.insert(format!("{outer_name}.{name}"), ct.clone());

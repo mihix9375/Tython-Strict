@@ -58,6 +58,8 @@ pub enum TType
     AsyncGenerator(Box<(TType, TType)>),
     DictView(Box<TType>),
     Awaitable(Box<TType>),
+    TypeGuard(Box<TType>),
+    TypeIs(Box<TType>),
     Type(Box<TType>),
     Tuple
     {

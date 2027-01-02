@@ -5,12 +5,11 @@ use std::path::{Path, PathBuf};
 
 use crate::analysis::decls::decl_bind::{resolve_class_full, resolve_func_type_full};
 use crate::analysis::modules::loader::{ModuleExports, ModuleKind, ModuleLoader};
-use crate::analysis::modules::pyi::load_pyi_inner;
 use crate::analysis::modules::untyped_probe::{merge_module_types, warn_if_missing_module, wrap_dotted_module};
 use crate::analysis::scope::{ScopeId, ScopeTable, Symbol, SymbolKind};
 use crate::analysis::type_resolve::resolve_type_node;
 use crate::diagnostics::Diagnostic;
-use crate::syntax::ast::{Expr, ExprKind, ModuleNode, Stmt, StmtKind, VarKind};
+use crate::syntax::ast::{Expr, ExprKind, Stmt, StmtKind, VarKind};
 use crate::types::subtyping::TypeEnv;
 use crate::types::typesys::{ModuleType, TType};
 
@@ -46,13 +45,15 @@ fn extract_all_names(stmts: &[Stmt]) -> Vec<(String, usize, usize)>
     out
 }
 
-/// Populate re-exported names from `import`, `from ... import`, `*`, and `__all__` in `.pyi` stubs (`#242`).
-pub(super) fn collect_pyi_reexports(
-    module: &ModuleNode, stub_path: Option<&Path>,
-    symbols: &mut HashMap<String, Symbol>, type_env: &mut TypeEnv, seen: &mut HashSet<PathBuf>,
+/// Populate symbols and `type_env` from `import` / `from ... import` in `.pyi` stubs using `loader` (`#242`, `#294`).
+pub(super) fn collect_pyi_imports_with_loader(
+    stmts: &[Stmt], stub_path: Option<&Path>, filename: &str,
+    symbols: &mut HashMap<String, Symbol>, type_env: &mut TypeEnv,
+    seen: &mut HashSet<PathBuf>, loader: &mut ModuleLoader,
 )
 {
-    for stmt in &module.body
+    let mut ignored = Vec::new();
+    for stmt in stmts
     {
         let (line, col) = (stmt.span.line, stmt.span.col);
         match &stmt.kind
@@ -61,45 +62,50 @@ pub(super) fn collect_pyi_reexports(
             {
                 if n == "*" { continue; }
                 let bound = al.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n));
-                symbols.entry(bound.to_string()).or_insert_with(|| Symbol::new(bound, TType::Unknown, SymbolKind::Import, line, col, false));
+                if let Some(exp) = loader.resolve(n, 0, Some(filename), &mut ignored, line, col)
+                {
+                    let mt = TType::Module(exp.to_module_type());
+                    type_env.insert(bound.to_string(), mt.clone());
+                    symbols.entry(bound.to_string()).or_insert_with(|| Symbol::new(bound, mt, SymbolKind::Import, line, col, false));
+                }
+                else
+                {
+                    symbols.entry(bound.to_string()).or_insert_with(|| Symbol::new(bound, TType::Unknown, SymbolKind::Import, line, col, false));
+                }
             },
             StmtKind::ImportFrom { module: m, names, level } =>
             {
-                let sib = stub_path.and_then(|sp| resolve_pyi_sibling(sp, m, *level)).and_then(|p|
+                let loaded = if *level > 0
                 {
-                    let canon = std::fs::canonicalize(&p).unwrap_or(p);
-                    if !seen.insert(canon.clone()) { return None; }
-                    let res = load_pyi_inner(&canon, seen);
-                    seen.remove(&canon);
-                    Some(res)
-                });
-                let (sib_syms, sib_env) = sib.map(|(s, t, _)| (s, t)).unwrap_or_default();
+                    stub_path.and_then(|sp| resolve_pyi_sibling(sp, m, *level)).and_then(|p|
+                    {
+                        let canon = std::fs::canonicalize(&p).unwrap_or(p);
+                        if !seen.insert(canon.clone()) { return None; }
+                        let res = crate::analysis::modules::pyi::load_pyi_inner_with_loader(&canon, seen, loader);
+                        seen.remove(&canon); Some(res)
+                    })
+                }
+                else { loader.resolve(m, 0, Some(filename), &mut ignored, line, col).map(|exp| (exp.symbols, exp.type_env, exp.diagnostics)) };
+                let (sib_syms, sib_env) = loaded.map(|(s, t, _)| (s, t)).unwrap_or_default();
                 for (n, al) in names
                 {
                     if n == "*"
                     {
-                        for (sn, so) in &sib_syms
-                        {
-                            if !sn.starts_with('_')
-                            {
-                                symbols.entry(sn.clone()).or_insert_with(|| so.clone());
-                                if let Some(t) = sib_env.get(sn) { type_env.entry(sn.clone()).or_insert_with(|| t.clone()); }
-                            }
-                        }
+                        for (sn, so) in &sib_syms { if !sn.starts_with('_') { symbols.entry(sn.clone()).or_insert_with(|| so.clone()); if let Some(t) = sib_env.get(sn) { type_env.entry(sn.clone()).or_insert_with(|| t.clone()); } } }
                         continue;
                     }
                     let bound = al.as_deref().unwrap_or(n);
-                    if let Some(t) = sib_env.get(n) { type_env.entry(bound.to_string()).or_insert_with(|| t.clone()); }
-                    let sym = sib_syms.get(n)
-                        .map(|so| Symbol::new(bound, so.ty.clone(), so.kind, line, col, false))
-                        .unwrap_or_else(|| Symbol::new(bound, TType::Unknown, SymbolKind::Import, line, col, false));
+                    if let Some(t) = sib_env.get(n) { type_env.insert(bound.to_string(), t.clone()); }
+                    else if let Some(so) = sib_syms.get(n) { if let TType::Type(inner) = &so.ty { type_env.insert(bound.to_string(), (**inner).clone()); } }
+                    for (ek, ev) in &sib_env { if ek.contains('#') { type_env.entry(ek.clone()).or_insert_with(|| ev.clone()); } }
+                    let sym = sib_syms.get(n).map(|so| Symbol::new(bound, so.ty.clone(), so.kind, line, col, false)).unwrap_or_else(|| Symbol::new(bound, TType::Unknown, SymbolKind::Import, line, col, false));
                     symbols.entry(bound.to_string()).or_insert(sym);
                 }
             }
             _ => {}
         }
     }
-    for (n, line, col) in extract_all_names(&module.body)
+    for (n, line, col) in extract_all_names(stmts)
     {
         symbols.entry(n.clone()).or_insert_with(|| Symbol::new(n, TType::Unknown, SymbolKind::Let, line, col, false));
     }

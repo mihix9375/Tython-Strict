@@ -163,7 +163,11 @@ fn check_membership(lhs_t: &TType, rhs_t: &TType, comp: &Expr, expr: &Expr, ctx:
                 crate::analysis::effects::invalidate_nested_dunders(&lr, &["__hash__", "__eq__"], ctx),
             TType::List(_) | TType::Sequence(_) | TType::Tuple { .. } =>
                 { crate::analysis::effects::invalidate_nested_dunders(&lr, &["__eq__"], ctx); crate::analysis::effects::invalidate_nested_dunders(&m, &["__eq__"], ctx); }
-            TType::Range | TType::Iterable(_) | TType::Iterator(_) | TType::DictView(_) => {}
+            TType::Range | TType::DictView(_) => {}
+            TType::Iterable(_) | TType::Iterator(_) | TType::Generator(_) =>
+                crate::analysis::effects::invalidate_iter(&m, comp, false, ctx),
+            TType::Type(inner) if matches!(resolve_type(&inner, &ctx.type_env), TType::Class(c) if c.enum_members.is_some()) => {}
+            TType::Class(c) if c.is_enum_flag => {}
             nom @ (TType::Class(_) | TType::Interface(_)) =>
             {
                 let b = collect_class_bundle(&nom, &ctx.type_env);

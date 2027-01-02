@@ -58,7 +58,7 @@ pub(super) fn ttype_to_spec_rec(
 {
     match t
     {
-        TType::Primitive(p) => prim_name(*p).to_string(),
+        TType::Primitive(p) => prim_name(*p).to_string(), TType::TypeGuard(_) | TType::TypeIs(_) => "bool".to_string(),
         TType::Range => "range".to_string(),
         TType::Unknown | TType::Never | TType::Error | TType::TypeVar { .. } | TType::Func(_)
         | TType::Module(_) | TType::Iterable(_) | TType::Iterator(_)

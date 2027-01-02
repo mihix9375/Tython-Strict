@@ -125,6 +125,13 @@ pub(crate) fn filter_type_no_int(cur: &TType, target: &TType, env: &TypeEnv, kee
     {
         return if !keep { cur.clone() } else if let Some(b) = bound { filter_type_no_int(b, &tgt_r, env, true, no_int) } else { target.clone() };
     }
+    if let (TType::Class(cc), TType::Class(tc)) = (&cur_r, &tgt_r)
+    {
+        if cc.def_id == tc.def_id && !cc.type_args.is_empty() && tc.type_args.is_empty()
+        {
+            return if keep { cur.clone() } else { TType::Never };
+        }
+    }
     if is_bare_container(&cur_r, &tgt_r) { return if keep { cur.clone() } else { TType::Never }; }
     match (&cur_r, &tgt_r)
     {

@@ -52,8 +52,14 @@ pub(super) fn lookup_runtime_stdlib(module: &str) -> Option<ModuleExports>
         "functools" =>
         {
             let tv_f = TType::TypeVar { name: "F".into(), bound: None };
+            let tv_t = TType::TypeVar { name: "T".into(), bound: None };
+            let tv_u = TType::TypeVar { name: "U".into(), bound: None };
             let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() });
-            m.vs(&["reduce", "partial", "cmp_to_key"], &TType::Unknown);
+            let r1 = FuncType { params: vec![p("fn", TType::Func(fn_t(vec![p("a", tv_t.clone(), false), p("b", tv_t.clone(), false)], tv_t.clone())), false), p("it", TType::Iterable(Box::new(tv_t.clone())), false)], ret: Box::new(tv_t.clone()), type_params: vec!["T".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() };
+            let r2 = FuncType { params: vec![p("fn", TType::Func(fn_t(vec![p("a", tv_u.clone(), false), p("b", tv_t.clone(), false)], tv_u.clone())), false), p("it", TType::Iterable(Box::new(tv_t.clone())), false), p("init", tv_u.clone(), false)], ret: Box::new(tv_u), type_params: vec!["T".into(), "U".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() };
+            let mut red = r1.clone(); red.overloads = vec![r1, r2]; m.symbols_insert_func("reduce", red);
+            m.v("partial", TType::Unknown);
+            m.gf("cmp_to_key", &["T"], vec![p("mycmp", TType::Func(fn_t(vec![p("a", tv_t.clone(), false), p("b", tv_t.clone(), false)], TType::int())), false)], TType::Func(fn_t(vec![p("obj", tv_t, false)], TType::Unknown)));
             m.gf("cache", &["F"], vec![p("f", tv_f.clone(), false)], tv_f.clone());
             m.gf("cached_property", &["F"], vec![p("func", tv_f.clone(), false)], tv_f.clone());
             m.gf("total_ordering", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);

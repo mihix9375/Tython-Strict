@@ -127,7 +127,25 @@ pub(super) fn check_ann_assign(stmt: &Stmt, ctx: &mut CheckContext)
     }
     match &target.kind
     {
-        ExprKind::Attribute { value: obj, attr } => assign_attr(target, obj, attr, Err((&vt, val)), None, ctx),
+        ExprKind::Attribute { value: obj, attr } =>
+        {
+            if let Some(ref cls_id) = ctx.in_class
+            {
+                if matches!(&obj.kind, ExprKind::Name(n) if n == "self")
+                {
+                    if let Some(TType::Class(c)) = ctx.type_env.get(cls_id)
+                    {
+                        let b = crate::analysis::type_subst::collect_class_bundle(&TType::Class(c.clone()), &ctx.type_env);
+                        if !b.attrs.contains_key(attr) && !b.properties.contains_key(attr)
+                        {
+                            ctx.span_error(target.span, "TY204", format!("Instance field '{attr}' must be declared at class level or in '__init__'"));
+                            return;
+                        }
+                    }
+                }
+            }
+            assign_attr(target, obj, attr, Err((&vt, val)), None, ctx);
+        }
         ExprKind::Subscript { value: cont, slice } => assign_subscript_val(cont, slice, &vt, val, stmt.span, ctx),
         _ => ctx.span_error(target.span, "TY204", "Unsupported annotated assignment target"),
     }
@@ -152,6 +170,7 @@ pub(super) fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckCon
     let ret_res = resolve_type(&ret, &ctx.type_env);
     let Some(val_expr) = value else { if !matches!(ret_res, TType::Primitive(Primitive::None) | TType::Unknown | TType::Error) { ctx.span_error(stmt.span, "TY204", format!("Missing return value; expected '{}'", format_type(&ret))); } return; };
     let val_t = check_expr(val_expr, ctx, Some(&ret));
+    if matches!(ret_res, TType::TypeGuard(_) | TType::TypeIs(_)) && is_assignable(&val_t, &TType::bool(), &ctx.type_env) { return; }
     if matches!(ret_res, TType::Primitive(Primitive::None)) { if !matches!(resolve_type(&val_t, &ctx.type_env), TType::Primitive(Primitive::None) | TType::Never | TType::Error) { ctx.expr_error(val_expr, "TY204", "Function returning None cannot return a value"); } return; }
     if !is_assignable(&val_t, &ret, &ctx.type_env) { let (sa, sb) = format_type_pair(&val_t, &ret, &ctx.type_env, &ctx.filename); report_type_mismatch(val_expr, &val_t, &ret, format!("Return type '{sa}' incompatible with '{sb}'"), ctx); }
 }

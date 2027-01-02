@@ -54,21 +54,34 @@ pub(crate) fn is_typeddict_base(bases: &[Expr], env: &TypeEnv) -> bool
 }
 
 /// Synthesize frozen `NamedTuple` constructor, `_fields`, `_asdict`, `_replace`, `count`, `index`.
-pub(crate) fn synthesize_namedtuple(cls: &mut ClassType)
+pub(crate) fn synthesize_namedtuple(cls: &mut ClassType, diags: &mut Vec<Diagnostic>, filename: &str, span: Span)
 {
     cls.is_frozen = true;
     let fields: Vec<FieldSpec> = cls.attrs.iter().filter(|a| !a.is_class_var).cloned().collect();
+    let mut first_def: Option<&str> = None;
+    for f in &fields
+    {
+        if f.name.starts_with('_') { diags.push(Diagnostic::error_span(filename, span, "TY204", format!("NamedTuple field '{}' cannot start with '_'", f.name))); }
+        let has_d = !f.required || f.has_default;
+        if has_d { if first_def.is_none() { first_def = Some(&f.name); } }
+        else if let Some(prev) = first_def { diags.push(Diagnostic::error_span(filename, span, "TY204", format!("Non-default namedtuple field '{}' cannot follow default field '{prev}'", f.name))); }
+    }
     let fnames: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
-    cls.match_args = Some(fnames.clone());
+    cls.match_args = Some(fnames);
     let self_ref = TType::TypeRef(cls.def_id.clone());
     let sp = ParamType::new("self", self_ref.clone(), false);
     let mut init_ps = vec![sp.clone()];
-    for f in &fields { init_ps.push(ParamType::new(f.name.clone(), f.ty.clone(), !f.required || f.has_default)); }
+    let mut rep_ps = vec![sp.clone()];
+    for f in &fields
+    {
+        init_ps.push(ParamType::new(f.name.clone(), f.ty.clone(), !f.required || f.has_default));
+        rep_ps.push(ParamType::with_kind(f.name.clone(), f.ty.clone(), true, ParamKind::KwOnly));
+    }
     let elem_u = if fields.is_empty() { TType::Never } else { make_union(fields.iter().map(|f| f.ty.clone()).collect()) };
     if !cls.methods.iter().any(|(m, _)| m == "__init__") { cls.methods.push(("__init__".into(), FuncType::simple(init_ps, TType::none()))); }
     cls.attrs.push(FieldSpec { name: "_fields".into(), ty: TType::Tuple { elems: vec![TType::str()], variadic: true }, required: true, is_private: false, has_default: true, dc_init: false, dc_kw_only: None, dc_compare: false, dc_init_only: false, is_class_var: true });
     cls.methods.push(("_asdict".into(), FuncType::simple(vec![sp.clone()], TType::Dict(Box::new(TType::str()), Box::new(elem_u.clone())))));
-    cls.methods.push(("_replace".into(), FuncType::simple(vec![sp.clone(), ParamType::with_kind("kwargs", TType::Unknown, true, ParamKind::KwArgs)], self_ref)));
+    cls.methods.push(("_replace".into(), FuncType::simple(rep_ps, self_ref)));
     cls.methods.push(("count".into(), FuncType::simple(vec![sp.clone(), ParamType::new("value", TType::Unknown, false)], TType::int())));
     cls.methods.push(("index".into(), FuncType::simple(vec![sp.clone(), ParamType::new("value", TType::Unknown, false)], TType::int())));
     cls.methods.push(("__len__".into(), FuncType::simple(vec![sp.clone()], TType::int())));
@@ -139,8 +152,8 @@ pub(crate) fn try_parse_newtype(
         bases: Vec::new(), base_types: vec![base_ty], type_params: Vec::new(), type_args: Vec::new(),
         private_methods: BTreeSet::new(), properties: Vec::new(), static_methods: BTreeSet::new(),
         class_methods: BTreeSet::new(), is_frozen: true, is_dataclass: false, is_ordered: false,
-        match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(),
-        tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false,
+        match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(), abstract_stub_methods: BTreeSet::new(),
+        tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false, is_newtype: true,
     })
 }
 

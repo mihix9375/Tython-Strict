@@ -82,6 +82,10 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         }
         if let StmtKind::Assign { target: crate::syntax::ast::Expr { kind: crate::syntax::ast::ExprKind::Name(an), .. }, value, op: None } = &stmt.kind
         { if crate::analysis::decls::legacy_bind::try_bind_special_assign(an, value, stmt.span, &mut scopes, root_scope, &mut type_env, &mut diagnostics, filename) { seen_names.insert(an.clone()); continue; } }
+        if let StmtKind::VarDecl { name, type_ann: Some(ann), value: Some(val), is_private, .. } = &stmt.kind
+        {
+            if crate::analysis::expr::call_stdlib::is_type_alias_ann(ann) { if let Some(tn) = crate::analysis::decls::base_bind::expr_to_type_node(val) { let r = resolve_type_node(&tn, &type_env, &mut diagnostics, filename, &BTreeSet::new(), Some(name)); type_env.insert(name.clone(), r.clone()); scopes.define(root_scope, Symbol::new(name, r, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private)); seen_names.insert(name.clone()); continue; } }
+        }
         if let StmtKind::VarDecl { name, is_private: true, .. } = &stmt.kind { private_names.insert(name.clone()); continue; }
         if let Some((name, is_priv, is_func)) = decl_name(stmt)
         {
@@ -105,27 +109,19 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
         let (line, col) = (stmt.span.line, stmt.span.col);
         match &stmt.kind
         {
-            StmtKind::TypeAlias { name, type_params, value, is_private, .. } =>
-            {
-                let tp: BTreeSet<String> = type_params.iter().cloned().collect();
-                let resolved = resolve_type_node(value, &type_env, &mut diagnostics, filename, &tp, Some(name));
-                type_env.insert(name.clone(), resolved.clone());
-                scopes.define(root_scope, Symbol::new(name, resolved, SymbolKind::TypeAlias, line, col, *is_private));
-            }
-            StmtKind::InterfaceDef { name, type_params, fields, methods, is_private, .. } =>
-            {
-                let iface = TType::Interface(resolve_interface(name, type_params, fields, methods, &type_env, &mut diagnostics, filename));
-                type_env.insert(name.clone(), iface.clone());
-                scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private));
-            }
+            StmtKind::TypeAlias { name, type_params, value, is_private, .. } => { let tp: BTreeSet<String> = type_params.iter().cloned().collect(); let r = resolve_type_node(value, &type_env, &mut diagnostics, filename, &tp, Some(name)); type_env.insert(name.clone(), r.clone()); scopes.define(root_scope, Symbol::new(name, r, SymbolKind::TypeAlias, line, col, *is_private)); }
+            StmtKind::InterfaceDef { name, type_params, fields, methods, is_private, .. } => { let iface = TType::Interface(resolve_interface(name, type_params, fields, methods, &type_env, &mut diagnostics, filename)); type_env.insert(name.clone(), iface.clone()); scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private)); }
             StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, methods, body, decorators, is_private, .. } =>
             {
+                if crate::analysis::decls::protocol_bind::is_protocol_base(bases, &type_env)
+                {
+                    let iface = crate::analysis::decls::protocol_bind::build_protocol_interface(name, type_params, type_param_specs, bases, fields, methods, body, &type_env, &mut diagnostics, filename);
+                    type_env.insert(name.clone(), iface.clone()); scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private)); continue;
+                }
                 if crate::analysis::decls::namedtuple::is_typeddict_base(bases, &type_env)
                 {
                     let td = crate::analysis::decls::namedtuple::build_typeddict_class(name, bases, keywords, fields, body, &type_env, &mut diagnostics, filename);
-                    type_env.insert(name.clone(), td.clone());
-                    scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(td)), SymbolKind::Class, line, col, *is_private));
-                    continue;
+                    type_env.insert(name.clone(), td.clone()); scopes.define(root_scope, Symbol::new(name, TType::Type(Box::new(td)), SymbolKind::Class, line, col, *is_private)); continue;
                 }
                 let mut cls_t = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
                 let def_id = cls_t.def_id.clone();

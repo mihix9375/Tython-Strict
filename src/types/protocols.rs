@@ -75,6 +75,7 @@ pub fn sequence_elem(ty: &TType, env: &TypeEnv) -> Option<TType>
     match widen_literal(&resolve_type(ty, env))
     {
         TType::Never => Some(TType::Never),
+        TType::TypeVar { bound: Some(b), .. } => sequence_elem(&b, env),
         TType::Range | TType::Primitive(Primitive::Bytes) => Some(TType::int()),
         TType::Primitive(Primitive::Str) => Some(TType::str()),
         TType::List(e) | TType::Sequence(e) => Some(*e),
@@ -115,6 +116,7 @@ fn iterable_elem_inner(ty: &TType, env: &TypeEnv, seen: &mut Vec<String>) -> Opt
     match widen_literal(&resolve_type(ty, env))
     {
         TType::Never => Some(TType::Never),
+        TType::TypeVar { bound: Some(b), .. } => iterable_elem_inner(&b, env, seen),
         TType::Range | TType::Primitive(Primitive::Bytes) => Some(TType::int()),
         TType::Primitive(Primitive::Str) | TType::TypedDict(_) => Some(TType::str()),
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
@@ -133,6 +135,7 @@ fn iterable_elem_inner(ty: &TType, env: &TypeEnv, seen: &mut Vec<String>) -> Opt
             TType::Class(ec) if ec.enum_members.is_some() => Some(TType::Class(ec)),
             _ => None,
         },
+        TType::Class(c) if c.is_enum_flag => Some(TType::Class(c)),
         other @ (TType::Class(_) | TType::Interface(_)) =>
         {
             let b = collect_members_c3(&other, env, true, true, false);
@@ -159,6 +162,9 @@ pub fn has_len_protocol(ty: &TType, env: &TypeEnv) -> bool
 {
     match widen_literal(&resolve_type(ty, env))
     {
+        TType::TypeVar { bound: Some(b), .. } => has_len_protocol(&b, env),
+        TType::Class(c) if c.is_enum_flag => true,
+        TType::Type(inner) if matches!(resolve_type(&inner, env), TType::Class(c) if c.enum_members.is_some()) => true,
         TType::Never | TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _)
         | TType::Mapping(_) | TType::Tuple { .. } | TType::TypedDict(_) | TType::Range
         | TType::DictView(_) | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
@@ -184,12 +190,7 @@ pub fn callable_sig(ty: &TType, env: &TypeEnv) -> Option<FuncType>
     match resolve_type(ty, env)
     {
         TType::Func(f) => Some(f),
-        other @ (TType::Class(_) | TType::Interface(_)) =>
-        {
-            let b = collect_members_c3(&other, env, true, true, false);
-            let m = b.methods.get("__call__")?;
-            Some(strip_self_for(m, b.static_methods.contains("__call__")))
-        }
+        other @ (TType::Class(_) | TType::Interface(_)) => { let b = collect_members_c3(&other, env, true, true, false); Some(strip_self_for(b.methods.get("__call__")?, b.static_methods.contains("__call__"))) }
         _ => None,
     }
 }

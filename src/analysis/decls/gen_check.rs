@@ -17,11 +17,12 @@ pub(crate) struct YieldCtx { pub yield_ty: TType, pub send_ty: TType, pub ret_ty
 /// Return `true` if `body` (skipping optional leading docstring) is a single `...` or `pass`.
 pub(crate) fn is_stub_only_body(body: &[Stmt]) -> bool
 {
-    let rest = if matches!(body.first().map(|s| &s.kind), Some(StmtKind::ExprStmt(e)) if matches!(&e.kind, ExprKind::Str(_) | ExprKind::RawPyStr(_))) { &body[1..] } else { body };
-    matches!(rest, [Stmt { kind: StmtKind::Pass, .. }] | [Stmt { kind: StmtKind::ExprStmt(Expr { kind: ExprKind::Ellipsis, .. }), .. }])
+    let has_doc = matches!(body.first().map(|s| &s.kind), Some(StmtKind::ExprStmt(e)) if matches!(&e.kind, ExprKind::Str(_) | ExprKind::RawPyStr(_)));
+    let rest = if has_doc { &body[1..] } else { body };
+    (has_doc && rest.is_empty()) || matches!(rest, [Stmt { kind: StmtKind::Pass, .. }] | [Stmt { kind: StmtKind::ExprStmt(Expr { kind: ExprKind::Ellipsis, .. }), .. }])
 }
 
-fn expr_has_yield(root: &Expr) -> bool
+pub(crate) fn expr_has_yield(root: &Expr) -> bool
 {
     let mut stack = vec![root];
     while let Some(e) = stack.pop()
@@ -31,7 +32,7 @@ fn expr_has_yield(root: &Expr) -> bool
             ExprKind::Yield(_) | ExprKind::YieldFrom(_) => return true,
             ExprKind::Lambda { .. } => {}
             ExprKind::FString { parts } =>
-                for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { stack.push(sub); } },
+                for p in parts { if let FStringPart::Interp { expr: sub, fmt_exprs, .. } = p { stack.push(sub); stack.extend(fmt_exprs.iter()); } },
             ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand)
             | ExprKind::Attribute { value: operand, .. } | ExprKind::NamedExpr { value: operand, .. } => stack.push(operand),
             ExprKind::Binary { left, right, .. } => { stack.push(left); stack.push(right); }
@@ -51,9 +52,8 @@ fn expr_has_yield(root: &Expr) -> bool
             ExprKind::Slice { lower, upper, step } => stack.extend([lower, upper, step].into_iter().flatten().map(|x| x.as_ref())),
             ExprKind::Call { func, args, keywords } => { stack.push(func); stack.extend(args.iter()); for (_, v) in keywords { stack.push(v); } }
             ExprKind::Dict(es) => for (k, v) in es { if let Some(ke) = k { stack.push(ke); } stack.push(v); },
-            ExprKind::ListComp { elt, generators } | ExprKind::SetComp { elt, generators }
-            | ExprKind::GeneratorExp { elt, generators } => { stack.push(elt); for g in generators { stack.push(&g.iter); stack.extend(g.ifs.iter()); } }
-            ExprKind::DictComp { key, value, generators } => { stack.push(key); stack.push(value); for g in generators { stack.push(&g.iter); stack.extend(g.ifs.iter()); } }
+            ExprKind::ListComp { .. } | ExprKind::SetComp { .. }
+            | ExprKind::GeneratorExp { .. } | ExprKind::DictComp { .. } => {}
             _ => {}
         }
     }
@@ -134,9 +134,21 @@ pub(crate) fn check_yield(val: Option<&Expr>, expr: &Expr, ctx: &mut CheckContex
 {
     let Some(yc) = ctx.yield_ctx.clone() else { if let Some(v) = val { check_expr(v, ctx, None); } ctx.expr_error(expr, "TY204", "'yield' outside generator function"); return TType::Never; };
     let yt = match val { Some(v) => check_expr(v, ctx, Some(&yc.yield_ty)), None => TType::none() };
-    if !matches!(yc.yield_ty, TType::Error) && !is_assignable(&yt, &yc.yield_ty, &ctx.type_env) { ctx.expr_error(val.unwrap_or(expr), "TY204", format!("Yielded type '{}' incompatible with '{}'", format_type(&yt), format_type(&yc.yield_ty))); }
+    if !ctx.in_unreachable && !matches!(yc.yield_ty, TType::Error) && !is_assignable(&yt, &yc.yield_ty, &ctx.type_env) { ctx.expr_error(val.unwrap_or(expr), "TY204", format!("Yielded type '{}' incompatible with '{}'", format_type(&yt), format_type(&yc.yield_ty))); }
     invalidate_across_yield(ctx);
     yc.send_ty
+}
+
+/// Return `true` if `root` contains `await` (stopping at nested lambdas).
+pub(crate) fn expr_has_await(root: &Expr) -> bool
+{
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop()
+    {
+        if matches!(&e.kind, ExprKind::Await(_)) { return true; }
+        crate::analysis::ast_walk::for_each_expr_child(e, false, &mut |c| stack.push(c));
+    }
+    false
 }
 
 /// Type-check `yield from expr` (forbidden in async generators) and invalidate narrowing.

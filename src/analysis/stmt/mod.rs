@@ -5,6 +5,7 @@ pub(crate) mod assign_sub;
 pub(crate) mod assign_union;
 pub(crate) mod ctrl;
 pub(crate) mod ctrl_hoist;
+pub(crate) mod try_star;
 pub(crate) mod try_with;
 pub(crate) mod var_unpack;
 
@@ -40,7 +41,14 @@ use crate::types::typesys::{ClassType, Primitive, TType};
 /// Check a sequence of statements, propagating early-exit narrowing facts.
 pub fn check_block(stmts: &[Stmt], ctx: &mut CheckContext, loader: &mut ModuleLoader)
 {
-    for stmt in stmts { check_stmt(stmt, ctx, loader); }
+    let prev = ctx.in_unreachable;
+    for stmt in stmts
+    {
+        check_stmt(stmt, ctx, loader);
+        if !ctx.in_unreachable && crate::analysis::narrowing::block_terminates_with_never(std::slice::from_ref(stmt), &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with)
+        { ctx.in_unreachable = true; }
+    }
+    ctx.in_unreachable = prev;
 }
 
 /// Check a single Tython statement and update `ctx`.
@@ -48,6 +56,7 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
 {
     match &stmt.kind
     {
+        StmtKind::VarDecl { name, type_ann: Some(ann), value: Some(val), is_private, .. } if crate::analysis::expr::call_stdlib::is_type_alias_ann(ann) => { if !ctx.type_env.contains_key(name) { if let Some(tn) = crate::analysis::decls::base_bind::expr_to_type_node(val) { let r = resolve_type_node(&tn, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename, &BTreeSet::new(), Some(name)); ctx.type_env.insert(name.clone(), r.clone()); ctx.scopes.define(ctx.scope, Symbol::new(name, r, SymbolKind::TypeAlias, stmt.span.line, stmt.span.col, *is_private)); } } if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); } }
         StmtKind::VarDecl { .. } => check_var_decl(stmt, ctx),
         StmtKind::VarUnpack { .. } => crate::analysis::stmt::var_unpack::check_var_unpack(stmt, ctx),
         StmtKind::AnnAssign { .. } => crate::analysis::stmt::var_unpack::check_ann_assign(stmt, ctx),
@@ -87,6 +96,11 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
         }
         StmtKind::ClassDef { name, type_params, type_param_specs, bases, keywords, fields, methods, body, decorators, is_private, .. } =>
         {
+            if crate::analysis::decls::protocol_bind::is_protocol_base(bases, &ctx.type_env)
+            {
+                let iface = crate::analysis::decls::protocol_bind::build_protocol_interface(name, type_params, type_param_specs, bases, fields, methods, body, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename);
+                ctx.type_env.insert(name.clone(), iface.clone()); ctx.scopes.define(ctx.scope, Symbol::new(name, iface, SymbolKind::Interface, stmt.span.line, stmt.span.col, *is_private)); if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); } return;
+            }
             if crate::analysis::decls::namedtuple::is_typeddict_base(bases, &ctx.type_env)
             {
                 let td = crate::analysis::decls::namedtuple::build_typeddict_class(name, bases, keywords, fields, body, &ctx.type_env, &mut ctx.diagnostics, &ctx.filename);
@@ -130,16 +144,8 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             }
             if !ctx.in_func { ctx.runtime_defined.insert(name.clone()); }
         }
-        StmtKind::Import { names } =>
-        {
-            bind_import(stmt, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename, loader);
-            if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.split('.').next().unwrap_or(n).to_string())); } } }
-        }
-        StmtKind::ImportFrom { names, .. } =>
-        {
-            bind_import(stmt, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename, loader);
-            if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.clone())); } } }
-        }
+        StmtKind::Import { names } => { bind_import(stmt, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename, loader); if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.split('.').next().unwrap_or(n).to_string())); } } } }
+        StmtKind::ImportFrom { names, .. } => { bind_import(stmt, &mut ctx.scopes, ctx.scope, &mut ctx.type_env, &mut ctx.diagnostics, &ctx.filename, loader); if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.clone())); } } } }
         StmtKind::Pass => {}
         StmtKind::Break => { if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'break' outside loop"); } else { let snap = crate::analysis::flow::save_flow(ctx); if let Some(frame) = ctx.loop_frames.last_mut() { frame.break_flows.push(snap); } } }
         StmtKind::Continue => if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'continue' outside loop"); } else if let Some(frame) = ctx.loop_frames.last_mut() { frame.continue_unassigned.extend(ctx.flow.unassigned.iter().cloned()); },
@@ -176,16 +182,8 @@ pub(crate) fn derives_base_exception(ty: &TType, allow_none: bool, env: &TypeEnv
 
 fn check_raise(exc: Option<&Expr>, cause: Option<&Expr>, ctx: &mut CheckContext)
 {
-    if let Some(e) = exc
-    {
-        let et = check_expr(e, ctx, None);
-        if !derives_base_exception(&et, false, &ctx.type_env) { ctx.expr_error(e, "TY204", format!("Raised value must derive from BaseException, got '{}'", format_type(&et))); }
-    }
-    if let Some(c) = cause
-    {
-        let ct = check_expr(c, ctx, None);
-        if !derives_base_exception(&ct, true, &ctx.type_env) { ctx.expr_error(c, "TY204", format!("Exception cause must derive from BaseException or None, got '{}'", format_type(&ct))); }
-    }
+    if let Some(e) = exc { let et = check_expr(e, ctx, None); if !derives_base_exception(&et, false, &ctx.type_env) { ctx.expr_error(e, "TY204", format!("Raised value must derive from BaseException, got '{}'", format_type(&et))); } }
+    if let Some(c) = cause { let ct = check_expr(c, ctx, None); if !derives_base_exception(&ct, true, &ctx.type_env) { ctx.expr_error(c, "TY204", format!("Exception cause must derive from BaseException or None, got '{}'", format_type(&ct))); } }
 }
 
 fn check_assert(test: &Expr, msg: Option<&Expr>, ctx: &mut CheckContext)

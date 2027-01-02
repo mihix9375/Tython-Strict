@@ -19,11 +19,9 @@ pub(crate) fn check_overloaded_call(
 {
     for ov in &fn_t.overloads
     {
-        if let Some(ret) = ctx.probe(|_, _| true, |c| check_func_args_single(ov, call, args, keywords, c))
-        {
-            return ret;
-        }
+        if let Some(ret) = ctx.probe(|_, _| true, |c| check_func_args_single(ov, call, args, keywords, c)) { return ret; }
     }
+    if let Some(ret) = crate::analysis::decls::overload_check::check_overload_union_call(&fn_t.overloads, call, args, keywords, ctx) { return ret; }
     for a in args { check_expr(a, ctx, None); }
     for (_, kv) in keywords { check_expr(kv, ctx, None); }
     ctx.expr_error(call, "TY204", format!("No overload matches call arguments ({} overload(s) tried)", fn_t.overloads.len()));
@@ -136,18 +134,19 @@ pub(crate) fn capture_param_spec(pat: &FuncType, arg: &FuncType, ps_map: &mut Ha
     }
 }
 
-/// Return `true` if `fn_t` accepts a `ParamSpec` and `args` forwards `*args: P.args`.
-pub(crate) fn is_ps_forward(fn_t: &FuncType, args: &[Expr], ctx: &CheckContext) -> bool
+/// Return `true` if `fn_t` accepts a `ParamSpec` and `args`/`keywords` forward matching `*args: P.args` and `**kwargs: P.kwargs`.
+pub(crate) fn is_ps_forward(fn_t: &FuncType, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &CheckContext) -> bool
 {
-    fn_t.param_spec.is_some() && args.iter().any(|a| match &a.kind
+    let Some(ref ps) = fn_t.param_spec else { return false; };
+    let exp_a = format!("{ps}.args");
+    let exp_k = format!("{ps}.kwargs");
+    let has_a = args.iter().any(|a| match &a.kind
     {
-        crate::syntax::ast::ExprKind::Starred(i) => match &i.kind
-        {
-            crate::syntax::ast::ExprKind::Name(n) => matches!(ctx.lookup_var(n), Some(TType::TypeVar { name, .. }) if name.ends_with(".args")),
-            _ => false,
-        },
+        crate::syntax::ast::ExprKind::Starred(i) => matches!(&i.kind, crate::syntax::ast::ExprKind::Name(n) if matches!(ctx.lookup_var(n), Some(TType::TypeVar { name, .. }) if name == exp_a)),
         _ => false,
-    })
+    });
+    let has_k = keywords.iter().any(|(k, v)| k.is_none() && matches!(&v.kind, crate::syntax::ast::ExprKind::Name(n) if matches!(ctx.lookup_var(n), Some(TType::TypeVar { name, .. }) if name == exp_k)));
+    has_a && has_k
 }
 
 /// Check a `ParamSpec`-forwarded call `fn(lead..., *args, **kwargs)`.

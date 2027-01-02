@@ -53,13 +53,9 @@ fn effective_ret(fn_t: &FuncType) -> TType
 /// Check full callable assignability: covariance of return type (accounting for `is_async` ->
 /// `Awaitable`), contravariance of params, positional/keyword compatibility, exact keyword
 /// name matching, and default/optionality constraints.
-pub fn func_assignable(
-    src: &FuncType,
-    dst: &FuncType,
-    env: &TypeEnv,
-    visited: &mut VisitedSet,
-) -> bool
+pub fn func_assignable(src: &FuncType, dst: &FuncType, env: &TypeEnv, visited: &mut VisitedSet) -> bool
 {
+    if !src.overloads.is_empty() && src.overloads.iter().any(|ov| func_assignable(ov, dst, env, visited)) { return true; }
     if !is_assignable_inner(&effective_ret(src), &effective_ret(dst), env, visited) { return false; }
     if src.any_params || dst.any_params { return true; }
     if dst.param_spec.is_some()

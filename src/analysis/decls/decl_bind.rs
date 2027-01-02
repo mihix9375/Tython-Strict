@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::analysis::decls::base_bind::resolve_class_bases;
-use crate::analysis::decls::dataclass::{extract_match_args, is_frozen_dc, parse_dc_field, DcAliases};
-use crate::analysis::decls::gen_check::body_has_yield;
+use crate::analysis::decls::dataclass::{extract_match_args, is_dc_dec, is_frozen_dc, parse_dc_field, DcAliases};
+use crate::analysis::decls::gen_check::{body_has_yield, is_stub_only_body};
 use crate::analysis::decls::overload_bind::{apply_bounds_to_type, attach_overload_or_finalize, is_overload_dec, report_missing_overload_impls, resolve_tp_specs};
 pub(crate) use crate::analysis::decls::sig::{has_dec_name, map_param_kind, prop_dec_target};
 use crate::analysis::type_resolve::{is_imported_dc_marker, resolve_type_node};
@@ -132,7 +132,8 @@ pub(crate) fn resolve_class_full(
     let self_ref = TType::TypeRef(def_id.clone());
     let (base_names, base_types) = resolve_class_bases(bases, type_env, diags, filename, &tp);
     let mut cls_env = type_env.clone(); for (k, v) in local_vars { cls_env.insert(k, v); }
-    cls_env.insert("Self".to_string(), self_ref.clone()); cls_env.insert(name.to_string(), self_ref.clone());
+    cls_env.insert("Self".to_string(), TType::TypeRef("__Self__".into())); cls_env.insert(name.to_string(), self_ref.clone());
+    for s in body { if let StmtKind::ClassDef { name: nn, .. } = &s.kind { let nd = make_class_def_id(filename, s.span, nn); cls_env.insert(nn.clone(), TType::TypeRef(nd.clone())); cls_env.insert(format!("{name}.{nn}"), TType::TypeRef(nd)); } }
     let mut var_defs: HashMap<&str, bool> = HashMap::new();
     let (mut dc_flags, mut match_args) = (HashMap::<&str, (bool, Option<bool>, bool)>::new(), None);
     for s in body
@@ -163,13 +164,14 @@ pub(crate) fn resolve_class_full(
         let eff_kw = dk.or(if after_kw_only { Some(true) } else { None });
         attrs.push(FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: is_cv || !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: eff_kw, dc_compare: cmp, dc_init_only: is_init_var, is_class_var: is_cv });
     }
+    for s in body { if let StmtKind::VarDecl { name: vn, type_ann: None, value: Some(val), is_private, .. } = &s.kind { if !attrs.iter().any(|a| a.name == *vn) { let ct = crate::analysis::decls::protocol_bind::infer_class_const_type(val, &cls_env); attrs.push(FieldSpec { name: vn.clone(), ty: ct, required: true, is_private: *is_private, has_default: true, dc_init: false, dc_kw_only: None, dc_compare: false, dc_init_only: false, is_class_var: true }); } } }
     let (mut res_ms, mut props, mut pending_ov) = (Vec::new(), Vec::<PropertySpec>::new(), HashMap::<String, Vec<FuncType>>::new());
-    let (mut priv_ms, mut stat_ms, mut cls_ms, mut abs_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut priv_ms, mut stat_ms, mut cls_ms, mut abs_ms, mut abs_stub_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in methods
     {
         let StmtKind::FuncDef { name: mn, type_params: mtp, type_param_specs: mtps, params, ret, body: mb, decorators: md, is_async, is_private, .. } = &m.kind else { continue; };
-        let (is_st, is_cl) = (has_dec_name(md, "staticmethod"), has_dec_name(md, "classmethod"));
-        if has_dec_name(md, "abstractmethod") { abs_ms.insert(mn.clone()); }
+        let (is_st, is_cl) = (has_dec_name(md, "staticmethod"), has_dec_name(md, "classmethod") || matches!(mn.as_str(), "__init_subclass__" | "__class_getitem__"));
+        if has_dec_name(md, "abstractmethod") { abs_ms.insert(mn.clone()); if is_stub_only_body(mb) { abs_stub_ms.insert(mn.clone()); } }
         let fn_t = resolve_func_type_with_specs(mn, mtp, mtps, params, ret.as_ref(), *is_async, body_has_yield(mb), is_st, is_cl, &cls_env, diags, filename, Some(&self_ref), &tp);
         if is_overload_dec(md) { attach_overload_or_finalize(&mut pending_ov, mn, true, fn_t); continue; }
         let Some(fn_t) = attach_overload_or_finalize(&mut pending_ov, mn, false, fn_t) else { continue; };
@@ -180,16 +182,17 @@ pub(crate) fn resolve_class_full(
         res_ms.push((mn.clone(), fn_t));
     }
     report_missing_overload_impls(&pending_ov, methods, filename, diags);
-    crate::analysis::decls::init_fields::append_init_ann_fields(methods, &mut attrs, &cls_env, diags, filename, &tp);
-    crate::analysis::decls::init_fields::bind_nested_classes(name, body, &mut attrs, &mut cls_env, diags, filename, aliases);
     let default_dc = DcAliases::default();
+    let has_dc = decorators.iter().any(|d| is_dc_dec(d, aliases.unwrap_or(&default_dc)));
+    crate::analysis::decls::init_fields::append_init_ann_fields(methods, &mut attrs, &cls_env, diags, filename, &tp, has_dc);
+    crate::analysis::decls::init_fields::bind_nested_classes(name, body, &mut attrs, &mut cls_env, diags, filename, aliases);
     let own_frozen = is_frozen_dc(decorators, aliases.unwrap_or(&default_dc));
     let is_frozen = own_frozen || base_types.iter().any(|bt| matches!(resolve_type(bt, type_env), TType::Class(bc) if bc.is_frozen));
     ClassType
     {
         def_id, name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
         type_args: Vec::new(), private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms,
-        is_frozen, is_dataclass: false, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true, abstract_methods: abs_ms,
-        tp_defaults, tp_bounds, enum_members: None, is_enum_flag: false,
+        is_frozen, is_dataclass: false, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true, abstract_methods: abs_ms, abstract_stub_methods: abs_stub_ms,
+        tp_defaults, tp_bounds, enum_members: None, is_enum_flag: false, is_newtype: false,
     }
 }

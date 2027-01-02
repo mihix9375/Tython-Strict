@@ -23,6 +23,7 @@ pub enum FStringPart
         expr: Box<Expr>,
         conversion: Option<char>,
         fmt_spec: Option<String>,
+        fmt_exprs: Vec<Expr>,
     },
 }
 
