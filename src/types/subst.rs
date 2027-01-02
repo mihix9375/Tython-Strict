@@ -149,6 +149,7 @@ fn subst_fields(fields: &[FieldSpec], mapping: &HashMap<String, TType>) -> Vec<F
         name: f.name.clone(), ty: substitute_type_vars(&f.ty, mapping),
         required: f.required, is_private: f.is_private, has_default: f.has_default,
         dc_init: f.dc_init, dc_kw_only: f.dc_kw_only, dc_compare: f.dc_compare, dc_init_only: f.dc_init_only,
+        is_class_var: f.is_class_var,
     }).collect()
 }
 

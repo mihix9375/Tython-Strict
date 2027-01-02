@@ -47,10 +47,8 @@ pub(crate) fn check_subscript_on_type(val_t: &TType, expr: &Expr, slice: &Subscr
     let idx_t = ctx.expr_types.get(&idx_expr.id).cloned().unwrap_or(TType::Unknown);
     match val_t
     {
-        TType::List(e) | TType::Sequence(e) => (**e).clone(),
-        TType::Range => TType::int(),
-        TType::Primitive(Primitive::Str) => TType::str(),
-        TType::Primitive(Primitive::Bytes) => TType::int(),
+        TType::List(e) | TType::Sequence(e) => (**e).clone(), TType::Range => TType::int(),
+        TType::Primitive(Primitive::Str) => TType::str(), TType::Primitive(Primitive::Bytes) => TType::int(),
         TType::Tuple { elems, variadic } => check_tuple_index(elems, *variadic, idx_expr, &idx_t, ctx),
         TType::Dict(_, dv) => (**dv).clone(),
         TType::Mapping(kv) => kv.1.clone(),
@@ -130,6 +128,9 @@ fn check_slice(
             if *variadic || elems.is_empty() { return val_t.clone(); }
             TType::Tuple { elems: vec![make_union(elems.clone())], variadic: true }
         }
+        TType::Class(_) | TType::Interface(_) =>
+            check_getitem_dunder(val_t, &crate::analysis::builtins_types::slice_class_type(), expr, ctx)
+                .unwrap_or_else(|| { ctx.expr_error(expr, "TY204", format!("Type '{}' does not support slicing", format_type(val_t))); TType::Never }),
         _ =>
         {
             ctx.expr_error(expr, "TY204", format!("Type '{}' does not support slicing", format_type(val_t)));

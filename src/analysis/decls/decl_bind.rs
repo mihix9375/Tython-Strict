@@ -151,7 +151,7 @@ pub(crate) fn resolve_class_full(
         let has_def = f.optional || var_defs.get(f.name.as_str()).copied().unwrap_or(false);
         let (di, dk, cmp) = dc_flags.get(f.name.as_str()).copied().unwrap_or((true, None, true));
         let eff_kw = dk.or(if after_kw_only { Some(true) } else { None });
-        attrs.push(FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: eff_kw, dc_compare: cmp, dc_init_only: is_init_var });
+        attrs.push(FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: eff_kw, dc_compare: cmp, dc_init_only: is_init_var, is_class_var: false });
     }
     let (mut res_ms, mut props) = (Vec::new(), Vec::<PropertySpec>::new());
     let (mut priv_ms, mut stat_ms, mut cls_ms, mut abs_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -167,6 +167,8 @@ pub(crate) fn resolve_class_full(
         if *is_private { priv_ms.insert(mn.clone()); } if is_st { stat_ms.insert(mn.clone()); } if is_cl { cls_ms.insert(mn.clone()); }
         res_ms.push((mn.clone(), fn_t));
     }
+    crate::analysis::decls::init_fields::append_init_ann_fields(methods, &mut attrs, &cls_env, diags, filename, &tp);
+    crate::analysis::decls::init_fields::bind_nested_classes(name, body, &mut attrs, &mut cls_env, diags, filename, aliases);
     let default_dc = DcAliases::default();
     let own_frozen = is_frozen_dc(decorators, aliases.unwrap_or(&default_dc));
     let is_frozen = own_frozen || base_types.iter().any(|bt| matches!(resolve_type(bt, type_env), TType::Class(bc) if bc.is_frozen));

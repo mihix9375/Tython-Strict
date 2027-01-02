@@ -17,6 +17,7 @@ pub struct FieldSpec
     pub dc_kw_only: Option<bool>,
     pub dc_compare: bool,
     pub dc_init_only: bool,
+    pub is_class_var: bool,
 }
 
 impl FieldSpec
@@ -24,7 +25,7 @@ impl FieldSpec
     /// Construct a field spec (`has_default` defaults to `false`).
     pub fn new(name: impl Into<String>, ty: TType, required: bool, is_private: bool) -> Self
     {
-        Self { name: name.into(), ty, required, is_private, has_default: false, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false }
+        Self { name: name.into(), ty, required, is_private, has_default: false, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false, is_class_var: false }
     }
 
     /// Construct a field spec with an explicit `has_default` flag.
@@ -36,7 +37,7 @@ impl FieldSpec
         has_default: bool,
     ) -> Self
     {
-        Self { name: name.into(), ty, required, is_private, has_default, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false }
+        Self { name: name.into(), ty, required, is_private, has_default, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false, is_class_var: false }
     }
 }
 

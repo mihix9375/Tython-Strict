@@ -7,4 +7,5 @@ pub(crate) mod dec_apply;
 pub(crate) mod decl_bind;
 pub(crate) mod decl_check;
 pub(crate) mod inherit_check;
+pub(crate) mod init_fields;
 pub(crate) mod sig;

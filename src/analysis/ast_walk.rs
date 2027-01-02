@@ -11,7 +11,7 @@ pub(crate) fn for_each_expr_child<'a>(expr: &'a Expr, include_lambdas: bool, f: 
 {
     match &expr.kind
     {
-        ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_)
+        ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Complex(_) | ExprKind::Str(_)
         | ExprKind::RawPyStr(_) | ExprKind::Bytes(_) | ExprKind::NoneLit | ExprKind::Ellipsis
         | ExprKind::Name(_) => {}
         ExprKind::FString { parts } => for p in parts { if let FStringPart::Interp { expr: sub, .. } = p { f(sub); } },
@@ -31,6 +31,7 @@ pub(crate) fn for_each_expr_child<'a>(expr: &'a Expr, include_lambdas: bool, f: 
                 SubscriptSlice::Slice { lower, upper, step } => for p in [lower, upper, step].into_iter().flatten() { f(p); },
             }
         }
+        ExprKind::Slice { lower, upper, step } => for p in [lower, upper, step].into_iter().flatten() { f(p); },
         ExprKind::Call { func, args, keywords } => { f(func); for a in args { f(a); } for (_, kv) in keywords { f(kv); } }
         ExprKind::Dict(entries) => for (k, v) in entries { if let Some(ke) = k { f(ke); } f(v); },
         ExprKind::ListComp { elt, generators } | ExprKind::SetComp { elt, generators }
@@ -53,9 +54,11 @@ pub(crate) fn for_each_stmt_expr<'a>(stmt: &'a Stmt, f: &mut impl FnMut(&'a Expr
         | StmtKind::Pass | StmtKind::Break | StmtKind::Continue => {}
         StmtKind::FuncDef { params, decorators, .. } =>
             { for p in params { if let Some(d) = &p.default { f(d); } } for d in decorators { f(d); } }
-        StmtKind::ClassDef { bases, decorators, .. } =>
-            { for b in bases { f(b); } for d in decorators { f(d); } }
+        StmtKind::ClassDef { bases, keywords, decorators, .. } =>
+            { for b in bases { f(b); } for (_, kv) in keywords { f(kv); } for d in decorators { f(d); } }
         StmtKind::VarDecl { value, .. } | StmtKind::Return { value } => if let Some(v) = value { f(v); },
+        StmtKind::VarUnpack { target, value, .. } => { f(target); f(value); }
+        StmtKind::AnnAssign { target, value, .. } => { f(target); if let Some(v) = value { f(v); } }
         StmtKind::Assign { target, value, .. } => { f(target); f(value); }
         StmtKind::AssignChain { targets, value } => { for t in targets { f(t); } f(value); }
         StmtKind::Raise { exc, cause } => { if let Some(e) = exc { f(e); } if let Some(c) = cause { f(c); } }
@@ -76,7 +79,8 @@ pub(crate) fn for_each_stmt_block<'a>(stmt: &'a Stmt, include_defs: bool, f: &mu
     match &stmt.kind
     {
         StmtKind::Import { .. } | StmtKind::ImportFrom { .. } | StmtKind::TypeAlias { .. }
-        | StmtKind::InterfaceDef { .. } | StmtKind::VarDecl { .. } | StmtKind::Assign { .. }
+        | StmtKind::InterfaceDef { .. } | StmtKind::VarDecl { .. } | StmtKind::VarUnpack { .. }
+        | StmtKind::AnnAssign { .. } | StmtKind::Assign { .. }
         | StmtKind::AssignChain { .. } | StmtKind::Return { .. } | StmtKind::Raise { .. }
         | StmtKind::Assert { .. } | StmtKind::Del { .. } | StmtKind::Global(_)
         | StmtKind::Nonlocal(_) | StmtKind::ExprStmt(_) | StmtKind::Pass

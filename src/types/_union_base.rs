@@ -89,6 +89,7 @@ pub fn intersect_member_bundles(bundles: Vec<MemberBundle>) -> MemberBundle
             is_private: bundles.iter().any(|b| b.attrs[name].is_private),
             has_default: bundles.iter().all(|b| b.attrs[name].has_default),
             dc_init: f0.dc_init, dc_kw_only: f0.dc_kw_only, dc_compare: f0.dc_compare, dc_init_only: f0.dc_init_only,
+            is_class_var: bundles.iter().any(|b| b.attrs[name].is_class_var),
         });
     }
     for (name, p0) in &first.properties

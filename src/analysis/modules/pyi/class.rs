@@ -58,7 +58,9 @@ pub(super) fn resolve_pyi_class(
         let td_fields = extract_fields(fields, body, type_env, &tp_set, &self_ref, true);
         return (TType::TypedDict(TypedDictShape { name: Some(name.to_string()), fields: td_fields }), SymbolKind::TypeAlias);
     }
-    let attrs = extract_fields(fields, body, type_env, &tp_set, &self_ref, false);
+    let mut all_fields = fields.to_vec();
+    all_fields.extend(crate::analysis::decls::init_fields::collect_init_ann_interface_fields(methods, fields));
+    let attrs = extract_fields(&all_fields, body, type_env, &tp_set, &self_ref, false);
     let (mut resolved_methods, mut properties) = (Vec::new(), Vec::<PropertySpec>::new());
     let (mut static_methods, mut class_methods, mut abstract_methods) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in methods

@@ -116,6 +116,7 @@ pub(super) fn parse_leaf_atom(c: &mut TokCursor<'_>) -> Result<Expr, Vec<Diagnos
         TokenKind::Ident(s) => ExprKind::Name(s.clone()),
         TokenKind::Int(v) => ExprKind::Int(v.clone()),
         TokenKind::Float(v) => ExprKind::Float(*v),
+        TokenKind::Complex(v) => ExprKind::Complex(*v),
         _ => return Err(vec![c.err(t, format!("Unexpected token '{}' in expression", t.lexeme))]),
     };
     let id = c.alloc();

@@ -45,6 +45,8 @@ impl<'a, 'b> WalkCtx<'a, 'b>
         {
             StmtKind::VarDecl { value: Some(v), .. } | StmtKind::ExprStmt(v)
             | StmtKind::Return { value: Some(v) } => self.expr(v),
+            StmtKind::VarUnpack { target, value, .. } => { self.expr(target); self.expr(value); }
+            StmtKind::AnnAssign { target, value, .. } => { self.expr(target); if let Some(v) = value { self.expr(v); } }
             StmtKind::Raise { exc, cause } =>
             {
                 if let Some(e) = exc { self.expr(e); }
@@ -87,7 +89,7 @@ impl<'a, 'b> WalkCtx<'a, 'b>
                 for p in params { if let Some(d) = &p.default { self.expr(d); } }
                 self.stmts(body);
             }
-            StmtKind::ClassDef { decorators, bases, body, .. } => { self.exprs(decorators); self.exprs(bases); self.stmts(body); }
+            StmtKind::ClassDef { decorators, bases, keywords, body, .. } => { self.exprs(decorators); self.exprs(bases); for (_, v) in keywords { self.expr(v); } self.stmts(body); }
             _ => {}
         }
     }
@@ -143,6 +145,7 @@ impl<'a, 'b> WalkCtx<'a, 'b>
                 | ExprKind::Set(values) | ExprKind::Tuple(values) => stack.extend(values.iter()),
                 ExprKind::Compare { left, comparators, .. } => { stack.push(left); stack.extend(comparators.iter()); }
                 ExprKind::IfExp { test, body, orelse } => { stack.push(test); stack.push(body); stack.push(orelse); }
+                ExprKind::Slice { lower, upper, step } => for e in [lower, upper, step].into_iter().flatten() { stack.push(e); },
                 ExprKind::Subscript { value, slice } =>
                 {
                     stack.push(value);

@@ -30,14 +30,17 @@ fn push_stmt_children(kind: StmtKind, stmts: &mut Vec<Stmt>, exprs: &mut Vec<Exp
             exprs.extend(decorators);
             stmts.extend(body);
         }
-        StmtKind::ClassDef { bases, methods, body, decorators, .. } =>
+        StmtKind::ClassDef { bases, keywords, methods, body, decorators, .. } =>
         {
             exprs.extend(bases);
+            for (_, v) in keywords { exprs.push(v); }
             exprs.extend(decorators);
             stmts.extend(methods);
             stmts.extend(body);
         }
         StmtKind::VarDecl { value, .. } | StmtKind::Return { value } => { if let Some(e) = value { exprs.push(e); } }
+        StmtKind::VarUnpack { target, value, .. } => { exprs.push(target); exprs.push(value); }
+        StmtKind::AnnAssign { target, value, .. } => { exprs.push(target); if let Some(e) = value { exprs.push(e); } }
         StmtKind::Raise { exc, cause } =>
         {
             if let Some(e) = exc { exprs.push(e); }

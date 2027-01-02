@@ -64,11 +64,13 @@ impl StmtEmitter<'_, '_>
             StmtKind::VarDecl { kind, name, type_ann, value, .. } =>
             {
                 let ann = self.ctx.format_var_annotation(stmt.id, *kind, type_ann.as_ref());
-                match value
-                {
-                    Some(v) => vec![format!("{indent}{name}: {ann} = {}", emit_expr(v))],
-                    None => vec![format!("{indent}{name}: {ann}")],
-                }
+                match value { Some(v) => vec![format!("{indent}{name}: {ann} = {}", emit_expr(v))], None => vec![format!("{indent}{name}: {ann}")] }
+            }
+            StmtKind::VarUnpack { target, value, .. } => vec![format!("{indent}{} = {}", emit_expr(target), emit_expr(value))],
+            StmtKind::AnnAssign { target, type_ann, value } =>
+            {
+                let ann = self.ctx.emit_type_node(type_ann);
+                match value { Some(v) => vec![format!("{indent}{}: {ann} = {}", emit_expr(target), emit_expr(v))], None => vec![format!("{indent}{}: {ann}", emit_expr(target))] }
             }
             StmtKind::Assign { target, value, op } =>
             {

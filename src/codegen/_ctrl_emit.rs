@@ -55,10 +55,11 @@ pub(super) fn emit_try(
     lines.extend(em.emit_block(body, &sub_indent, class_tp));
     for h in handlers
     {
+        let pfx = if h.is_star { "except*" } else { "except" };
         let hdr = match (&h.exc_type, &h.name)
         {
-            (Some(exc), Some(nm)) => format!("{indent}except {} as {nm}:", emit_expr(exc)),
-            (Some(exc), None) => format!("{indent}except {}:", emit_expr(exc)),
+            (Some(exc), Some(nm)) => format!("{indent}{pfx} {} as {nm}:", emit_expr(exc)),
+            (Some(exc), None) => format!("{indent}{pfx} {}:", emit_expr(exc)),
             (None, _) => format!("{indent}except:"),
         };
         lines.push(hdr);
@@ -159,13 +160,12 @@ pub(super) fn emit_func(
 
 pub(super) fn emit_class(em: &mut StmtEmitter<'_, '_>, stmt: &Stmt, indent: &str) -> Vec<String>
 {
-    let StmtKind::ClassDef { name, type_params, bases, fields, body, decorators, .. } = &stmt.kind
-    else { return Vec::new(); };
-    let mut lines: Vec<String> = decorators.iter()
-        .map(|d| format!("{indent}@{}", format_decorator(d, em.ctx))).collect();
+    let StmtKind::ClassDef { name, type_params, bases, keywords, fields, body, decorators, .. } = &stmt.kind else { return Vec::new(); };
+    let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", format_decorator(d, em.ctx))).collect();
     let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
-    let bs = if bases.is_empty() { String::new() }
-    else { format!("({})", bases.iter().map(emit_expr).collect::<Vec<_>>().join(", ")) };
+    let mut bparts: Vec<String> = bases.iter().map(emit_expr).collect();
+    for (kw, v) in keywords { bparts.push(match kw { Some(k) => format!("{k}={}", emit_expr(v)), None => format!("**{}", emit_expr(v)) }); }
+    let bs = if bparts.is_empty() { String::new() } else { format!("({})", bparts.join(", ")) };
     lines.push(format!("{indent}class {name}{tp}{bs}:"));
     let body_indent = format!("{indent}    ");
     let mut emitted = Vec::new();

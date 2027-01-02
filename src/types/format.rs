@@ -105,6 +105,7 @@ fn format_type_inner(ty: &TType, ctx: Option<&DisambigCtx<'_>>) -> String
         {
             Primitive::Int => "int".to_string(),
             Primitive::Float => "float".to_string(),
+            Primitive::Complex => "complex".to_string(),
             Primitive::Str => "str".to_string(),
             Primitive::Bool => "bool".to_string(),
             Primitive::Bytes => "bytes".to_string(),

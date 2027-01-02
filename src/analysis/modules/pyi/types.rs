@@ -32,7 +32,9 @@ fn pyi_primitive(name: &str) -> Option<TType>
 {
     match name
     {
-        "int" => Some(TType::int()), "float" => Some(TType::float()), "str" => Some(TType::str()),
+        "int" => Some(TType::int()), "float" => Some(TType::float()), "complex" => Some(TType::complex()), "str" => Some(TType::str()),
+        "slice" => Some(crate::analysis::builtins_types::slice_class_type()),
+        "EllipsisType" | "types.EllipsisType" => Some(crate::analysis::builtins_types::ellipsis_class_type()),
         "bool" => Some(TType::bool()), "bytes" => Some(TType::bytes()), "None" => Some(TType::none()),
         "range" => Some(TType::Range), "Any" | "object" => Some(TType::Unknown), "Never" | "NoReturn" => Some(TType::Never),
         _ => None,
@@ -70,6 +72,7 @@ pub(super) fn resolve_pyi_type_node(
             let rt = resolve_pyi_type_node(ret, type_env, type_params, self_type);
             TType::Func(FuncType { params: ps, ret: Box::new(rt), type_params: Vec::new(), is_async: false, any_params, is_lru_wrapped: false, orderable_tps: Vec::new() })
         }
+        TypeNode::Annotated { inner, .. } => resolve_pyi_type_node(inner, type_env, type_params, self_type),
         TypeNode::Ellipsis { .. } => TType::Unknown,
         TypeNode::EmptyTuple { .. } => TType::Tuple { elems: Vec::new(), variadic: false },
         TypeNode::Named { name, args, .. } => resolve_pyi_named(name, args, type_env, type_params, self_type),

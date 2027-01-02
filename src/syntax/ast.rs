@@ -85,6 +85,7 @@ pub enum ExprKind
     Bool(bool),
     Int(String),
     Float(f64),
+    Complex(f64),
     Str(String),
     RawPyStr(String),
     Bytes(String),
@@ -99,6 +100,12 @@ pub enum ExprKind
     IfExp { test: Box<Expr>, body: Box<Expr>, orelse: Box<Expr> },
     Attribute { value: Box<Expr>, attr: String },
     Subscript { value: Box<Expr>, slice: Box<SubscriptSlice> },
+    Slice
+    {
+        lower: Option<Box<Expr>>,
+        upper: Option<Box<Expr>>,
+        step: Option<Box<Expr>>,
+    },
     Call { func: Box<Expr>, args: Vec<Expr>, keywords: Vec<(Option<String>, Expr)> },
     List(Vec<Expr>),
     Set(Vec<Expr>),

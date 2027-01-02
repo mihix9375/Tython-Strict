@@ -55,7 +55,7 @@ pub(super) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
             if !matches!(resolve_type(&et, &ctx.type_env), TType::Unknown | TType::Error | TType::Never)
                 && !crate::analysis::stmt::derives_base_exception(&et, false, &ctx.type_env)
             { ctx.expr_error(exc, "TY204", format!("Exception type must derive from BaseException, got '{}'", format_type(&et))); }
-            et
+            if h.is_star { crate::analysis::builtins::exception_class_type("ExceptionGroup") } else { et }
         }
         else { ctx.span_error(h.span, "TY302", "Bare 'except:' is forbidden; specify exception type"); lookup_builtin_value("Exception").unwrap_or(TType::Unknown) };
         let h_scope = ctx.child_scope();

@@ -69,6 +69,7 @@ fn check_base_type_arg_defined(cls_name: &str, tn: &TypeNode, tp_set: &BTreeSet<
         TypeNode::Union { members, .. } => for m in members { check_base_type_arg_defined(cls_name, m, tp_set, span, ctx); },
         TypeNode::Callable { params, ret, .. } => { for p in params { check_base_type_arg_defined(cls_name, p, tp_set, span, ctx); } check_base_type_arg_defined(cls_name, ret, tp_set, span, ctx); }
         TypeNode::DictShape { fields, .. } => for f in fields { check_base_type_arg_defined(cls_name, &f.type_node, tp_set, span, ctx); },
+        TypeNode::Annotated { inner, .. } => check_base_type_arg_defined(cls_name, inner, tp_set, span, ctx),
         _ => {}
     }
 }

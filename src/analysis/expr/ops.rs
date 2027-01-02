@@ -24,7 +24,7 @@ pub(crate) fn check_unary_op_ty(op: UnaryOp, op_t: &TType, expr: &Expr, ctx: &mu
     {
         let w = widen_literal(&m);
         if let Some(dt) = check_unary_dunder(op, &w, expr, ctx) { out.push(dt); continue; }
-        let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float)) };
+        let ok = if op == UnaryOp::BitNot { w == TType::int() } else { matches!(w, TType::Primitive(Primitive::Int | Primitive::Float | Primitive::Complex)) };
         if !ok
         {
             let msg = if op == UnaryOp::BitNot { format!("Unary '~' requires int, got '{}'", format_type(&res)) }
@@ -79,6 +79,12 @@ pub(crate) fn check_bin_op(
 
 fn bin_single(op: BinOp, lt: &TType, rt: &TType, right_expr: &Expr) -> Option<TType>
 {
+    if matches!(lt, TType::Primitive(Primitive::Int | Primitive::Float | Primitive::Complex))
+        && matches!(rt, TType::Primitive(Primitive::Int | Primitive::Float | Primitive::Complex))
+        && (lt == &TType::complex() || rt == &TType::complex())
+    {
+        return matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mult | BinOp::Div | BinOp::Pow).then(TType::complex);
+    }
     if is_num(lt) && is_num(rt)
     {
         return match op

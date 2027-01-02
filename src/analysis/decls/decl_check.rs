@@ -176,7 +176,7 @@ pub(crate) fn check_class_body_immediate(stmt: &Stmt, ctx: &mut CheckContext, lo
                 let f_ty = ann_t.or(vt).unwrap_or(TType::Unknown);
                 ctx.scopes.redefine(cls_scope, Symbol::new(fname, f_ty, SymbolKind::Let, s.span.line, s.span.col, *is_private));
             }
-            StmtKind::FuncDef { .. } | StmtKind::Pass | StmtKind::ClassDef { .. } | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
+            StmtKind::FuncDef { .. } | StmtKind::Pass | StmtKind::TypeAlias { .. } | StmtKind::InterfaceDef { .. } => {}
             _ =>
             {
                 let (pl, pf, pr) = (std::mem::replace(&mut ctx.loop_depth, 0), std::mem::replace(&mut ctx.in_func, false), ctx.ret_type.take());

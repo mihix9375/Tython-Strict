@@ -151,9 +151,11 @@ pub(super) fn scan_expr(scan: &mut ScopeScan, root: &Expr)
             {
                 for p in params { if let Some(d) = &p.default { stack.push(d); } }
             }
+            ExprKind::Slice { lower, upper, step } => for e in [lower, upper, step].into_iter().flatten() { stack.push(e); },
             ExprKind::Bool(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
+            | ExprKind::Complex(_)
             | ExprKind::Str(_)
             | ExprKind::RawPyStr(_)
             | ExprKind::Bytes(_)

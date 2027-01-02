@@ -32,7 +32,7 @@ fn collect_dc_rec(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, fields
                 {
                     let all_f: Vec<&FieldSpec> = branch_fs.iter().filter_map(|bf| bf.iter().find(|x| x.name == f0.name)).collect();
                     let ty = if all_f.iter().all(|x| x.ty == f0.ty) { f0.ty.clone() } else { TType::Never };
-                    let m = FieldSpec { name: f0.name.clone(), ty, required: all_f.iter().all(|x| x.required), is_private: all_f.iter().any(|x| x.is_private), has_default: all_f.iter().all(|x| x.has_default), dc_init: all_f.iter().all(|x| x.dc_init), dc_kw_only: if all_f.iter().all(|x| x.dc_kw_only == f0.dc_kw_only) { f0.dc_kw_only } else { None }, dc_compare: all_f.iter().any(|x| x.dc_compare), dc_init_only: all_f.iter().any(|x| x.dc_init_only) };
+                    let m = FieldSpec { name: f0.name.clone(), ty, required: all_f.iter().all(|x| x.required), is_private: all_f.iter().any(|x| x.is_private), has_default: all_f.iter().all(|x| x.has_default), dc_init: all_f.iter().all(|x| x.dc_init), dc_kw_only: if all_f.iter().all(|x| x.dc_kw_only == f0.dc_kw_only) { f0.dc_kw_only } else { None }, dc_compare: all_f.iter().any(|x| x.dc_compare), dc_init_only: all_f.iter().any(|x| x.dc_init_only), is_class_var: all_f.iter().any(|x| x.is_class_var) };
                     if let Some(pos) = fields.iter().position(|x| x.name == m.name) { fields[pos] = m; } else { fields.push(m); }
                 }
             }

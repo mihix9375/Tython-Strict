@@ -56,7 +56,12 @@ fn slice_to_expr(c: &mut TokCursor<'_>, s: SubscriptSlice) -> Result<Expr, Vec<D
     match s
     {
         SubscriptSlice::Index(e) => Ok(*e),
-        SubscriptSlice::Slice { .. } => Err(vec![c.err(c.peek()?, "Multi-dimensional slice tuple not supported")]),
+        SubscriptSlice::Slice { lower, upper, step } =>
+        {
+            let sp = lower.as_deref().or(upper.as_deref()).or(step.as_deref()).map_or_else(|| c.prev_span(), |e| e.span).to(c.prev_span());
+            let id = c.alloc();
+            Ok(Expr { id, span: sp, kind: ExprKind::Slice { lower, upper, step } })
+        }
     }
 }
 

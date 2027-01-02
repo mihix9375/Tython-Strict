@@ -16,17 +16,19 @@ pub(super) fn parse_class_def(
     span: Span,
 ) -> Result<Stmt, Vec<Diagnostic>>
 {
-    let (name, type_params, bases, inline) = parse_class_header(parser, line_tokens, span)?;
+    let (name, type_params, bases, keywords, inline) = parse_class_header(parser, line_tokens, span)?;
     let (fields, methods, body) = parse_class_body(parser, &inline, span)?;
     let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private: false } })
+    Ok(Stmt { id, span, kind: StmtKind::ClassDef { name, type_params, bases, keywords, fields, methods, body, decorators, is_private: false } })
 }
+
+type ClassHeader = (String, Vec<String>, Vec<Expr>, Vec<(Option<String>, Expr)>, Vec<Token>);
 
 fn parse_class_header(
     parser: &mut Parser<'_>,
     line_tokens: &[Token],
     span: Span,
-) -> Result<(String, Vec<String>, Vec<Expr>, Vec<Token>), Vec<Diagnostic>>
+) -> Result<ClassHeader, Vec<Diagnostic>>
 {
     let filename = parser.filename;
     let (header, inline) = split_header_and_suite(line_tokens, filename)?;
@@ -36,7 +38,7 @@ fn parse_class_header(
     }
     let name = header[1].lexeme.clone();
     let (type_params, mut idx) = parse_opt_type_params(header, 2, filename)?;
-    let mut bases = Vec::new();
+    let (mut bases, mut keywords) = (Vec::new(), Vec::new());
     if idx < header.len() && header[idx].is_op("(")
     {
         let Some(close_p) = find_matching_bracket(header, idx) else
@@ -48,7 +50,15 @@ fn parse_class_header(
         for grp in groups
         {
             if grp.is_empty() { return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Empty base class expression")]); }
-            bases.push(parse_expr(grp, filename, &mut parser.next_id)?);
+            if grp.len() >= 3 && grp[0].is_valid_ident() && grp[1].is_op("=")
+            {
+                keywords.push((Some(grp[0].lexeme.clone()), parse_expr(&grp[2..], filename, &mut parser.next_id)?));
+            }
+            else if grp.len() >= 2 && grp[0].is_op("**")
+            {
+                keywords.push((None, parse_expr(&grp[1..], filename, &mut parser.next_id)?));
+            }
+            else { bases.push(parse_expr(grp, filename, &mut parser.next_id)?); }
         }
         idx = close_p + 1;
     }
@@ -57,7 +67,7 @@ fn parse_class_header(
         let t = &header[idx];
         return Err(vec![Diagnostic::error(filename, t.span.line, t.span.col, "TY001", "Unexpected token in class header")]);
     }
-    Ok((name, type_params, bases, inline.to_vec()))
+    Ok((name, type_params, bases, keywords, inline.to_vec()))
 }
 
 fn parse_class_body(

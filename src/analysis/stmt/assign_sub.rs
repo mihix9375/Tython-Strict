@@ -64,7 +64,8 @@ pub(super) fn check_assign_subscript(
         return;
     }
     let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { check_expr(val_expr, ctx, None); return; };
-    let SubscriptSlice::Index(idx_expr) = slice else { check_expr(val_expr, ctx, None); ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
+    if let SubscriptSlice::Slice { lower, upper, step } = slice { let vt = check_expr(val_expr, ctx, None); crate::analysis::stmt::assign_union::check_slice_assign(&cont_t, lower.as_deref(), upper.as_deref(), step.as_deref(), &vt, target, val_expr, stmt_span, ctx); return; }
+    let SubscriptSlice::Index(idx_expr) = slice else { unreachable!(); };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
     let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);

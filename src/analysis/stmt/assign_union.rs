@@ -45,10 +45,7 @@ pub(crate) fn dedup_diags_since(mark: usize, ctx: &mut CheckContext)
 {
     if ctx.diagnostics.len() <= mark { return; }
     let tail = ctx.diagnostics.split_off(mark);
-    for d in tail
-    {
-        if !ctx.diagnostics[mark..].contains(&d) { ctx.diagnostics.push(d); }
-    }
+    for d in tail { if !ctx.diagnostics[mark..].contains(&d) { ctx.diagnostics.push(d); } }
 }
 
 /// Validate attribute/property write (or augmented write) against every concrete target variant.
@@ -168,4 +165,33 @@ pub(super) fn check_union_subscript_write(
         record_dict_key(container, idx_expr, ctx);
     }
     dedup_diags_since(mark, ctx);
+}
+
+/// Validate slice assignment `xs[a:b] = rhs` for `list` and custom classes (`#281`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_slice_assign(
+    cont_t: &TType, lower: Option<&Expr>, upper: Option<&Expr>, step: Option<&Expr>,
+    vt: &TType, target: &Expr, val_expr: &Expr, stmt_span: Span, ctx: &mut CheckContext,
+)
+{
+    let bt = crate::types::typesys::make_union(vec![TType::int(), TType::none()]);
+    for p in [lower, upper, step].into_iter().flatten()
+    {
+        let pt = check_expr(p, ctx, Some(&bt));
+        if !is_assignable(&pt, &bt, &ctx.type_env) { ctx.expr_error(p, "TY204", "Slice bound must be int or None"); }
+    }
+    match cont_t
+    {
+        TType::List(elem) =>
+        {
+            let rhs_e = crate::analysis::expr::builtins_call::iter_elem_type(vt, val_expr, ctx);
+            if !is_assignable(&rhs_e, elem, &ctx.type_env) { ctx.expr_error(val_expr, "TY204", format!("Slice expects iterable of '{}', got '{}'", format_type(elem), format_type(&rhs_e))); }
+        }
+        TType::Class(_) | TType::Interface(_) =>
+        {
+            if !check_setitem_dunder(cont_t, &crate::analysis::builtins_types::slice_class_type(), vt, target, ctx)
+            { ctx.span_error(stmt_span, "TY204", format!("Type '{}' is immutable", format_type(cont_t))); }
+        }
+        _ => ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"),
+    }
 }

@@ -130,7 +130,7 @@ fn bind_module_body(module: &ModuleNode, filename: &str, loader: &mut ModuleLoad
                 type_env.insert(name.clone(), iface.clone());
                 scopes.define(root_scope, Symbol::new(name, iface, SymbolKind::Interface, line, col, *is_private));
             }
-            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private } =>
+            StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private, .. } =>
             {
                 let cls_t = resolve_class_full(name, type_params, bases, fields, methods, body, decorators, &type_env, &mut diagnostics, filename, stmt.span, Some(&dc_aliases));
                 let def_id = cls_t.def_id.clone();

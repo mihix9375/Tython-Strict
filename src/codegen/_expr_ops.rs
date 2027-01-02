@@ -70,7 +70,12 @@ pub(super) fn emit_subscript(value: &Expr, slice: &SubscriptSlice) -> String
     let base = emit_prec(value, 16);
     match slice
     {
-        SubscriptSlice::Index(idx) => format!("{base}[{}]", emit_expr(idx)),
+        SubscriptSlice::Index(idx) => match &idx.kind
+        {
+            ExprKind::Tuple(xs) if xs.iter().any(|x| matches!(&x.kind, ExprKind::Slice { .. })) =>
+                format!("{base}[{}]", xs.iter().map(emit_expr).collect::<Vec<_>>().join(", ")),
+            _ => format!("{base}[{}]", emit_expr(idx)),
+        },
         SubscriptSlice::Slice { lower, upper, step } =>
         {
             let lo = lower.as_deref().map(emit_expr).unwrap_or_default();

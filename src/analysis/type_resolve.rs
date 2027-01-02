@@ -18,7 +18,9 @@ fn lookup_primitive(name: &str) -> Option<TType>
 {
     match name
     {
-        "int" => Some(TType::int()), "float" => Some(TType::float()), "str" => Some(TType::str()),
+        "int" => Some(TType::int()), "float" => Some(TType::float()), "complex" => Some(TType::complex()), "str" => Some(TType::str()),
+        "slice" => Some(crate::analysis::builtins_types::slice_class_type()),
+        "EllipsisType" | "types.EllipsisType" => Some(crate::analysis::builtins_types::ellipsis_class_type()),
         "bool" => Some(TType::bool()), "bytes" => Some(TType::bytes()), "None" => Some(TType::none()),
         "range" => Some(TType::Range), "unknown" => Some(TType::Unknown), "object" => Some(TType::TypeRef("object".to_string())),
         "never" | "Never" | "typing.Never" | "NoReturn" | "typing.NoReturn" => Some(TType::Never),
@@ -43,6 +45,7 @@ pub fn resolve_type_node(
     match node
     {
         TypeNode::Literal { value, .. } => TType::Literal(value.clone()),
+        TypeNode::Annotated { inner, .. } => resolve_type_node(inner, type_env, diagnostics, filename, type_params, alias_name),
         TypeNode::Ellipsis { span, .. } => { err(diagnostics, filename, *span, "Unexpected '...' in type".into()); TType::Error }
         TypeNode::EmptyTuple { .. } => TType::Tuple { elems: Vec::new(), variadic: false },
         TypeNode::Union { members, .. } => make_union(resolve_list(members, type_env, diagnostics, filename, type_params)),
@@ -112,19 +115,12 @@ fn resolve_named(
     {
         if args.len() != 2 { err(diagnostics, filename, span, format!("{name} requires exactly 2 type arguments")); return TType::Error; }
         let (k, v) = (resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None), resolve_type_node(&args[1], type_env, diagnostics, filename, type_params, None));
-        if matches!(name, "dict" | "typing.Dict")
-        {
-            if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); }
-            return TType::Dict(Box::new(k), Box::new(v));
-        }
+        if matches!(name, "dict" | "typing.Dict") { if !is_hashable(&k, type_env) { diagnostics.push(Diagnostic::error_span(filename, span, "TY204", format!("Dict key type '{}' is not hashable", format_type(&k)))); } return TType::Dict(Box::new(k), Box::new(v)); }
         return TType::Mapping(Box::new((k, v)));
     }
     if matches!(name, "tuple" | "typing.Tuple")
     {
-        if args.len() == 2 && matches!(args[1], TypeNode::Ellipsis { .. })
-        {
-            return TType::Tuple { elems: vec![resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None)], variadic: true };
-        }
+        if args.len() == 2 && matches!(args[1], TypeNode::Ellipsis { .. }) { return TType::Tuple { elems: vec![resolve_type_node(&args[0], type_env, diagnostics, filename, type_params, None)], variadic: true }; }
         return TType::Tuple { elems: resolve_list(args, type_env, diagnostics, filename, type_params), variadic: false };
     }
     if matches!(name, "Union" | "typing.Union")
@@ -156,6 +152,11 @@ fn resolve_named(
     if name.contains('.')
     {
         if let Some(mod_t) = resolve_module_type(name, args, span, type_env, diagnostics, filename, type_params) { return mod_t; }
+        if let Some(nested) = crate::analysis::decls::init_fields::lookup_nested_class_in_env(name, type_env)
+        {
+            let r_args = if !args.is_empty() { resolve_list(args, type_env, diagnostics, filename, type_params) } else { Vec::new() };
+            return if !r_args.is_empty() { instantiate_generic(&nested, &r_args, diagnostics, filename, name, span) } else { nested };
+        }
     }
     err(diagnostics, filename, span, format!("Unknown type '{name}'"));
     TType::Error

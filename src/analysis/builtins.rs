@@ -31,7 +31,8 @@ pub const EXCEPTION_NAMES: &[&str] = &[
     "UnicodeEncodeError", "OSError", "FileNotFoundError", "PermissionError",
     "TimeoutError", "ImportError", "ModuleNotFoundError", "AssertionError",
     "StopIteration", "EOFError", "MemoryError", "SyntaxError", "IndentationError",
-    "KeyboardInterrupt", "SystemExit", "Warning", "DeprecationWarning", "UserWarning",
+    "SyntaxError", "IndentationError", "KeyboardInterrupt", "SystemExit", "Warning", "DeprecationWarning", "UserWarning",
+    "BaseExceptionGroup", "ExceptionGroup",
 ];
 
 fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamType::new(name, ty, has_default) }
@@ -47,7 +48,8 @@ fn exception_parent(name: &str) -> Option<&'static str>
     match name
     {
         "BaseException" => None,
-        "KeyboardInterrupt" | "SystemExit" | "Exception" => Some("BaseException"),
+        "KeyboardInterrupt" | "SystemExit" | "Exception" | "BaseExceptionGroup" => Some("BaseException"),
+        "ExceptionGroup" => Some("BaseExceptionGroup"),
         "OverflowError" | "ZeroDivisionError" | "FloatingPointError" => Some("ArithmeticError"),
         "IndexError" | "KeyError" => Some("LookupError"),
         "UnboundLocalError" => Some("NameError"),
@@ -90,6 +92,9 @@ pub fn lookup_builtin_value(name: &str) -> Option<TType>
     {
         "True" | "False" => TType::bool(),
         "None" => TType::none(),
+        "Ellipsis" => crate::analysis::builtins_types::ellipsis_class_type(),
+        "slice" => TType::Type(Box::new(crate::analysis::builtins_types::slice_class_type())),
+        "complex" => fn_t(vec![p("real", make_union(vec![TType::complex(), TType::str()]), true), p("imag", TType::float(), true)], TType::complex()),
         "__name__" | "__file__" => TType::str(),
         "__package__" | "__doc__" => make_union(vec![TType::str(), TType::none()]),
         "abs" => fn_t(vec![p("x", TType::float(), false)], TType::float()),
@@ -134,8 +139,9 @@ pub fn resolve_type_expr(expr: &Expr, ctx: &CheckContext) -> Option<TType>
         }
         ExprKind::Name(id) => match id.as_str()
         {
-            "int" => Some(TType::int()), "float" => Some(TType::float()), "str" => Some(TType::str()),
+            "int" => Some(TType::int()), "float" => Some(TType::float()), "complex" => Some(TType::complex()), "str" => Some(TType::str()),
             "bool" => Some(TType::bool()), "bytes" => Some(TType::bytes()), "object" => Some(TType::Unknown),
+            "slice" => Some(crate::analysis::builtins_types::slice_class_type()),
             "list" => Some(TType::List(Box::new(TType::Unknown))),
             "set" => Some(TType::Set(Box::new(TType::Unknown))),
             "dict" => Some(TType::Dict(Box::new(TType::Unknown), Box::new(TType::Unknown))),
@@ -173,19 +179,9 @@ fn unwrap_class_runtime(ty: &TType, env: &TypeEnv) -> Option<TType>
 
 fn resolve_named_runtime_type(id: &str, ctx: &CheckContext) -> Option<TType>
 {
-    if let Some(sym) = ctx.scopes.lookup(ctx.scope, id)
-    {
-        if matches!(sym.kind, SymbolKind::TypeAlias | SymbolKind::Interface) { return None; }
-        return unwrap_class_runtime(&sym.ty, &ctx.type_env);
-    }
-    if let Some(t) = ctx.type_env.get(id)
-    {
-        let res = resolve_type(t, &ctx.type_env);
-        if matches!(res, TType::Class(_)) || crate::types::_union_base::is_class_union(&res, &ctx.type_env) { return Some(res); }
-        return None;
-    }
-    if EXCEPTION_NAMES.contains(&id) { return Some(exception_class_type(id)); }
-    None
+    if let Some(sym) = ctx.scopes.lookup(ctx.scope, id) { return if matches!(sym.kind, SymbolKind::TypeAlias | SymbolKind::Interface) { None } else { unwrap_class_runtime(&sym.ty, &ctx.type_env) }; }
+    if let Some(t) = ctx.type_env.get(id) { let res = resolve_type(t, &ctx.type_env); return (matches!(res, TType::Class(_)) || crate::types::_union_base::is_class_union(&res, &ctx.type_env)).then_some(res); }
+    EXCEPTION_NAMES.contains(&id).then(|| exception_class_type(id))
 }
 
 /// Strip leading `'self'` or `'cls'` parameter from a bound method signature.

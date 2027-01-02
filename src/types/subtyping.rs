@@ -120,7 +120,9 @@ fn is_assignable_body(src: &TType, dst: &TType, env: &TypeEnv, visited: &mut Vis
         (TType::TypeVar { bound: Some(b), .. }, _) => is_assignable_inner(b, dst, env, visited),
         (TType::Literal(sv), TType::Literal(dv)) => sv == dv,
         (TType::Literal(sv), _) => is_assignable_inner(&literal_primitive(sv), dst, env, visited),
-        (TType::Primitive(sp), TType::Primitive(dp)) => sp == dp || (*sp == Primitive::Int && *dp == Primitive::Float),
+        (TType::Primitive(sp), TType::Primitive(dp)) => sp == dp
+            || (*sp == Primitive::Int && matches!(*dp, Primitive::Float | Primitive::Complex))
+            || (*sp == Primitive::Float && *dp == Primitive::Complex),
         (TType::List(se), TType::List(de)) | (TType::Set(se), TType::Set(de)) => mutable_container_assignable(se, de, env, visited),
         (TType::Dict(sk, sv), TType::Dict(dk, dv)) =>
         {

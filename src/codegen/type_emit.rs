@@ -119,16 +119,16 @@ impl<'a> TypeEmitContext<'a>
             TypeNode::Callable { params, ret, .. } =>
             {
                 self.needed_abc.insert("Callable".into());
-                let args_str = if params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. })
-                {
-                    "...".to_string()
-                }
-                else
-                {
-                    let ps: Vec<String> = params.iter().map(|p| self.emit_type_node(p)).collect();
-                    format!("[{}]", ps.join(", "))
-                };
+                let args_str = if params.len() == 1 && matches!(params[0], TypeNode::Ellipsis { .. }) { "...".to_string() }
+                else { let ps: Vec<String> = params.iter().map(|p| self.emit_type_node(p)).collect(); format!("[{}]", ps.join(", ")) };
                 format!("{}[{args_str}, {}]", self.abc_sym("Callable"), self.emit_type_node(ret))
+            }
+            TypeNode::Annotated { inner, meta, .. } =>
+            {
+                self.needed_typing.insert("Annotated".into());
+                let mut parts = vec![self.emit_type_node(inner)];
+                parts.extend(meta.iter().map(crate::codegen::expr_emit::emit_expr));
+                format!("{}[{}]", self.typing_sym("Annotated"), parts.join(", "))
             }
             TypeNode::Named { name, args, .. } => self.emit_named(name, args),
         }

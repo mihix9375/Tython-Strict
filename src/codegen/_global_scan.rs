@@ -114,6 +114,8 @@ impl ScopeScan
                 self.hard_locals.insert(name.clone());
                 if let Some(v) = value { scan_expr(self, v); }
             }
+            StmtKind::VarUnpack { target, value, .. } => { scan_target(self, target, true); scan_expr(self, value); }
+            StmtKind::AnnAssign { target, value, .. } => { scan_target(self, target, false); if let Some(v) = value { scan_expr(self, v); } }
             StmtKind::Assign { target, value, .. } => { scan_target(self, target, false); scan_expr(self, value); }
             StmtKind::AssignChain { targets, value } =>
             {

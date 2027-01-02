@@ -6,7 +6,7 @@ fn is_expr_leaf(kind: &ExprKind) -> bool
 {
     matches!(
         kind,
-        ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_)
+        ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Complex(_) | ExprKind::Str(_)
             | ExprKind::RawPyStr(_) | ExprKind::Bytes(_) | ExprKind::NoneLit | ExprKind::Ellipsis
             | ExprKind::Name(_)
     )
@@ -26,7 +26,7 @@ fn push_expr_children(kind: ExprKind, exprs: &mut Vec<Expr>)
 {
     match kind
     {
-        ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_)
+        ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Complex(_) | ExprKind::Str(_)
         | ExprKind::RawPyStr(_) | ExprKind::Bytes(_) | ExprKind::NoneLit | ExprKind::Ellipsis
         | ExprKind::Name(_) => {}
         ExprKind::FString { parts } =>
@@ -61,6 +61,12 @@ fn push_expr_children(kind: ExprKind, exprs: &mut Vec<Expr>)
                     if let Some(e) = step { exprs.push(*e); }
                 }
             }
+        }
+        ExprKind::Slice { lower, upper, step } =>
+        {
+            if let Some(e) = lower { exprs.push(*e); }
+            if let Some(e) = upper { exprs.push(*e); }
+            if let Some(e) = step { exprs.push(*e); }
         }
         ExprKind::Call { func, args, keywords } =>
         {

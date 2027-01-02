@@ -86,6 +86,7 @@ pub(super) fn analyze_block(
         match &stmt.kind
         {
             StmtKind::Assign { target, op: None, .. } => collect_self_assigned(target, self_name, &mut st.assigned),
+            StmtKind::AnnAssign { target, value: Some(_), .. } => collect_self_assigned(target, self_name, &mut st.assigned),
             StmtKind::AssignChain { targets, .. } => for t in targets { collect_self_assigned(t, self_name, &mut st.assigned); },
             StmtKind::ExprStmt(e) =>
             {

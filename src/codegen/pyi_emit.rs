@@ -94,9 +94,26 @@ fn emit_stub_stmt(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_c
             let ann = ctx.format_var_annotation(stmt.id, *kind, type_ann.as_ref());
             vec![format!("{indent}{name}: {ann}")]
         }
+        StmtKind::VarUnpack { kind, target, is_private, .. } if !*is_private =>
+        {
+            let mut out = Vec::new();
+            emit_unpack_stub(target, *kind, indent, ctx, &mut out);
+            out
+        }
         StmtKind::FuncDef { .. } => emit_stub_func(stmt, ctx, indent, in_class),
         StmtKind::ClassDef { .. } => emit_stub_class(stmt, ctx, indent),
         _ => Vec::new(),
+    }
+}
+
+fn emit_unpack_stub(tgt: &crate::syntax::ast::Expr, kind: crate::syntax::ast::VarKind, indent: &str, ctx: &mut TypeEmitContext<'_>, out: &mut Vec<String>)
+{
+    match &tgt.kind
+    {
+        crate::syntax::ast::ExprKind::Name(n) => { let ann = ctx.format_var_annotation(tgt.id, kind, None); out.push(format!("{indent}{n}: {ann}")); }
+        crate::syntax::ast::ExprKind::Tuple(es) | crate::syntax::ast::ExprKind::List(es) => for e in es { emit_unpack_stub(e, kind, indent, ctx, out); },
+        crate::syntax::ast::ExprKind::Starred(i) => emit_unpack_stub(i, kind, indent, ctx, out),
+        _ => {}
     }
 }
 
@@ -116,16 +133,16 @@ fn emit_stub_func(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str, in_c
 
 fn emit_stub_class(stmt: &Stmt, ctx: &mut TypeEmitContext<'_>, indent: &str) -> Vec<String>
 {
-    let StmtKind::ClassDef { name, type_params, bases, fields, body, decorators, .. } = &stmt.kind
-    else { return Vec::new(); };
-    let mut lines: Vec<String> = decorators.iter()
-        .map(|d| format!("{indent}@{}", format_decorator(d, ctx))).collect();
+    let StmtKind::ClassDef { name, type_params, bases, keywords, fields, body, decorators, .. } = &stmt.kind else { return Vec::new(); };
+    let mut lines: Vec<String> = decorators.iter().map(|d| format!("{indent}@{}", format_decorator(d, ctx))).collect();
     let tp = if type_params.is_empty() { String::new() } else { format!("[{}]", type_params.join(", ")) };
-    let bs = if bases.is_empty() { String::new() }
-    else { format!("({})", bases.iter().map(crate::codegen::expr_emit::emit_expr).collect::<Vec<_>>().join(", ")) };
+    let mut bp: Vec<String> = bases.iter().map(crate::codegen::expr_emit::emit_expr).collect();
+    for (kw, v) in keywords { bp.push(match kw { Some(k) => format!("{k}={}", crate::codegen::expr_emit::emit_expr(v)), None => format!("**{}", crate::codegen::expr_emit::emit_expr(v)) }); }
+    let bs = if bp.is_empty() { String::new() } else { format!("({})", bp.join(", ")) };
     lines.push(format!("{indent}class {name}{tp}{bs}:"));
     let body_indent = format!("{indent}    ");
     let mut inner: Vec<String> = Vec::new();
+    for s in body { if matches!(&s.kind, StmtKind::ClassDef { is_private: false, .. }) { inner.extend(emit_stub_class(s, ctx, &body_indent)); } }
     for s in body
     {
         if let StmtKind::VarDecl { kind, name: vn, type_ann, is_private: false, .. } = &s.kind

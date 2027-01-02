@@ -95,6 +95,7 @@ fn emit_raw(expr: &Expr) -> String
         ExprKind::Bool(b) => if *b { "True".into() } else { "False".into() },
         ExprKind::Int(n) => n.clone(),
         ExprKind::Float(f) => emit_float(*f),
+        ExprKind::Complex(f) => format!("{}j", emit_float(*f)),
         ExprKind::Str(s) => py_repr_str(s),
         ExprKind::RawPyStr(raw) => raw.clone(),
         ExprKind::Bytes(b) => py_repr_bytes(b),
@@ -132,6 +133,12 @@ fn emit_raw(expr: &Expr) -> String
             format!("{recv}.{attr}")
         }
         ExprKind::Subscript { value, slice } => emit_subscript(value, slice),
+        ExprKind::Slice { lower, upper, step } =>
+        {
+            let lo = lower.as_deref().map(emit_expr).unwrap_or_default();
+            let hi = upper.as_deref().map(emit_expr).unwrap_or_default();
+            if let Some(st) = step { format!("{lo}:{hi}:{}", emit_expr(st)) } else { format!("{lo}:{hi}") }
+        }
         ExprKind::Call { func, args, keywords } => emit_call(func, args, keywords),
         ExprKind::List(xs) => format!("[{}]", join_exprs(xs)),
         ExprKind::Set(xs) => if xs.is_empty() { "set()".into() } else { format!("{{{}}}", join_exprs(xs)) },
@@ -175,20 +182,14 @@ fn join_exprs(xs: &[Expr]) -> String
 
 fn emit_lambda_params(params: &[ParamNode]) -> String
 {
-    let mut parts = Vec::new();
-    let (mut saw_posonly, mut saw_sep) = (false, false);
+    let (mut parts, mut saw_posonly, mut saw_sep) = (Vec::new(), false, false);
     for p in params
     {
         if p.kind == ParamKind::PosOnly { saw_posonly = true; }
         else if saw_posonly { parts.push("/".to_string()); saw_posonly = false; }
         if p.kind == ParamKind::KwOnly && !saw_sep { parts.push("*".to_string()); saw_sep = true; }
         else if p.kind == ParamKind::VarArgs { saw_sep = true; }
-        let mut s = match p.kind
-        {
-            ParamKind::VarArgs => format!("*{}", p.name),
-            ParamKind::KwArgs => format!("**{}", p.name),
-            _ => p.name.clone(),
-        };
+        let mut s = match p.kind { ParamKind::VarArgs => format!("*{}", p.name), ParamKind::KwArgs => format!("**{}", p.name), _ => p.name.clone() };
         if let Some(def) = &p.default { s.push_str(&format!("={}", emit_expr(def))); }
         parts.push(s);
     }

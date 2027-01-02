@@ -2,7 +2,7 @@
 
 use crate::diagnostics::Diagnostic;
 use crate::syntax::_tok_cursor::TokCursor;
-use crate::syntax::_type_sub::{parse_callable, parse_dict_field, parse_literal_args};
+use crate::syntax::_type_sub::{parse_annotated, parse_callable, parse_dict_field, parse_literal_args};
 use crate::syntax::ast::{NodeId, TypeNode};
 use crate::syntax::lexer::tokenize;
 use crate::syntax::token::{Token, TokenKind};
@@ -61,6 +61,13 @@ fn parse_atom(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
 {
     let tok = c.peek()?;
     if matches!(tok.kind, TokenKind::Ident(_)) { return parse_named(c); }
+    if let TokenKind::Str { value, is_fstring: false, .. } = &tok.kind
+    {
+        let (src, sp) = (value.clone(), tok.span);
+        c.advance()?;
+        let raw = tokenize(&src, c.filename).map_err(|mut ds| { for d in &mut ds { d.line = sp.line; d.col = sp.col; d.end_line = sp.end_line; d.end_col = sp.end_col; } ds })?;
+        return parse_type_tokens(&raw, c.filename, c.next_id).map_err(|mut ds| { for d in &mut ds { d.line = sp.line; d.col = sp.col; d.end_line = sp.end_line; d.end_col = sp.end_col; } ds });
+    }
     if tok.is_op("{")
     {
         let open_span = c.advance()?.span;
@@ -110,6 +117,10 @@ fn parse_named(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>>
     let open_span = c.prev_span();
     let mut g = c.guard_depth(open_span)?;
     if name == "Literal" || name == "typing.Literal" { return parse_literal_args(&mut g, start_span); }
+    if matches!(name.as_str(), "Annotated" | "typing.Annotated" | "typing_extensions.Annotated")
+    {
+        return parse_annotated(&mut g, start_span);
+    }
     if matches!(name.as_str(), "Callable" | "typing.Callable" | "collections.abc.Callable")
     {
         return parse_callable(&mut g, start_span);

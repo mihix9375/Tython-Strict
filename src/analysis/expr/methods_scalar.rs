@@ -42,6 +42,19 @@ pub(crate) fn float_method(attr: &str) -> Option<TType>
     }
 }
 
+/// Built-in methods available on `complex` instances.
+pub(crate) fn complex_method(attr: &str) -> Option<TType>
+{
+    match attr
+    {
+        "real" | "imag" => Some(TType::float()),
+        "conjugate" | "__pos__" | "__neg__" => Some(fn_t(vec![], TType::complex())),
+        "__abs__" => Some(fn_t(vec![], TType::float())),
+        "__str__" | "__repr__" => Some(fn_t(vec![], TType::str())),
+        _ => None,
+    }
+}
+
 /// Built-in methods available on `str` instances.
 pub(crate) fn str_method(attr: &str) -> Option<TType>
 {
@@ -88,7 +101,7 @@ pub(crate) fn unbound_builtin_method(type_name: &str, attr: &str) -> Option<TTyp
 {
     let (recv, tps) = match type_name
     {
-        "int" => (TType::int(), vec![]), "float" => (TType::float(), vec![]), "bool" => (TType::bool(), vec![]),
+        "int" => (TType::int(), vec![]), "float" => (TType::float(), vec![]), "complex" => (TType::complex(), vec![]), "bool" => (TType::bool(), vec![]),
         "str" => (TType::str(), vec![]), "bytes" => (TType::bytes(), vec![]),
         "list" => (TType::List(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),
         "set" => (TType::Set(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),

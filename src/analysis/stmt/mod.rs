@@ -6,6 +6,7 @@ pub(crate) mod assign_union;
 pub(crate) mod ctrl;
 pub(crate) mod ctrl_hoist;
 pub(crate) mod try_with;
+pub(crate) mod var_unpack;
 
 use std::collections::BTreeSet;
 
@@ -46,6 +47,8 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
     match &stmt.kind
     {
         StmtKind::VarDecl { .. } => check_var_decl(stmt, ctx),
+        StmtKind::VarUnpack { .. } => crate::analysis::stmt::var_unpack::check_var_unpack(stmt, ctx),
+        StmtKind::AnnAssign { .. } => crate::analysis::stmt::var_unpack::check_ann_assign(stmt, ctx),
         StmtKind::Assign { .. } => check_assign(stmt, ctx),
         StmtKind::AssignChain { targets, value } => check_assign_chain(targets, value, stmt.span, ctx),
         StmtKind::Return { value } => check_return(value.as_ref(), stmt, ctx),
@@ -76,7 +79,7 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             check_func_header(stmt, ctx, None, &[]);
             check_func_body(stmt, ctx, loader, None, &[]);
         }
-        StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private } =>
+        StmtKind::ClassDef { name, type_params, bases, fields, methods, body, decorators, is_private, .. } =>
         {
             let mut need_bases = true;
             if ctx.scopes.lookup_local(ctx.scope, name).is_none()
@@ -123,17 +126,8 @@ pub fn check_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut ModuleLoader
             if !ctx.in_func { for (n, al) in names { if n != "*" { ctx.runtime_defined.insert(al.clone().unwrap_or_else(|| n.clone())); } } }
         }
         StmtKind::Pass => {}
-        StmtKind::Break =>
-        {
-            if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'break' outside loop"); }
-            else
-            {
-                let snap = crate::analysis::flow::save_flow(ctx);
-                if let Some(frame) = ctx.loop_frames.last_mut() { frame.break_flows.push(snap); }
-            }
-        }
-        StmtKind::Continue => if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'continue' outside loop"); }
-            else if let Some(frame) = ctx.loop_frames.last_mut() { frame.continue_unassigned.extend(ctx.flow.unassigned.iter().cloned()); },
+        StmtKind::Break => { if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'break' outside loop"); } else { let snap = crate::analysis::flow::save_flow(ctx); if let Some(frame) = ctx.loop_frames.last_mut() { frame.break_flows.push(snap); } } }
+        StmtKind::Continue => if ctx.loop_depth == 0 { ctx.span_error(stmt.span, "TY204", "'continue' outside loop"); } else if let Some(frame) = ctx.loop_frames.last_mut() { frame.continue_unassigned.extend(ctx.flow.unassigned.iter().cloned()); },
     }
 }
 
