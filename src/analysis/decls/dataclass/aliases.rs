@@ -88,7 +88,7 @@ pub(crate) fn is_dc_dec(dec: &Expr, aliases: &DcAliases) -> bool
     }
 }
 
-pub(super) fn has_dc_flag(decs: &[Expr], aliases: &DcAliases, flag: &str) -> bool
+pub(crate) fn has_dc_flag(decs: &[Expr], aliases: &DcAliases, flag: &str) -> bool
 {
     decs.iter().any(|d|
     {

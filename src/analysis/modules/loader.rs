@@ -8,7 +8,7 @@ use crate::analysis::modules::fs_resolve::{
     bind_typy_fallback, collect_extra_search_roots, find_module_file, find_site_pkg_file,
 };
 pub use crate::analysis::modules::fs_resolve::real_file_path;
-use crate::analysis::modules::pyi::load_pyi_symbols;
+use crate::analysis::modules::pyi::load_pyi_symbols_with_loader;
 use crate::analysis::modules::stdlib::lookup_stdlib_module;
 use crate::analysis::modules::untyped_probe::child_pkg_depth;
 use crate::analysis::scope::Symbol;
@@ -174,9 +174,11 @@ impl ModuleLoader
         exports
     }
 
-    fn load_pyi(&self, resolved: &Path, mod_name: String) -> ModuleExports
+    fn load_pyi(&mut self, resolved: &Path, mod_name: String) -> ModuleExports
     {
-        let (symbols, type_env, diagnostics) = load_pyi_symbols(resolved);
+        self.loading.insert(resolved.to_path_buf());
+        let (symbols, type_env, diagnostics) = load_pyi_symbols_with_loader(resolved, self);
+        self.loading.remove(resolved);
         ModuleExports { name: mod_name, symbols, type_env, private_names: BTreeSet::new(), source_path: resolved.to_path_buf(), kind: ModuleKind::Pyi, diagnostics }
     }
 }
