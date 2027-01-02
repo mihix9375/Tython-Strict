@@ -45,9 +45,16 @@ fn issue_294_pyi_imports_nested_dataclass_exc_cond_and_final()
     assert!(ok_cv.diagnostics.is_empty(), "{:?}", ok_cv.diagnostics);
 
     proj.file("pf.py", "def g():\n    return 1\n");
-    proj.file("pf.pyi", "import sys\nif sys.platform.startswith('linux'):\n    def g() -> str: ...\nelse:\n    def g() -> int: ...\n");
+    proj.file("pf.pyi", "import sys\nif sys.platform.startswith('nonexistent_os'):\n    def g() -> str: ...\nelse:\n    def g() -> int: ...\n");
+    let ok_pf = proj.check_src("pf_ok.typy", "from pf import g\nprint(g() + 1)\n");
+    assert!(ok_pf.diagnostics.is_empty(), "{:?}", ok_pf.diagnostics);
     let bad_pf = proj.check_src("pf_bad.typy", "from pf import g\nprint(g().upper())\n");
-    assert!(!bad_pf.diagnostics.is_empty(), "expected union/mismatch error for platform branch");
+    assert!(!bad_pf.diagnostics.is_empty(), "expected mismatch error for platform branch");
+
+    proj.file("uk.py", "def h():\n    return 1\n");
+    proj.file("uk.pyi", "UNKNOWN_FLAG: bool\nif UNKNOWN_FLAG:\n    def h() -> str: ...\nelse:\n    def h() -> int: ...\n");
+    let bad_uk = proj.check_src("uk_bad.typy", "from uk import h\nprint(h().upper())\n");
+    assert!(!bad_uk.diagnostics.is_empty(), "expected union/mismatch error for unknown branch");
 
     proj.file("fnm.py", "X = 1\n");
     proj.file("fnm.pyi", "from typing import Final\nX: Final = 1\n");
