@@ -179,7 +179,10 @@ pub fn collect_members_c3(ty: &TType, env: &TypeEnv, include_self: bool, include
 /// Return `(owner_def_id, owner_display_name)` if closest definition of `member` in C3 MRO is private.
 pub fn find_private_owner_c3(ty: &TType, member: &str, env: &TypeEnv, include_self: bool) -> Option<(String, String)>
 {
-    for node in c3_mro_nodes(ty, env, include_self)
+    let res = resolve_type(ty, env);
+    if let TType::Union(ms) = &res { return ms.iter().find_map(|m| find_private_owner_c3(m, member, env, include_self)); }
+    if let TType::Class(c) = &res { if let Some(vars) = crate::types::_union_base::expand_union_base_classes(c, env) { return vars.iter().find_map(|v| find_private_owner_c3(&TType::Class(v.clone()), member, env, include_self)); } }
+    for node in c3_mro_nodes(&res, env, include_self)
     {
         if let TType::Class(c) = node
         {

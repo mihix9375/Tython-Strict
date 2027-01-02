@@ -26,6 +26,7 @@ pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, Func
         bases: Vec::new(), base_types: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         is_dataclass: false, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true,
+        abstract_methods: BTreeSet::new(),
     }
 }
 

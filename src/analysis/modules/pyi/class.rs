@@ -60,11 +60,12 @@ pub(super) fn resolve_pyi_class(
     }
     let attrs = extract_fields(fields, body, type_env, &tp_set, &self_ref, false);
     let (mut resolved_methods, mut properties) = (Vec::new(), Vec::<PropertySpec>::new());
-    let (mut static_methods, mut class_methods) = (BTreeSet::new(), BTreeSet::new());
+    let (mut static_methods, mut class_methods, mut abstract_methods) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in methods
     {
         let StmtKind::FuncDef { name: mn, type_params: mtp, params, ret, decorators: md, is_async, .. } = &m.kind else { continue; };
         let (is_st, is_cl) = (has_dec_name(md, "staticmethod"), has_dec_name(md, "classmethod"));
+        if has_dec_name(md, "abstractmethod") { abstract_methods.insert(mn.clone()); }
         let fn_t = resolve_pyi_func(mn, mtp, params, ret.as_ref(), *is_async, is_st, is_cl, type_env, &tp_set, Some(&self_ref));
         if has_dec_name(md, "property")
         {
@@ -100,7 +101,7 @@ pub(super) fn resolve_pyi_class(
         {
             def_id, name: name.to_string(), attrs, methods: resolved_methods, bases: kept, base_types,
             type_params: eff_tp, type_args: Vec::new(), private_methods: BTreeSet::new(), properties, static_methods,
-            class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true,
+            class_methods, is_frozen: false, is_dataclass: is_dc, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true, abstract_methods,
         }),
         SymbolKind::Class,
     )

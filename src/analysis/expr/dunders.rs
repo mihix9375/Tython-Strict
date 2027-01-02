@@ -68,6 +68,7 @@ pub(crate) fn invoke_dunder(
 ) -> Option<TType>
 {
     let res = resolve_type(recv, &ctx.type_env);
+    if let TType::Class(c) = &res { if let Some(vars) = crate::types::_union_base::expand_union_base_classes(c, &ctx.type_env) { let mark = ctx.diagnostics.len(); let rets: Option<Vec<TType>> = vars.into_iter().map(|v| invoke_dunder(&TType::Class(v), name, arg_ts, err_node, ctx)).collect(); crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return rets.map(crate::types::typesys::make_union); } }
     let m = lookup_dunder(&res, name, &ctx.type_env)?;
     if let TType::Class(_) = &res
     {
@@ -107,6 +108,7 @@ pub(crate) fn check_aug_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr, c
 pub(crate) fn check_binop_dunder(op: BinOp, lt: &TType, rt: &TType, expr: &Expr, ctx: &mut CheckContext) -> Option<TType>
 {
     let (fwd, rev) = binop_dunders(op)?;
+    if let TType::Class(c) = lt { if let Some(vars) = crate::types::_union_base::expand_union_base_classes(c, &ctx.type_env) { let mark = ctx.diagnostics.len(); let rets: Option<Vec<TType>> = vars.into_iter().map(|v| check_binop_dunder(op, &TType::Class(v), rt, expr, ctx)).collect(); crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return rets.map(crate::types::typesys::make_union); } }
     if let Some(m) = lookup_dunder(lt, fwd, &ctx.type_env)
     {
         crate::analysis::dep_order::check_member_order(lt, fwd, expr.span, ctx);

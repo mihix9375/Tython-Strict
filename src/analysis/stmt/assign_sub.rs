@@ -22,21 +22,16 @@ pub(crate) fn aug_binop(op: &str) -> Option<BinOp>
 {
     match op
     {
-        "+=" => Some(BinOp::Add), "-=" => Some(BinOp::Sub), "*=" => Some(BinOp::Mult),
-        "/=" => Some(BinOp::Div), "//=" => Some(BinOp::FloorDiv), "%=" => Some(BinOp::Mod),
-        "**=" => Some(BinOp::Pow), "&=" => Some(BinOp::BitAnd), "|=" => Some(BinOp::BitOr),
-        "^=" => Some(BinOp::BitXor), ">>=" => Some(BinOp::RShift), "<<=" => Some(BinOp::LShift),
-        "@=" => Some(BinOp::MatMult),
-        _ => None,
+        "+=" => Some(BinOp::Add), "-=" => Some(BinOp::Sub), "*=" => Some(BinOp::Mult), "/=" => Some(BinOp::Div),
+        "//=" => Some(BinOp::FloorDiv), "%=" => Some(BinOp::Mod), "**=" => Some(BinOp::Pow), "&=" => Some(BinOp::BitAnd),
+        "|=" => Some(BinOp::BitOr), "^=" => Some(BinOp::BitXor), ">>=" => Some(BinOp::RShift), "<<=" => Some(BinOp::LShift),
+        "@=" => Some(BinOp::MatMult), _ => None,
     }
 }
 
-fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
+pub(super) fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
 {
-    if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr))
-    {
-        ctx.flow.facts.record_dict_key(dname.clone(), canon);
-    }
+    if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr)) { ctx.flow.facts.record_dict_key(dname.clone(), canon); }
 }
 
 fn try_user_setitem(cont_t: &TType, idx_t: &TType, rhs_t: &TType, err_node: &Expr, stmt_span: Span, ctx: &mut CheckContext) -> bool
@@ -62,6 +57,8 @@ pub(super) fn check_assign_subscript(
         if matches!(cont_t, TType::Never) || crate::types::query::contains_unknown(&cont_t, &ctx.type_env) || crate::types::query::is_possibly_none(&cont_t) { return; }
         let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
         let idx_t = ctx.expr_types.get(&idx_expr.id).cloned().unwrap_or(TType::Unknown);
+        let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);
+        if ts.len() > 1 { crate::analysis::stmt::assign_union::check_union_subscript_write(&ts, target, container, slice, idx_expr, &idx_t, &val_t, val_expr, Some(op_s), stmt_span, ctx); return; }
         if try_user_setitem(&cont_t, &idx_t, &res_t, target, stmt_span, ctx) { return; }
         if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, None, stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, &res_t, &ev, val_expr, ctx); }
         return;
@@ -70,6 +67,8 @@ pub(super) fn check_assign_subscript(
     let SubscriptSlice::Index(idx_expr) = slice else { check_expr(val_expr, ctx, None); ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
+    let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);
+    if ts.len() > 1 { let vt = check_expr(val_expr, ctx, None); crate::analysis::stmt::assign_union::check_union_subscript_write(&ts, target, container, slice, idx_expr, &idx_t, &vt, val_expr, None, stmt_span, ctx); return; }
     if matches!(&cont_t, TType::Class(_) | TType::Interface(_)) { let vt = check_expr(val_expr, ctx, None); try_user_setitem(&cont_t, &idx_t, &vt, target, stmt_span, ctx); return; }
     let exp_v = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx);
     let vt = check_expr(val_expr, ctx, exp_v.as_ref());
@@ -86,6 +85,8 @@ pub(super) fn assign_subscript_val(
     let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
+    let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);
+    if ts.len() > 1 { crate::analysis::stmt::assign_union::check_union_subscript_write(&ts, val_span_expr, container, slice, idx_expr, &idx_t, val_t, val_span_expr, None, stmt_span, ctx); return; }
     if try_user_setitem(&cont_t, &idx_t, val_t, val_span_expr, stmt_span, ctx) { return; }
     if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, val_t, &ev, val_span_expr, ctx); }
 }
@@ -104,7 +105,7 @@ fn check_write_val(cont_t: &TType, container: &Expr, idx_expr: &Expr, vt: &TType
     }
 }
 
-fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<&TType>, stmt_span: Span, ctx: &mut CheckContext) -> Option<TType>
+pub(super) fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<&TType>, stmt_span: Span, ctx: &mut CheckContext) -> Option<TType>
 {
     match cont_t
     {

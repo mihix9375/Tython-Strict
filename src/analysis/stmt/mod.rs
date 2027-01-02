@@ -2,6 +2,7 @@
 
 pub(crate) mod assign;
 pub(crate) mod assign_sub;
+pub(crate) mod assign_union;
 pub(crate) mod ctrl;
 pub(crate) mod ctrl_hoist;
 pub(crate) mod try_with;
@@ -148,6 +149,7 @@ fn check_return(value: Option<&Expr>, stmt: &Stmt, ctx: &mut CheckContext)
 
 fn class_derives_base_exc(cls: &ClassType, env: &TypeEnv) -> bool
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, env) { return vars.iter().all(|v| class_derives_base_exc(v, env)); }
     if cls.name == "BaseException" || cls.name == "Exception" || EXCEPTION_NAMES.contains(&cls.name.as_str()) { return true; }
     for node in crate::types::mro::c3_mro_nodes(&TType::Class(cls.clone()), env, false)
     {
@@ -160,7 +162,7 @@ fn class_derives_base_exc(cls: &ClassType, env: &TypeEnv) -> bool
     cls.bases.iter().any(|bn| bn == "BaseException" || bn == "Exception" || EXCEPTION_NAMES.contains(&bn.as_str()))
 }
 
-fn derives_base_exception(ty: &TType, allow_none: bool, env: &TypeEnv) -> bool
+pub(crate) fn derives_base_exception(ty: &TType, allow_none: bool, env: &TypeEnv) -> bool
 {
     match resolve_type(ty, env)
     {

@@ -154,11 +154,12 @@ pub(crate) fn resolve_class_full(
         attrs.push(FieldSpec { name: f.name.clone(), ty: resolve_type_node(&f.type_ann, &cls_env, diags, filename, &tp, None), required: !f.optional, is_private: f.is_private, has_default: has_def, dc_init: di, dc_kw_only: eff_kw, dc_compare: cmp, dc_init_only: is_init_var });
     }
     let (mut res_ms, mut props) = (Vec::new(), Vec::<PropertySpec>::new());
-    let (mut priv_ms, mut stat_ms, mut cls_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut priv_ms, mut stat_ms, mut cls_ms, mut abs_ms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for m in methods
     {
         let StmtKind::FuncDef { name: mn, type_params: mtp, params, ret, decorators: md, is_async, is_private, .. } = &m.kind else { continue; };
         let (is_st, is_cl) = (has_dec_name(md, "staticmethod"), has_dec_name(md, "classmethod"));
+        if has_dec_name(md, "abstractmethod") { abs_ms.insert(mn.clone()); }
         let fn_t = resolve_func_type_full(mn, mtp, params, ret.as_ref(), *is_async, is_st, is_cl, &cls_env, diags, filename, Some(&self_ref), &tp);
         if has_dec_name(md, "property") { props.push(PropertySpec { name: mn.clone(), ty: (*fn_t.ret).clone(), has_setter: false, setter_ty: None, is_private: *is_private }); continue; }
         if let Some(pn) = prop_dec_target(md, "setter") { if let Some(p) = props.iter_mut().find(|p| p.name == pn) { p.has_setter = true; p.setter_ty = fn_t.params.get(1).map(|x| x.ty.clone()); } continue; }
@@ -173,6 +174,6 @@ pub(crate) fn resolve_class_full(
     {
         def_id, name: name.to_string(), attrs, methods: res_ms, bases: base_names, base_types, type_params: tp_list.to_vec(),
         type_args: Vec::new(), private_methods: priv_ms, properties: props, static_methods: stat_ms, class_methods: cls_ms,
-        is_frozen, is_dataclass: false, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true,
+        is_frozen, is_dataclass: false, is_ordered: false, match_args, unsafe_hash: false, dc_eq: true, abstract_methods: abs_ms,
     }
 }

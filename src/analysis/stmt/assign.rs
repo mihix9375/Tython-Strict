@@ -134,6 +134,8 @@ pub(super) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
 {
     let raw_obj = check_expr(obj_expr, ctx, None);
     let Some(obj_t) = require_usable(&raw_obj, obj_expr, "mutate", ctx) else { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; };
+    let targets = crate::analysis::stmt::assign_union::expand_write_targets(&obj_t, &ctx.type_env);
+    if targets.len() > 1 { crate::analysis::stmt::assign_union::check_union_attr_write(&targets, target, attr, rhs, op, ctx); return; }
     let (frozen, prop_opt) = inspect_class_attr(&obj_t, attr, &ctx.type_env, &mut BTreeSet::new());
     if frozen { ctx.expr_error(target, "TY204", format!("Cannot assign to field '{attr}' of frozen dataclass")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
     if let Some((ow_id, ow_name, prop)) = prop_opt
@@ -142,8 +144,7 @@ pub(super) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
         if !prop.has_setter { ctx.expr_error(target, "TY204", format!("Property '{attr}' has no setter")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
         let set_t = prop.setter_ty.as_ref().unwrap_or(&prop.ty);
         check_rhs_assign(rhs, op, &prop.ty, set_t, target, &format!("Property '{attr}'"), ctx);
-        crate::analysis::effects::invalidate_member(&obj_t, attr, ctx);
-        return;
+        crate::analysis::effects::invalidate_member(&obj_t, attr, ctx); return;
     }
     let attr_t = resolve_attribute(&obj_t, attr, target, ctx);
     if matches!(attr_t, TType::Never) { if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
@@ -163,31 +164,23 @@ pub(crate) fn check_del_target(target: &Expr, ctx: &mut CheckContext)
                 if lookup_builtin_value(id).is_some() { ctx.expr_error(target, "TY203", format!("Cannot delete built-in '{id}'")); }
                 else { crate::analysis::scope::checks::report_undeclared_var(id, Some("del"), target.span, ctx); }
             }
-            else
-            {
-                if ctx.flow.unassigned.contains(id) { ctx.expr_error(target, "TY202", format!("Variable '{id}' may be unbound")); }
-                ctx.on_var_delete(id);
-            }
+            else { if ctx.flow.unassigned.contains(id) { ctx.expr_error(target, "TY202", format!("Variable '{id}' may be unbound")); } ctx.on_var_delete(id); }
         }
         ExprKind::Subscript { value: cont, slice } =>
         {
             let Some(ct) = check_sub_usable(cont, "delete from", ctx) else { return; };
-            match slice.as_ref()
-            {
-                SubscriptSlice::Index(idx) => { check_expr(idx, ctx, None); }
-                SubscriptSlice::Slice { lower, upper, step } => for p in [lower, upper, step].into_iter().flatten() { check_expr(p, ctx, None); },
-            }
-            if matches!(ct, TType::Tuple { .. } | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes))
-            {
-                ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct)));
-            }
+            match slice.as_ref() { SubscriptSlice::Index(idx) => { check_expr(idx, ctx, None); }, SubscriptSlice::Slice { lower, upper, step } => for p in [lower, upper, step].into_iter().flatten() { check_expr(p, ctx, None); } }
+            if matches!(ct, TType::Tuple { .. } | TType::Range | TType::Primitive(Primitive::Str | Primitive::Bytes)) { ctx.expr_error(target, "TY204", format!("Cannot delete item from immutable '{}'", format_type(&ct))); }
             check_del_typed_dict(&ct, slice, target, ctx); crate::analysis::effects::invalidate_dunders(&ct, &["__delitem__"], ctx);
             if matches!(ct, TType::Dict(_, _)) { if let SubscriptSlice::Index(idx) = slice.as_ref() { if let Some(it) = ctx.expr_types.get(&idx.id).cloned() { crate::analysis::effects::invalidate_nested_dunders(&it, &["__hash__", "__eq__"], ctx); } } }
             crate::analysis::effects::invalidate_dict_alias(&ct, cont, ctx);
         }
         ExprKind::Attribute { value: obj, attr } =>
         {
-            let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env); let (frz, prop) = inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new());
+            let ot = resolve_type(&check_expr(obj, ctx, None), &ctx.type_env);
+            let ts = crate::analysis::stmt::assign_union::expand_write_targets(&ot, &ctx.type_env);
+            if ts.len() > 1 { crate::analysis::stmt::assign_union::check_union_del_attr(&ts, target, attr, ctx); return; }
+            let (frz, prop) = inspect_class_attr(&ot, attr, &ctx.type_env, &mut BTreeSet::new());
             if frz { ctx.expr_error(target, "TY204", format!("Cannot delete field '{attr}' of frozen dataclass")); }
             else { resolve_attribute(&ot, attr, target, ctx); if prop.is_some() { crate::analysis::effects::invalidate_member(&ot, attr, ctx); } }
         }

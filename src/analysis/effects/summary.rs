@@ -36,7 +36,7 @@ pub(crate) struct ClosureFlow
 {
     pub nonlocal_writers: HashMap<String, HashMap<String, WriteValKind>>, pub nested_calls: HashMap<String, HashSet<String>>,
     pub closure_reads: HashMap<String, HashSet<String>>, pub local_class_writers: HashMap<String, HashMap<String, WriteValKind>>,
-    pub local_classes: HashSet<String>,
+    pub local_classes: HashSet<String>, pub local_class_bases: HashMap<String, Vec<String>>,
 }
 
 impl ClosureFlow
@@ -85,9 +85,11 @@ fn scan_nested_defs(stmts: &[Stmt], outer: &HashSet<String>, globals: &HashSet<S
                 inner_outer.extend(collect_fn_local_decls(body));
                 scan_nested_defs(body, &inner_outer, globals, cf);
             }
-            StmtKind::ClassDef { name: cls, methods, body, .. } =>
+            StmtKind::ClassDef { name: cls, bases, methods, body, .. } =>
             {
                 cf.local_classes.insert(cls.clone());
+                let bnames: Vec<String> = bases.iter().filter_map(|b| match &b.kind { ExprKind::Name(n) => Some(n.clone()), _ => None }).collect();
+                if !bnames.is_empty() { let init_cs = cf.nested_calls.entry(format!("{cls}.__init__")).or_default(); for bn in &bnames { init_cs.insert(format!("{bn}.__init__")); init_cs.insert(format!("{bn}.__post_init__")); } cf.local_class_bases.insert(cls.clone(), bnames); }
                 for m in methods
                 {
                     if let StmtKind::FuncDef { name: mn, params, body: mb, .. } = &m.kind

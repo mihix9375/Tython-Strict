@@ -53,6 +53,14 @@ pub(crate) fn extract_match_args(val: &Expr) -> Option<Vec<String>>
 /// Reject mixing frozen and non-frozen `@dataclass` inheritance across all ancestors (`#219`, `#244`).
 pub(super) fn check_dc_frozen_inheritance(stmt: &Stmt, cls_t: &ClassType, own_frozen: bool, ctx: &mut CheckContext)
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls_t, &ctx.type_env)
+    {
+        let mark = ctx.diagnostics.len();
+        for v in &vars { check_dc_frozen_inheritance(stmt, v, own_frozen, ctx); }
+        let tail = ctx.diagnostics.split_off(mark);
+        for d in tail { if !ctx.diagnostics[mark..].contains(&d) { ctx.diagnostics.push(d); } }
+        return;
+    }
     for node in mro_order(&TType::Class(cls_t.clone()), &ctx.type_env, false)
     {
         let TType::Class(bc) = node else { continue; };
@@ -167,6 +175,11 @@ pub(crate) fn check_dataclass_replace(
 /// Collect compared dataclass field types (excluding `compare=False` and `InitVar`) in C3 base-first order (`#181`).
 pub(crate) fn collect_compared_dc_fields(cls: &ClassType, env: &TypeEnv, _seen: &mut BTreeSet<String>, out: &mut Vec<TType>)
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, env)
+    {
+        for v in &vars { collect_compared_dc_fields(v, env, _seen, out); }
+        return;
+    }
     for node in crate::types::mro::c3_mro_nodes(&TType::Class(cls.clone()), env, true).into_iter().rev()
     {
         if let TType::Class(mc) = node

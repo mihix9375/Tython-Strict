@@ -19,7 +19,7 @@ fn bare_cls(name: &str, bases: &[&str]) -> ClassType
         base_types: vec![], type_params: vec![], private_methods: BTreeSet::new(),
         properties: vec![], static_methods: BTreeSet::new(), class_methods: BTreeSet::new(),
         is_frozen: false, type_args: vec![], is_dataclass: false, is_ordered: false,
-        match_args: None, unsafe_hash: false, dc_eq: true,
+        match_args: None, unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(),
     }
 }
 

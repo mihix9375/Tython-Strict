@@ -153,6 +153,7 @@ fn map_type_rec(ty: &TType, hook: &impl Fn(&TType) -> Option<TType>, enter_nomin
             static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
             is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
             match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
+            abstract_methods: c.abstract_methods.clone(),
         }),
         _ => ty.clone(),
     }

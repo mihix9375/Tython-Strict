@@ -138,6 +138,10 @@ pub(crate) fn is_hashable_inner(ty: &TType, env: &TypeEnv, seen: &mut std::colle
 
 fn is_hashable_class(cls: &crate::types::typesys::ClassType, env: &TypeEnv, seen: &mut std::collections::BTreeSet<String>) -> bool
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, env)
+    {
+        return vars.iter().all(|v| is_hashable_class(v, env, seen));
+    }
     let order = crate::analysis::type_subst::mro_order(&TType::Class(cls.clone()), env, true);
     for node in order.iter().rev()
     {

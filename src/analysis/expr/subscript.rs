@@ -36,6 +36,30 @@ fn check_int_idx(idx_expr: &Expr, idx_t: &TType, label: &str, ctx: &mut CheckCon
     }
 }
 
+/// Type-check indexing and slicing on an already-evaluated container type (for union aug-assign).
+pub(crate) fn check_subscript_on_type(val_t: &TType, expr: &Expr, slice: &SubscriptSlice, ctx: &mut CheckContext) -> TType
+{
+    let idx_expr = match slice
+    {
+        SubscriptSlice::Slice { lower, upper, step } => return check_slice(val_t, lower.as_deref(), upper.as_deref(), step.as_deref(), expr, ctx),
+        SubscriptSlice::Index(idx) => idx,
+    };
+    let idx_t = ctx.expr_types.get(&idx_expr.id).cloned().unwrap_or(TType::Unknown);
+    match val_t
+    {
+        TType::List(e) | TType::Sequence(e) => (**e).clone(),
+        TType::Range => TType::int(),
+        TType::Primitive(Primitive::Str) => TType::str(),
+        TType::Primitive(Primitive::Bytes) => TType::int(),
+        TType::Tuple { elems, variadic } => check_tuple_index(elems, *variadic, idx_expr, &idx_t, ctx),
+        TType::Dict(_, dv) => (**dv).clone(),
+        TType::Mapping(kv) => kv.1.clone(),
+        TType::TypedDict(shape) => shape.fields.iter().find(|f| matches!(&idx_expr.kind, ExprKind::Str(k) if k == &f.name)).map_or(TType::Never, |f| f.ty.clone()),
+        TType::Class(_) | TType::Interface(_) => check_getitem_dunder(val_t, &idx_t, idx_expr, ctx).unwrap_or(TType::Never),
+        _ => TType::Never,
+    }
+}
+
 /// Type-check indexing and slicing with safe dict, `TypedDictShape`, and key-expected enforcement.
 pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice, ctx: &mut CheckContext) -> TType
 {

@@ -99,11 +99,10 @@ fn emit_merged_class(name: &str, result: &CheckResult, ctx: &mut TypeEmitContext
     let branches = extract_class_branches(ty, result);
     let Some((first, rest)) = branches.split_first() else { return Vec::new(); };
     let bs = if !first.bases.is_empty() && rest.iter().all(|b| b.bases == first.bases)
-    {
-        format!("({})", first.bases.iter().map(|b| display_type_ref(b)).collect::<Vec<_>>().join(", "))
-    }
-    else { String::new() };
-    let mut lines = vec![format!("{indent}class {name}{bs}:")];
+    { format!("({})", first.bases.iter().map(|b| display_type_ref(b)).collect::<Vec<_>>().join(", ")) } else { String::new() };
+    let mut lines = Vec::new();
+    if branches.iter().all(|b| b.is_dataclass) { ctx.needed_dataclasses = true; lines.push(format!("{indent}@{}", ctx.dataclass_sym())); }
+    lines.push(format!("{indent}class {name}{bs}:"));
     let body_indent = format!("{indent}    ");
     let mut inner: Vec<String> = Vec::new();
     for attr in &first.attrs

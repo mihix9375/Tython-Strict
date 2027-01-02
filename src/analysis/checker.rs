@@ -139,22 +139,37 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
     res
 }
 
-fn register_dataclasses(module: &ModuleNode, ctx: &mut CheckContext)
+fn register_dataclasses(module: &ModuleNode, ctx: &mut CheckContext) { register_dc_stmts(&module.body, ctx); }
+
+fn register_dc_stmts(stmts: &[crate::syntax::ast::Stmt], ctx: &mut CheckContext)
 {
-    for stmt in &module.body
+    for stmt in stmts
     {
+        if let StmtKind::If { body, orelse, .. } = &stmt.kind
+        {
+            if !orelse.is_empty() { register_dc_stmts(body, ctx); register_dc_stmts(orelse, ctx); }
+            continue;
+        }
         let StmtKind::ClassDef { name, methods, decorators, is_private, .. } = &stmt.kind else { continue; };
         let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
         let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name: mn, .. } if mn == "__init__"));
-        if let Some(TType::Class(mut cls_t)) = ctx.type_env.get(name).cloned()
+        let did = crate::analysis::decls::decl_bind::make_class_def_id(&ctx.filename, stmt.span, name);
+        let Some(TType::Class(mut cls_t)) = ctx.type_env.get(&did).or_else(|| ctx.type_env.get(name)).cloned() else { continue; };
+        synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
+        let ct = TType::Class(cls_t);
+        ctx.type_env.insert(did.clone(), ct.clone());
+        let (out_t, ln, co, pr) = match ctx.type_env.get(name).cloned()
         {
-            synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
-            let did = cls_t.def_id.clone();
-            let ct = TType::Class(cls_t);
-            ctx.type_env.insert(did, ct.clone());
-            ctx.type_env.insert(name.clone(), ct.clone());
-            ctx.scopes.redefine(ctx.scope, Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));
-        }
+            Some(TType::Union(ms)) =>
+            {
+                let u = crate::types::typesys::make_union(ms.into_iter().map(|m| match m { TType::Class(c) if c.def_id == did => ct.clone(), o => o }).collect());
+                let (l, c, p) = ctx.scopes.lookup_local(ctx.scope, name).map_or((stmt.span.line, stmt.span.col, *is_private), |s| (s.line, s.col, s.is_private));
+                (u, l, c, p)
+            }
+            _ => (ct, stmt.span.line, stmt.span.col, *is_private),
+        };
+        ctx.type_env.insert(name.clone(), out_t.clone());
+        ctx.scopes.redefine(ctx.scope, Symbol::new(name, TType::Type(Box::new(out_t)), SymbolKind::Class, ln, co, pr));
     }
 }
 

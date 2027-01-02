@@ -145,6 +145,7 @@ pub struct ClassType
     pub match_args: Option<Vec<String>>,
     pub unsafe_hash: bool,
     pub dc_eq: bool,
+    pub abstract_methods: BTreeSet<String>,
 }
 
 /// Imported module namespace exposing public symbols and types.

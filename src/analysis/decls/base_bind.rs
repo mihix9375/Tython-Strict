@@ -44,6 +44,11 @@ pub(crate) fn expr_to_type_node(e: &Expr) -> Option<TypeNode>
     }
 }
 
+fn is_defined_at_point(id: &str, ctx: &CheckContext) -> bool
+{
+    ctx.scopes.lookup_below(ctx.scope, ctx.scopes.root(), id).is_some() || ctx.runtime_defined.contains(id)
+}
+
 /// Reject self-refs or not-yet-defined types inside generic base class type arguments (`#169`).
 fn check_base_type_arg_defined(cls_name: &str, tn: &TypeNode, tp_set: &BTreeSet<String>, span: Span, ctx: &mut CheckContext)
 {
@@ -57,7 +62,7 @@ fn check_base_type_arg_defined(cls_name: &str, tn: &TypeNode, tp_set: &BTreeSet<
             {
                 let root = name.split('.').next().unwrap_or(name);
                 if name == cls_name { ctx.span_error(*ns, "TY202", format!("Class '{cls_name}' referenced before definition in base class type argument")); }
-                else if ctx.scopes.lookup(ctx.scope, root).is_some() && !ctx.runtime_defined.contains(root) { ctx.span_error(*ns, "TY202", format!("Type '{name}' referenced before definition in base class type argument")); }
+                else if ctx.scopes.lookup(ctx.scope, root).is_some() && !is_defined_at_point(root, ctx) { ctx.span_error(*ns, "TY202", format!("Type '{name}' referenced before definition in base class type argument")); }
             }
             for a in args { check_base_type_arg_defined(cls_name, a, tp_set, span, ctx); }
         }
@@ -159,10 +164,10 @@ fn check_base_name(cls_name: &str, cls_def_id: &str, id: &str, span: Span, ctx: 
     if ctx.in_func && ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, id).is_none() && ctx.fn_local_decls.contains(id) { ctx.span_error(span, "TY202", format!("Local name '{id}' referenced before declaration")); return; }
     if let Some(sym) = ctx.scopes.lookup(ctx.scope, id)
     {
-        if !ctx.runtime_defined.contains(id) && matches!(sym.kind, SymbolKind::Class | SymbolKind::Interface | SymbolKind::Func | SymbolKind::Import) { ctx.span_error(span, "TY202", format!("Base class '{id}' referenced before definition")); return; }
+        if !is_defined_at_point(id, ctx) && matches!(sym.kind, SymbolKind::Class | SymbolKind::Interface | SymbolKind::Func | SymbolKind::Import) { ctx.span_error(span, "TY202", format!("Base class '{id}' referenced before definition")); return; }
         let bt = unwrap_base(&sym.ty, &ctx.type_env);
         if matches!(&bt, TType::Class(c) if c.def_id == cls_def_id) { ctx.span_error(span, "TY204", format!("Class '{cls_name}' cannot inherit from itself")); }
-        else if !matches!(bt, TType::Class(_) | TType::Interface(_) | TType::Unknown | TType::Error) && !(sym.kind == SymbolKind::Class && crate::types::_union_base::is_class_union(&bt, &ctx.type_env)) { ctx.span_error(span, "TY204", format!("Invalid base class '{id}' of type '{}'", format_type(&bt))); }
+        else if !matches!(bt, TType::Class(_) | TType::Interface(_) | TType::Unknown | TType::Error) && !(matches!(sym.kind, SymbolKind::Class | SymbolKind::Import) && crate::types::_union_base::is_class_union(&bt, &ctx.type_env)) { ctx.span_error(span, "TY204", format!("Invalid base class '{id}' of type '{}'", format_type(&bt))); }
         return;
     }
     if lookup_builtin_value(id).is_some() { ctx.span_error(span, "TY204", format!("Cannot inherit from built-in '{id}'")); }
@@ -174,7 +179,7 @@ fn check_dotted_base(cls_name: &str, cls_def_id: &str, chain: &str, span: Span, 
     let parts: Vec<&str> = chain.split('.').collect();
     let Some(root) = parts.first() else { ctx.span_error(span, "TY202", format!("Undeclared base class '{chain}'")); return; };
     let Some(sym) = ctx.scopes.lookup(ctx.scope, root) else { ctx.span_error(span, "TY202", format!("Undeclared base class '{chain}'")); return; };
-    if !ctx.runtime_defined.contains(*root) { ctx.span_error(span, "TY202", format!("Module '{root}' referenced before import")); return; }
+    if !is_defined_at_point(*root, ctx) { ctx.span_error(span, "TY202", format!("Module '{root}' referenced before import")); return; }
     let mut cur = resolve_type(&sym.ty, &ctx.type_env);
     for part in &parts[1..]
     {
