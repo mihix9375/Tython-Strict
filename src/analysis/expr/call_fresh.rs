@@ -9,12 +9,30 @@ use crate::analysis::type_subst::substitute_type_vars;
 use crate::syntax::ast::{Expr, ExprKind};
 use crate::types::format::format_type;
 use crate::types::subtyping::{is_assignable, resolve_type, TypeEnv};
-use crate::types::typesys::TType;
+use crate::types::typesys::{FuncType, TType};
 
-/// Return `true` if `expr` is a freshly written inline list, set, or dict literal.
+/// Return `true` if `expr` is a freshly written inline container literal or lambda deferred for generic inference.
 pub(super) fn is_fresh_container_lit(expr: &Expr) -> bool
 {
-    matches!(expr.kind, ExprKind::List(_) | ExprKind::Set(_) | ExprKind::Dict(_))
+    matches!(expr.kind, ExprKind::List(_) | ExprKind::Set(_) | ExprKind::Dict(_) | ExprKind::Lambda { .. })
+}
+
+/// Propagate outer generic `type_params` / `tp_bounds` not yet bound in `map` onto a returned `FuncType` (`#301`).
+pub(super) fn propagate_unbound_tps(ret: TType, fn_t: &FuncType, map: &HashMap<String, TType>) -> TType
+{
+    let TType::Func(mut rf) = ret else { return ret; };
+    let mut free = Vec::new();
+    for p in &rf.params { crate::types::subst::collect_type_vars(&p.ty, &mut free); }
+    crate::types::subst::collect_type_vars(&rf.ret, &mut free);
+    for tp in &fn_t.type_params
+    {
+        if !map.contains_key(tp) && free.contains(tp) && !rf.type_params.contains(tp)
+        {
+            rf.type_params.push(tp.clone());
+            for b in &fn_t.tp_bounds { if b.0 == *tp && !rf.tp_bounds.iter().any(|x| x.0 == b.0) { rf.tp_bounds.push(b.clone()); } }
+        }
+    }
+    TType::Func(rf)
 }
 
 /// Check assignability allowing covariance on the outermost fresh container literal (`#130`).
@@ -71,8 +89,8 @@ pub(super) fn check_fresh_literals<'a>(
     {
         let exp = if map.is_empty() { param_t.clone() } else { substitute_type_vars(&param_t, map) };
         let arg_t = check_expr(arg, ctx, Some(&exp));
-        unify_fresh_lit(&param_t, &arg_t, map, &ctx.type_env);
-        deferred.push((arg, arg_t, param_t, true));
+        if matches!(arg.kind, ExprKind::Lambda { .. }) { let mut lk = HashSet::new(); unify_tv(&param_t, &arg_t, map, &mut lk, false, &ctx.type_env); deferred.push((arg, arg_t, param_t, false)); }
+        else { unify_fresh_lit(&param_t, &arg_t, map, &ctx.type_env); deferred.push((arg, arg_t, param_t, true)); }
     }
 }
 

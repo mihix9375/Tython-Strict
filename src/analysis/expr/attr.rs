@@ -118,6 +118,7 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
         let res = make_union(vars.into_iter().map(|v| resolve_class_obj_attr(&TType::Class(v), attr, err_node, ctx)).collect());
         crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return res;
     }
+    if c.enum_members.is_some() && attr == "__members__" { return TType::Mapping(Box::new((TType::str(), inner_res.clone()))); }
     if check_priv(find_private_owner(&inner_res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(&inner_res, &ctx.type_env);
     if let Some(mut ty) = lookup_bundle_attr(&bundle, attr, true)

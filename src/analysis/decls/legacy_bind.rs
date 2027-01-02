@@ -22,7 +22,7 @@ pub(crate) fn finalize_special_class(
 {
     if !synthesize_enum(stmt, cls, env, diags, filename) && is_namedtuple_base(bases)
     {
-        synthesize_namedtuple(cls);
+        synthesize_namedtuple(cls, diags, filename, stmt.span);
     }
 }
 
@@ -134,7 +134,7 @@ pub(crate) fn record_enum_coverage(
         {
             if let Some(ref all) = c.enum_members
             {
-                if !all.is_empty() && cov.get(&c.def_id).is_some_and(|s| all.iter().all(|mem| s.contains(mem)))
+                if !c.is_enum_flag && !all.is_empty() && cov.get(&c.def_id).is_some_and(|s| all.iter().all(|mem| s.contains(mem)))
                 {
                     return false;
                 }
@@ -143,6 +143,23 @@ pub(crate) fn record_enum_coverage(
         true
     }).collect();
     make_union(kept)
+}
+
+fn resolve_chain_type(chain: &str, ctx: &CheckContext) -> Option<TType>
+{
+    let parts: Vec<&str> = chain.split('.').collect();
+    let mut cur = ctx.lookup_var(parts[0]).or_else(|| ctx.type_env.get(parts[0]).cloned())?;
+    for part in &parts[1..]
+    {
+        cur = match resolve_type(&cur, &ctx.type_env)
+        {
+            TType::Module(m) => m.types.iter().chain(m.members.iter()).find(|(k, _)| k == part)?.1.clone(),
+            TType::Type(i) => match resolve_type(&i, &ctx.type_env) { TType::Class(c) => c.attrs.iter().find(|a| a.name == *part && a.is_class_var)?.ty.clone(), _ => return None },
+            TType::Class(c) => c.attrs.iter().find(|a| a.name == *part && a.is_class_var)?.ty.clone(),
+            _ => return None,
+        };
+    }
+    Some(cur)
 }
 
 fn collect_enum_pat(pat: &Pattern, ctx: &CheckContext, cov: &mut HashMap<String, BTreeSet<String>>)
@@ -157,8 +174,7 @@ fn collect_enum_pat(pat: &Pattern, ctx: &CheckContext, cov: &mut HashMap<String,
             {
                 if let Some(chain) = crate::analysis::modules::pyi::types::expr_chain(value)
                 {
-                    let ty = ctx.lookup_var(&chain).or_else(|| ctx.type_env.get(&chain).cloned());
-                    let inner = match ty.map(|t| resolve_type(&t, &ctx.type_env)) { Some(TType::Type(i)) => resolve_type(&i, &ctx.type_env), Some(o) => o, None => return };
+                    let inner = match resolve_chain_type(&chain, ctx).map(|t| resolve_type(&t, &ctx.type_env)) { Some(TType::Type(i)) => resolve_type(&i, &ctx.type_env), Some(o) => o, None => return };
                     if let TType::Class(c) = inner
                     {
                         if c.enum_members.as_ref().is_some_and(|ms| ms.contains(attr)) { cov.entry(c.def_id).or_default().insert(attr.clone()); }

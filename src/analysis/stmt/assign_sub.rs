@@ -63,7 +63,8 @@ pub(super) fn check_assign_subscript(
         if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, None, stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, &res_t, &ev, val_expr, ctx); }
         return;
     }
-    let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { check_expr(val_expr, ctx, None); return; };
+    let Some(raw_ct) = check_sub_usable(container, "subscript-assign", ctx) else { check_expr(val_expr, ctx, None); return; };
+    let cont_t = match raw_ct { TType::TypeVar { bound: Some(b), .. } => (*b).clone(), o => o };
     if let SubscriptSlice::Slice { lower, upper, step } = slice { let vt = check_expr(val_expr, ctx, None); crate::analysis::stmt::assign_union::check_slice_assign(&cont_t, lower.as_deref(), upper.as_deref(), step.as_deref(), &vt, target, val_expr, stmt_span, ctx); return; }
     let SubscriptSlice::Index(idx_expr) = slice else { unreachable!(); };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
@@ -82,7 +83,8 @@ pub(super) fn assign_subscript_val(
     stmt_span: Span, ctx: &mut CheckContext,
 )
 {
-    let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { return; };
+    let Some(raw_ct) = check_sub_usable(container, "subscript-assign", ctx) else { return; };
+    let cont_t = match raw_ct { TType::TypeVar { bound: Some(b), .. } => (*b).clone(), o => o };
     let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);

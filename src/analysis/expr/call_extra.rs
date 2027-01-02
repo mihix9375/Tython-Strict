@@ -31,6 +31,20 @@ pub(crate) fn unify_tv(
                 if in_invariant && !matches!(arg, TType::Never) { locked.insert(name.clone()); }
             }
         }
+        (TType::Union(ps), _) =>
+        {
+            let (mut tv_p, mut conc_p) = (Vec::new(), Vec::new());
+            for p in ps { let mut f = Vec::new(); crate::types::subst::collect_type_vars(p, &mut f); if !f.is_empty() { tv_p.push(p); } else { conc_p.push(p); } }
+            if tv_p.len() == 1
+            {
+                let rem = match &arg_r
+                {
+                    TType::Union(ams) => crate::types::typesys::make_union(ams.iter().filter(|a| !conc_p.iter().any(|c| is_assignable(a, c, env))).cloned().collect()),
+                    other => if conc_p.iter().any(|c| is_assignable(other, c, env)) { TType::Never } else { other.clone() },
+                };
+                if !matches!(rem, TType::Never) { unify_tv(tv_p[0], &rem, mapping, locked, in_invariant, env); }
+            }
+        }
         (TType::List(pe), TType::List(ae)) | (TType::Set(pe), TType::Set(ae)) => unify_tv(pe, ae, mapping, locked, true, env),
         (TType::Dict(pk, pv), TType::Dict(ak, av)) => { unify_tv(pk, ak, mapping, locked, true, env); unify_tv(pv, av, mapping, locked, true, env); }
         (TType::Sequence(pe), ae) => if let Some(se) = crate::types::protocols::sequence_elem(ae, env) { unify_tv(pe, &se, mapping, locked, false, env); },

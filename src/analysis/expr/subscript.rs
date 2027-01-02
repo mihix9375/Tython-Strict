@@ -69,12 +69,12 @@ pub(crate) fn check_subscript(expr: &Expr, value: &Expr, slice: &SubscriptSlice,
         }
         return try_type_subscript(inner, idx, expr.span, ctx);
     }
+    let val_t = match val_t { TType::TypeVar { bound: Some(b), .. } => (*b).clone(), o => o };
     let idx_expr = match slice
     {
         SubscriptSlice::Slice { lower, upper, step } => return check_slice(&val_t, lower.as_deref(), upper.as_deref(), step.as_deref(), expr, ctx),
         SubscriptSlice::Index(idx) => idx,
     };
-    let val_t = match val_t { TType::TypeVar { bound: Some(b), .. } => (*b).clone(), o => o };
     let key_exp = match &val_t { TType::Dict(dk, _) => Some(dk.as_ref()), TType::Mapping(kv) => Some(&kv.0), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
     match &val_t

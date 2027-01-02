@@ -138,7 +138,8 @@ pub(super) fn assign_attr(target: &Expr, obj_expr: &Expr, attr: &str, rhs: Resul
     let targets = crate::analysis::stmt::assign_union::expand_write_targets(&obj_t, &ctx.type_env);
     if targets.len() > 1 { crate::analysis::stmt::assign_union::check_union_attr_write(&targets, target, attr, rhs, op, ctx); return; }
     let (frozen, prop_opt) = inspect_class_attr(&obj_t, attr, &ctx.type_env, &mut BTreeSet::new());
-    if frozen { ctx.expr_error(target, "TY204", format!("Cannot assign to field '{attr}' of frozen dataclass")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
+    let enum_init_ok = ctx.in_enum_init && matches!(&obj_expr.kind, ExprKind::Name(n) if n == "self");
+    if frozen && !enum_init_ok { ctx.expr_error(target, "TY204", format!("Cannot assign to field '{attr}' of frozen dataclass")); if let Ok(v) = rhs { check_expr(v, ctx, None); } return; }
     if let Some((ow_id, ow_name, prop)) = prop_opt
     {
         if prop.is_private && ctx.in_class.as_deref() != Some(ow_id.as_str()) { ctx.expr_error(target, "TY211", format!("Member '{attr}' is private to class '{ow_name}'")); }

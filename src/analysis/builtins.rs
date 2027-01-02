@@ -161,6 +161,7 @@ fn unwrap_class_runtime(ty: &TType, env: &TypeEnv) -> Option<TType>
 {
     match resolve_type(ty, env)
     {
+        TType::Class(c) if c.is_newtype => None,
         TType::Class(c) => Some(TType::Class(c)),
         TType::Type(inner) => unwrap_class_runtime(&inner, env),
         TType::Union(ms) if !ms.is_empty() =>

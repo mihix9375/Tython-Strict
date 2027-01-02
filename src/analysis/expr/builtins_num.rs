@@ -177,9 +177,12 @@ fn has_len(ty: &TType, arg_expr: &Expr, ctx: &mut CheckContext) -> bool
 {
     match ty
     {
+        TType::TypeVar { bound: Some(b), .. } => has_len(b, arg_expr, ctx),
         TType::List(_) | TType::Set(_) | TType::Sequence(_) | TType::Dict(_, _) | TType::Mapping(_)
         | TType::Tuple { .. } | TType::TypedDict(_) | TType::Range | TType::DictView(_)
         | TType::Primitive(Primitive::Str | Primitive::Bytes) => true,
+        TType::Type(inner) if matches!(resolve_type(inner, &ctx.type_env), TType::Class(c) if c.enum_members.is_some()) => true,
+        TType::Class(c) if c.is_enum_flag => true,
         TType::Class(_) | TType::Interface(_) => check_user_len(ty, arg_expr, ctx),
         TType::Union(ms) => !ms.is_empty() && ms.iter().all(|m| has_len(m, arg_expr, ctx)),
         _ => false,
@@ -189,11 +192,7 @@ fn has_len(ty: &TType, arg_expr: &Expr, ctx: &mut CheckContext) -> bool
 pub(crate) fn check_len(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType
 {
     if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "len() takes exactly 1 positional argument"); return TType::int(); }
-    let raw = check_expr(&args[0], ctx, None);
-    let widened = widen_literal(&resolve_type(&raw, &ctx.type_env));
-    if let Some(arg_t) = require_usable(&widened, &args[0], "call len() on", ctx)
-    {
-        if !has_len(&arg_t, &args[0], ctx) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); }
-    }
+    let widened = widen_literal(&resolve_type(&check_expr(&args[0], ctx, None), &ctx.type_env));
+    if let Some(arg_t) = require_usable(&widened, &args[0], "call len() on", ctx) { if !has_len(&arg_t, &args[0], ctx) { ctx.expr_error(&args[0], "TY204", format!("Type '{}' has no len()", format_type(&arg_t))); } }
     TType::int()
 }

@@ -112,11 +112,7 @@ fn finalize_class_type_args(ret_t: TType, cls: &ClassType, expected: Option<&TTy
     });
     rc.type_args = exp_args.unwrap_or_else(||
     {
-        if rc.tp_defaults.len() == rc.type_params.len() && rc.tp_defaults.iter().all(Option::is_some)
-        {
-            rc.tp_defaults.iter().filter_map(|d| d.clone()).collect()
-        }
-        else { vec![TType::Unknown; rc.type_params.len()] }
+        (0..rc.type_params.len()).map(|i| rc.tp_defaults.get(i).and_then(|d| d.clone()).unwrap_or(TType::Unknown)).collect()
     });
     rc.type_params.clear();
     TType::Class(rc)
