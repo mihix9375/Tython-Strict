@@ -16,13 +16,14 @@ fn make_class(name: &str) -> ClassType
         type_params: vec![], private_methods: BTreeSet::new(), properties: vec![],
         static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         type_args: vec![], is_dataclass: false, is_ordered: false, match_args: None,
-        unsafe_hash: false, dc_eq: true,
+        unsafe_hash: false, dc_eq: true, abstract_methods: BTreeSet::new(),
+        tp_defaults: vec![], tp_bounds: vec![], enum_members: None, is_enum_flag: false,
     }
 }
 
 fn make_fn(params: Vec<ParamType>, ret: TType, is_async: bool) -> FuncType
 {
-    FuncType { params, ret: Box::new(ret), type_params: vec![], is_async, any_params: false, is_lru_wrapped: false, orderable_tps: vec![] }
+    FuncType { params, ret: Box::new(ret), type_params: vec![], is_async, any_params: false, is_lru_wrapped: false, orderable_tps: vec![], overloads: vec![], param_spec: None, tp_bounds: vec![] }
 }
 
 #[test]
@@ -138,7 +139,7 @@ fn test_mro_diamond_base_types_property_and_static_method()
     env.insert("A".into(), TType::Class(a));
     env.insert("B".into(), TType::Class(b));
     env.insert("C".into(), TType::Class(c));
-    let str_iface = InterfaceType { name: "HasStr".into(), attrs: vec![FieldSpec::new("val", TType::str(), true, false)], methods: vec![], type_params: vec![] };
+    let str_iface = InterfaceType { name: "HasStr".into(), attrs: vec![FieldSpec::new("val", TType::str(), true, false)], methods: vec![], type_params: vec![], tp_defaults: vec![], tp_bounds: vec![] };
     assert!(is_assignable(&TType::Class(d), &TType::Interface(str_iface.clone()), &env));
 
     let mut gen_base = make_class("Box");
@@ -164,7 +165,7 @@ fn test_mro_diamond_base_types_property_and_static_method()
     {
         name: "Runner".into(), attrs: vec![],
         methods: vec![("run".into(), make_fn(vec![ParamType::new("self", TType::Unknown, false), ParamType::new("self", TType::int(), false)], TType::int(), false))],
-        type_params: vec![],
+        type_params: vec![], tp_defaults: vec![], tp_bounds: vec![],
     };
     assert!(is_assignable(&TType::Class(stat_cls), &TType::Interface(run_iface), &env));
 }

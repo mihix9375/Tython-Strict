@@ -21,5 +21,9 @@ mod effects_267;
 mod effects_audit_251;
 #[path = "flow_narrowing/effects_wide_audit.rs"]
 mod effects_wide_audit;
+#[path = "flow_narrowing/generators_278.rs"]
+mod generators_278;
 #[path = "flow_narrowing/loops_del_branches.rs"]
 mod loops_del_branches;
+#[path = "flow_narrowing/union_writes_276.rs"]
+mod union_writes_276;

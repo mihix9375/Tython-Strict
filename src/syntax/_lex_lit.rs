@@ -116,14 +116,18 @@ pub(super) fn lex_number(cur: &mut LexCursor<'_>) -> Result<Token, Diagnostic>
         }
         if !has_exp { return Err(cur.err(s_line, s_col, "Invalid exponent in float literal")); }
     }
-    if matches!(cur.peek(), Some('j' | 'J'))
-    {
-        return Err(cur.err(s_line, s_col, "Complex literals are not supported yet"));
-    }
+    let is_complex = matches!(cur.peek(), Some('j' | 'J'));
+    if is_complex { cur.advance(); }
     let lexeme = cur.src[s_pos..cur.pos].to_string();
-    let clean: String = lexeme.chars().filter(|&c| c != '_').collect();
+    let raw_num = if is_complex { &lexeme[..lexeme.len() - 1] } else { lexeme.as_str() };
+    let clean: String = raw_num.chars().filter(|&c| c != '_').collect();
     let span = Span::new(s_line, s_col, cur.line, cur.col);
-    let kind = if is_float
+    let kind = if is_complex
+    {
+        let v: f64 = clean.parse().map_err(|_| cur.err(s_line, s_col, "Invalid complex literal"))?;
+        TokenKind::Complex(v)
+    }
+    else if is_float
     {
         let v: f64 = clean.parse().map_err(|_| cur.err(s_line, s_col, "Invalid float literal"))?;
         TokenKind::Float(v)

@@ -85,6 +85,10 @@ pub(super) fn emit_ttype_inner(ctx: &mut TypeEmitContext<'_>, t: &TType) -> Opti
         TType::Mapping(kv) => { ctx.needed_abc.insert("Mapping".into()); Some(format!("{}[{}, {}]", ctx.abc_sym("Mapping"), elem_checked(ctx, &kv.0)?, elem_checked(ctx, &kv.1)?)) }
         TType::Iterable(e) | TType::DictView(e) => { ctx.needed_abc.insert("Iterable".into()); Some(format!("{}[{}]", ctx.abc_sym("Iterable"), elem_checked(ctx, e)?)) }
         TType::Iterator(e) => { ctx.needed_abc.insert("Iterator".into()); Some(format!("{}[{}]", ctx.abc_sym("Iterator"), elem_checked(ctx, e)?)) }
+        TType::AsyncIterable(e) => { ctx.needed_abc.insert("AsyncIterable".into()); Some(format!("{}[{}]", ctx.abc_sym("AsyncIterable"), elem_checked(ctx, e)?)) }
+        TType::AsyncIterator(e) => { ctx.needed_abc.insert("AsyncIterator".into()); Some(format!("{}[{}]", ctx.abc_sym("AsyncIterator"), elem_checked(ctx, e)?)) }
+        TType::Generator(g) => { ctx.needed_abc.insert("Generator".into()); Some(format!("{}[{}, {}, {}]", ctx.abc_sym("Generator"), elem_checked(ctx, &g.0)?, elem_checked(ctx, &g.1)?, elem_checked(ctx, &g.2)?)) }
+        TType::AsyncGenerator(g) => { ctx.needed_abc.insert("AsyncGenerator".into()); Some(format!("{}[{}, {}]", ctx.abc_sym("AsyncGenerator"), elem_checked(ctx, &g.0)?, elem_checked(ctx, &g.1)?)) }
         TType::Awaitable(e) => { ctx.needed_abc.insert("Awaitable".into()); Some(format!("{}[{}]", ctx.abc_sym("Awaitable"), elem_checked(ctx, e)?)) }
         TType::Type(e) => Some(format!("type[{}]", elem_checked(ctx, e)?)),
         TType::Tuple { elems, variadic } => emit_tuple_ttype(ctx, elems, *variadic),
@@ -148,6 +152,7 @@ pub(super) fn builtin_alias(name: &str) -> Option<&'static str>
         "List" | "typing.List" => Some("list"),
         "Dict" | "typing.Dict" => Some("dict"),
         "Set" | "typing.Set" => Some("set"),
+        "FrozenSet" | "typing.FrozenSet" => Some("frozenset"),
         "Tuple" | "typing.Tuple" => Some("tuple"),
         "Type" | "typing.Type" => Some("type"),
         _ => None,
@@ -175,9 +180,15 @@ pub(super) fn abc_direct(name: &str) -> Option<&'static str>
         "Callable" | "collections.abc.Callable" | "typing.Callable" => Some("Callable"),
         "Iterable" | "collections.abc.Iterable" | "typing.Iterable" => Some("Iterable"),
         "Iterator" | "collections.abc.Iterator" | "typing.Iterator" => Some("Iterator"),
+        "AsyncIterable" | "collections.abc.AsyncIterable" | "typing.AsyncIterable" => Some("AsyncIterable"),
+        "AsyncIterator" | "collections.abc.AsyncIterator" | "typing.AsyncIterator" => Some("AsyncIterator"),
+        "Generator" | "collections.abc.Generator" | "typing.Generator" => Some("Generator"),
+        "AsyncGenerator" | "collections.abc.AsyncGenerator" | "typing.AsyncGenerator" => Some("AsyncGenerator"),
         "Awaitable" | "collections.abc.Awaitable" | "typing.Awaitable" => Some("Awaitable"),
         "Sequence" | "collections.abc.Sequence" | "typing.Sequence" => Some("Sequence"),
+        "MutableSequence" | "collections.abc.MutableSequence" | "typing.MutableSequence" => Some("MutableSequence"),
         "Mapping" | "collections.abc.Mapping" | "typing.Mapping" => Some("Mapping"),
+        "MutableMapping" | "collections.abc.MutableMapping" | "typing.MutableMapping" => Some("MutableMapping"),
         _ => None,
     }
 }

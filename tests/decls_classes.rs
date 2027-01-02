@@ -5,7 +5,11 @@ mod common;
 mod binder_privacy;
 #[path = "decls_classes/branch_classes_271.rs"]
 mod branch_classes_271;
+#[path = "decls_classes/branch_inherit_274_275.rs"]
+mod branch_inherit_274_275;
 #[path = "decls_classes/dataclass.rs"]
 mod dataclass;
+#[path = "decls_classes/enum_typing_282_286.rs"]
+mod enum_typing_282_286;
 #[path = "decls_classes/init_dep_order.rs"]
 mod init_dep_order;

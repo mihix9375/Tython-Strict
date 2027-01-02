@@ -32,14 +32,7 @@ pub(crate) struct EffectEnv<'a>
 impl<'a> EffectEnv<'a>
 {
     pub fn from_ctx(ctx: &'a CheckContext) -> Self
-    {
-        Self
-        {
-            filename: &ctx.filename, scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func,
-            type_env: &ctx.type_env, expr_types: &ctx.expr_types, module_deps: &ctx.module_deps,
-            closure_flow: &ctx.closure_flow, facts_for_lookup: Some(&ctx.flow.facts),
-        }
-    }
+    { Self { filename: &ctx.filename, scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func, type_env: &ctx.type_env, expr_types: &ctx.expr_types, module_deps: &ctx.module_deps, closure_flow: &ctx.closure_flow, facts_for_lookup: Some(&ctx.flow.facts) } }
 
     pub fn lookup_var(&self, name: &str) -> Option<TType>
     {
@@ -50,12 +43,7 @@ impl<'a> EffectEnv<'a>
 
 pub(super) fn split_ctx(ctx: &mut CheckContext) -> (EffectEnv<'_>, &mut FlowState, &mut Vec<LoopFrame>)
 {
-    let env = EffectEnv
-    {
-        filename: &ctx.filename, scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func,
-        type_env: &ctx.type_env, expr_types: &ctx.expr_types, module_deps: &ctx.module_deps,
-        closure_flow: &ctx.closure_flow, facts_for_lookup: None,
-    };
+    let env = EffectEnv { filename: &ctx.filename, scopes: &ctx.scopes, scope: ctx.scope, fn_scope: ctx.fn_scope, in_func: ctx.in_func, type_env: &ctx.type_env, expr_types: &ctx.expr_types, module_deps: &ctx.module_deps, closure_flow: &ctx.closure_flow, facts_for_lookup: None };
     (env, &mut ctx.flow, &mut ctx.loop_frames)
 }
 
@@ -124,15 +112,19 @@ pub(crate) fn invalidate_member_on_facts(recv_t: &TType, attr: &str, facts: &mut
             TType::Class(c) =>
             {
                 let key = format!("{}.{attr}", c.name);
+                let mut dropped_now = false;
                 if env.closure_flow.local_classes.contains(&c.name) && is_cur_mod_cls(c, env.filename)
                 {
-                    let has_cls_gl = env.module_deps.fn_global_writes.keys().any(|k| k.contains('.'));
+                    let mut entries = vec![key.clone()];
+                    let (mut q, mut seen) = (std::collections::VecDeque::from([c.name.clone()]), std::collections::HashSet::new());
+                    while let Some(cn) = q.pop_front() { if seen.insert(cn.clone()) { if let Some(bns) = env.closure_flow.local_class_bases.get(&cn) { for bn in bns { entries.push(format!("{bn}.{attr}")); q.push_back(bn.clone()); } } } }
                     let (mut gl, mut all) = (Vec::new(), false);
-                    dropped.extend(apply_nl_inval(&[key.clone()], &mut gl, &mut all, has_cls_gl, facts, env, &HashMap::new()));
+                    dropped.extend(apply_nl_inval(&entries, &mut gl, &mut all, env.module_deps.fn_global_writes.keys().any(|k| k.contains('.')), facts, env, &HashMap::new()));
                     dropped.extend(apply_gl_inval(&gl, all, facts, env));
-                    if all || !gl.is_empty() || env.closure_flow.local_class_writers.contains_key(&key) { facts.clear_dict_keys(); facts.clear_excluded_int(); }
+                    dropped_now = all || !gl.is_empty() || entries.iter().any(|e| env.closure_flow.local_class_writers.contains_key(e));
                 }
-                else if is_cur_mod_cls(c, env.filename)
+                if dropped_now { facts.clear_dict_keys(); facts.clear_excluded_int(); }
+                else if !(env.closure_flow.local_classes.contains(&c.name) && is_cur_mod_cls(c, env.filename)) && is_cur_mod_cls(c, env.filename)
                 {
                     match find_dep_key(&key, env.module_deps)
                     {

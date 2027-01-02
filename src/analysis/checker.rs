@@ -83,10 +83,7 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
         ctx.checking_top_level = true;
         match &stmt.kind
         {
-            StmtKind::Import { names } => for (n, a) in names
-            {
-                if n != "*" { ctx.runtime_defined.insert(a.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n)).to_string()); }
-            },
+            StmtKind::Import { names } => for (n, a) in names { if n != "*" { ctx.runtime_defined.insert(a.as_deref().unwrap_or_else(|| n.split('.').next().unwrap_or(n)).to_string()); } },
             StmtKind::ImportFrom { names, .. } => for (n, a) in names
             {
                 if n == "*"
@@ -101,22 +98,24 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
             },
             StmtKind::ClassDef { name, .. } =>
             {
-                if seen_decls.insert(name.clone())
-                {
-                    check_class_header(stmt, &mut ctx);
-                    check_class_body_immediate(stmt, &mut ctx, loader);
-                    deferred_classes.push(stmt);
-                }
+                if !matches!(ctx.type_env.get(name), Some(TType::TypedDict(_))) && seen_decls.insert(name.clone()) { check_class_header(stmt, &mut ctx); check_class_body_immediate(stmt, &mut ctx, loader); deferred_classes.push(stmt); }
                 ctx.runtime_defined.insert(name.clone());
             }
-            StmtKind::FuncDef { name, .. } =>
+            StmtKind::FuncDef { name, decorators, .. } =>
             {
-                if seen_decls.insert(name.clone()) { check_func_header(stmt, &mut ctx, None, &[]); deferred_funcs.push(stmt); }
+                if crate::analysis::decls::overload_bind::is_overload_dec(decorators) { check_func_header(stmt, &mut ctx, None, &[]); }
+                else if seen_decls.insert(name.clone()) { check_func_header(stmt, &mut ctx, None, &[]); deferred_funcs.push(stmt); }
                 ctx.runtime_defined.insert(name.clone());
             }
             StmtKind::InterfaceDef { name, .. } => { check_interface_def(stmt, &mut ctx); ctx.runtime_defined.insert(name.clone()); }
             StmtKind::TypeAlias { name, .. } => { ctx.runtime_defined.insert(name.clone()); }
             StmtKind::VarDecl { name, .. } => { check_stmt(stmt, &mut ctx, loader); ctx.runtime_defined.insert(name.clone()); }
+            StmtKind::If { test, .. } if crate::analysis::modules::pyi::cond::is_type_checking_guard(test) => {}
+            StmtKind::Assign { target: crate::syntax::ast::Expr { kind: crate::syntax::ast::ExprKind::Name(an), .. }, value, op: None }
+                if matches!(ctx.scopes.lookup_local(ctx.scope, an).map(|s| s.kind), Some(SymbolKind::Class | SymbolKind::TypeAlias))
+                    && (crate::analysis::decls::namedtuple::try_parse_newtype(an, value, stmt.span, &ctx.type_env, &mut Vec::new(), &ctx.filename).is_some()
+                        || crate::analysis::decls::namedtuple::try_parse_legacy_tv(an, value, &ctx.type_env, &mut Vec::new(), &ctx.filename).is_some()) =>
+                { ctx.runtime_defined.insert(an.clone()); }
             _ => check_stmt(stmt, &mut ctx, loader),
         }
     }
@@ -130,31 +129,42 @@ fn run_check(module: ModuleNode, filename: &str, loader: &mut ModuleLoader, self
     let mut private_names = bound.private_names;
     for (name, sym) in &symbols { if sym.is_private { private_names.insert(name.clone()); } }
     ctx.diagnostics.sort_by(|a, b| (a.file != filename).cmp(&(b.file != filename)).then_with(|| a.file.cmp(&b.file)).then_with(|| a.line.cmp(&b.line)).then_with(|| a.col.cmp(&b.col)));
-    let res = CheckResult
-    {
-        module, diagnostics: ctx.diagnostics, type_env: ctx.type_env, expr_types: ctx.expr_types,
-        var_types: ctx.var_types, symbols, private_names, exhausted_matches: ctx.exhausted_matches,
-    };
+    let res = CheckResult { module, diagnostics: ctx.diagnostics, type_env: ctx.type_env, expr_types: ctx.expr_types, var_types: ctx.var_types, symbols, private_names, exhausted_matches: ctx.exhausted_matches };
     if let Some(sp) = self_path { loader.checked_results.entry(sp.to_path_buf()).or_insert_with(|| res.clone()); }
     res
 }
 
-fn register_dataclasses(module: &ModuleNode, ctx: &mut CheckContext)
+fn register_dataclasses(module: &ModuleNode, ctx: &mut CheckContext) { register_dc_stmts(&module.body, ctx); }
+
+fn register_dc_stmts(stmts: &[crate::syntax::ast::Stmt], ctx: &mut CheckContext)
 {
-    for stmt in &module.body
+    for stmt in stmts
     {
+        if let StmtKind::If { body, orelse, .. } = &stmt.kind
+        {
+            if !orelse.is_empty() { register_dc_stmts(body, ctx); register_dc_stmts(orelse, ctx); }
+            continue;
+        }
         let StmtKind::ClassDef { name, methods, decorators, is_private, .. } = &stmt.kind else { continue; };
         let has_dc = decorators.iter().any(|d| is_dc_dec(d, &ctx.dc_aliases));
         let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name: mn, .. } if mn == "__init__"));
-        if let Some(TType::Class(mut cls_t)) = ctx.type_env.get(name).cloned()
+        let did = crate::analysis::decls::decl_bind::make_class_def_id(&ctx.filename, stmt.span, name);
+        let Some(TType::Class(mut cls_t)) = ctx.type_env.get(&did).or_else(|| ctx.type_env.get(name)).cloned() else { continue; };
+        synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
+        let ct = TType::Class(cls_t);
+        ctx.type_env.insert(did.clone(), ct.clone());
+        let (out_t, ln, co, pr) = match ctx.type_env.get(name).cloned()
         {
-            synthesize_dataclass(stmt, &mut cls_t, has_dc, has_init, ctx);
-            let did = cls_t.def_id.clone();
-            let ct = TType::Class(cls_t);
-            ctx.type_env.insert(did, ct.clone());
-            ctx.type_env.insert(name.clone(), ct.clone());
-            ctx.scopes.redefine(ctx.scope, Symbol::new(name, TType::Type(Box::new(ct)), SymbolKind::Class, stmt.span.line, stmt.span.col, *is_private));
-        }
+            Some(TType::Union(ms)) =>
+            {
+                let u = crate::types::typesys::make_union(ms.into_iter().map(|m| match m { TType::Class(c) if c.def_id == did => ct.clone(), o => o }).collect());
+                let (l, c, p) = ctx.scopes.lookup_local(ctx.scope, name).map_or((stmt.span.line, stmt.span.col, *is_private), |s| (s.line, s.col, s.is_private));
+                (u, l, c, p)
+            }
+            _ => (ct, stmt.span.line, stmt.span.col, *is_private),
+        };
+        ctx.type_env.insert(name.clone(), out_t.clone());
+        ctx.scopes.redefine(ctx.scope, Symbol::new(name, TType::Type(Box::new(out_t)), SymbolKind::Class, ln, co, pr));
     }
 }
 

@@ -38,6 +38,7 @@ pub fn resolve_attribute(obj_t: &TType, attr: &str, err_node: &Expr, ctx: &mut C
     match &res
     {
         TType::Never | TType::Error => res,
+        TType::TypeVar { bound: Some(b), .. } => resolve_attribute(b, attr, err_node, ctx),
         TType::Union(members) => make_union(members.iter().map(|m| resolve_attribute(m, attr, err_node, ctx)).collect()),
         TType::Module(m) =>
         {
@@ -78,7 +79,7 @@ pub(crate) fn check_super_call(call: &Expr, args: &[Expr], keywords: &[(Option<S
 fn lru_wrapper_attr(attr: &str, res: &TType, err_node: &Expr, ctx: &mut CheckContext) -> TType
 {
     let ret = match attr { "cache_clear" => TType::none(), "cache_info" => cache_info_class(), "cache_parameters" => TType::Dict(Box::new(TType::str()), Box::new(TType::Unknown)), _ => { ctx.expr_error(err_node, "TY204", format!("Type '{}' has no attribute '{attr}'", format_type(res))); return TType::Never; } };
-    TType::Func(FuncType { params: Vec::new(), ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
+    TType::Func(FuncType::simple(Vec::new(), ret))
 }
 
 fn check_priv(owner: Option<(String, String)>, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> bool
@@ -110,11 +111,13 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
 {
     if matches!(attr, "__name__" | "__qualname__" | "__module__") { return TType::str(); }
     let inner_res = resolve_type(inner, &ctx.type_env);
-    let TType::Class(c) = &inner_res else
+    let TType::Class(c) = &inner_res else { ctx.expr_error(err_node, "TY204", format!("Type 'type[{}]' has no attribute '{attr}'", format_type(&inner_res))); return TType::Never; };
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(c, &ctx.type_env)
     {
-        ctx.expr_error(err_node, "TY204", format!("Type 'type[{}]' has no attribute '{attr}'", format_type(&inner_res)));
-        return TType::Never;
-    };
+        let mark = ctx.diagnostics.len();
+        let res = make_union(vars.into_iter().map(|v| resolve_class_obj_attr(&TType::Class(v), attr, err_node, ctx)).collect());
+        crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return res;
+    }
     if check_priv(find_private_owner(&inner_res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(&inner_res, &ctx.type_env);
     if let Some(mut ty) = lookup_bundle_attr(&bundle, attr, true)
@@ -138,10 +141,12 @@ fn resolve_class_obj_attr(inner: &TType, attr: &str, err_node: &Expr, ctx: &mut 
 
 fn resolve_nominal_attr(res: &TType, name: &str, cls: Option<&crate::types::typesys::ClassType>, attr: &str, err_node: &Expr, ctx: &mut CheckContext) -> TType
 {
+    if let Some(c) = cls { if let Some(vars) = crate::types::_union_base::expand_union_base_classes(c, &ctx.type_env) { let mark = ctx.diagnostics.len(); let out = make_union(vars.iter().map(|v| resolve_nominal_attr(&TType::Class(v.clone()), name, Some(v), attr, err_node, ctx)).collect()); crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return out; } }
     if cls.is_some() && check_priv(find_private_owner(res, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_class_bundle(res, &ctx.type_env);
     if bundle.properties.contains_key(attr) { crate::analysis::dep_order::check_member_order(res, attr, err_node.span, ctx); crate::analysis::effects::invalidate_member(res, attr, ctx); }
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return if let Some(c) = cls { unfold_self_ref(ty, res, &c.name) } else { ty }; }
+    if let Some(c) = cls { for bt in &c.base_types { if let Some(m) = container_method(&widen_literal(&resolve_type(bt, &ctx.type_env)), attr) { return m; } } }
     ctx.expr_error(err_node, "TY204", format!("Type '{name}' has no attribute '{attr}'"));
     TType::Never
 }
@@ -154,10 +159,16 @@ fn resolve_super_attr(cls_id: &str, attr: &str, err_node: &Expr, ctx: &mut Check
         ctx.expr_error(err_node, "TY204", format!("Unknown class '{cls_disp}' in super()"));
         return TType::Never;
     };
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(&c, &ctx.type_env)
+    {
+        let mark = ctx.diagnostics.len(); let mut out = Vec::new();
+        for v in &vars { let b = collect_base_bundle(v, &ctx.type_env); if let Some(ty) = lookup_bundle_attr(&b, attr, false) { out.push(ty); } else if attr == "__init__" { out.push(TType::Func(FuncType::simple(Vec::new(), TType::none()))); } else { ctx.expr_error(err_node, "TY204", format!("'super[{cls_disp}]' has no attribute '{attr}'")); out.push(TType::Never); } }
+        crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx); return make_union(out);
+    }
     if check_priv(find_private_owner_in_bases(&c, attr, &ctx.type_env), attr, err_node, ctx) { return TType::Never; }
     let bundle = collect_base_bundle(&c, &ctx.type_env);
     if let Some(ty) = lookup_bundle_attr(&bundle, attr, false) { return ty; }
-    if attr == "__init__" { return TType::Func(FuncType { params: Vec::new(), ret: Box::new(TType::none()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }); }
+    if attr == "__init__" { return TType::Func(FuncType::simple(Vec::new(), TType::none())); }
     ctx.expr_error(err_node, "TY204", format!("'super[{cls_disp}]' has no attribute '{attr}'"));
     TType::Never
 }

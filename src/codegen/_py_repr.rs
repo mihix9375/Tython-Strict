@@ -11,6 +11,7 @@ pub fn prim_name(p: Primitive) -> &'static str
     {
         Primitive::Int => "int",
         Primitive::Float => "float",
+        Primitive::Complex => "complex",
         Primitive::Str => "str",
         Primitive::Bool => "bool",
         Primitive::Bytes => "bytes",

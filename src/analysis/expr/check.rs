@@ -66,10 +66,9 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::NoneLit => TType::none(),
         ExprKind::Bool(b) => if lit { TType::Literal(LiteralVal::Bool(*b)) } else { TType::bool() },
         ExprKind::Int(s) => if lit { s.parse::<i128>().map(|n| TType::Literal(LiteralVal::Int(n))).unwrap_or_else(|_| TType::int()) } else { TType::int() },
-        ExprKind::Float(_) => TType::float(),
+        ExprKind::Float(_) => TType::float(), ExprKind::Complex(_) => TType::complex(),
         ExprKind::Str(s) => if lit { TType::Literal(LiteralVal::Str(s.clone())) } else { TType::str() },
-        ExprKind::RawPyStr(_) => TType::str(),
-        ExprKind::Bytes(b) => if lit { TType::Literal(LiteralVal::Bytes(b.clone())) } else { TType::bytes() },
+        ExprKind::RawPyStr(_) => TType::str(), ExprKind::Bytes(b) => if lit { TType::Literal(LiteralVal::Bytes(b.clone())) } else { TType::bytes() },
         ExprKind::Name(id) => check_name(id, expr, ctx),
         ExprKind::FString { parts } =>
         {
@@ -98,14 +97,17 @@ fn infer_expr(expr: &Expr, ctx: &mut CheckContext, expected: Option<&TType>) -> 
         ExprKind::GeneratorExp { elt, generators } => check_comp(elt, generators, CompKind::Gen, ctx, expected),
         ExprKind::DictComp { key, value, generators } => check_dict_comp(key, value, generators, ctx, expected),
         ExprKind::Subscript { value, slice } => check_subscript(expr, value, slice, ctx),
+        ExprKind::Slice { lower, upper, step } => { for p in [lower, upper, step].into_iter().flatten() { check_expr(p, ctx, None); } crate::analysis::builtins_types::slice_class_type() }
         ExprKind::Attribute { value, attr } => check_attr(value, attr, expr, ctx),
         ExprKind::Call { func, args, keywords } => check_call_and_post(expr, func, args, keywords, ctx, expected),
         ExprKind::IfExp { test, body, orelse } => check_ifexp(test, body, orelse, ctx, expected),
         ExprKind::Await(sub) => check_await(sub, expr, ctx, expected),
+        ExprKind::Yield(v) => crate::analysis::decls::gen_check::check_yield(v.as_deref(), expr, ctx),
+        ExprKind::YieldFrom(v) => crate::analysis::decls::gen_check::check_yield_from(v, expr, ctx),
         ExprKind::NamedExpr { target, value } => check_named_expr(target, value, expr, ctx),
         ExprKind::Lambda { params, body } => check_lambda(params, body, expr, ctx, expected),
         ExprKind::Starred(inner) => { let it = check_expr(inner, ctx, None); iter_elem_type(&it, inner, ctx) }
-        ExprKind::Ellipsis => { ctx.expr_error(expr, "TY204", "Unsupported expression"); TType::Never }
+        ExprKind::Ellipsis => crate::analysis::builtins_types::ellipsis_class_type(),
     }
 }
 
@@ -113,18 +115,12 @@ fn check_name(id: &str, expr: &Expr, ctx: &mut CheckContext) -> TType
 {
     if FORBIDDEN_CALLS.contains(&id) { ctx.expr_error(expr, "TY301", format!("Forbidden dynamic reference '{id}'")); return TType::Never; }
     if ctx.in_func && ctx.scopes.lookup_since(ctx.scope, ctx.fn_scope, id).is_none() && ctx.fn_local_decls.contains(id)
-    {
-        ctx.expr_error(expr, "TY202", format!("Local variable '{id}' referenced before declaration"));
-        return TType::Never;
-    }
+    { ctx.expr_error(expr, "TY202", format!("Local variable '{id}' referenced before declaration")); return TType::Never; }
     if !ctx.in_func && ctx.checking_top_level
     {
         let root = ctx.scopes.root();
         if ctx.scopes.lookup_local(root, id).is_some() && ctx.scopes.lookup_below(ctx.scope, root, id).is_none() && !ctx.runtime_defined.contains(id)
-        {
-            ctx.expr_error(expr, "TY202", format!("Identifier '{id}' used before its definition"));
-            return TType::Never;
-        }
+        { ctx.expr_error(expr, "TY202", format!("Identifier '{id}' used before its definition")); return TType::Never; }
     }
     if let Some(found) = ctx.lookup_var(id)
     {

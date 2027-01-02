@@ -37,6 +37,7 @@ impl<'a> InitCtx<'a>
 pub(crate) fn check_class_init(stmt: &Stmt, cls: &ClassType, has_dc: bool, ctx: &mut CheckContext)
 {
     let StmtKind::ClassDef { methods, decorators, .. } = &stmt.kind else { return; };
+    if cls.enum_members.is_some() || crate::analysis::decls::namedtuple::namedtuple_elems(cls).is_some() { return; }
     let has_init = methods.iter().any(|m| matches!(&m.kind, StmtKind::FuncDef { name, .. } if name == "__init__"));
     let dc_init_false = crate::analysis::decls::dataclass::has_dc_flag_false(decorators, &ctx.dc_aliases, "init");
     if has_dc && !dc_init_false && !has_init { check_dc_post_init(stmt, cls, ctx); return; }
@@ -86,6 +87,7 @@ pub(super) fn analyze_block(
         match &stmt.kind
         {
             StmtKind::Assign { target, op: None, .. } => collect_self_assigned(target, self_name, &mut st.assigned),
+            StmtKind::AnnAssign { target, value: Some(_), .. } => collect_self_assigned(target, self_name, &mut st.assigned),
             StmtKind::AssignChain { targets, .. } => for t in targets { collect_self_assigned(t, self_name, &mut st.assigned); },
             StmtKind::ExprStmt(e) =>
             {

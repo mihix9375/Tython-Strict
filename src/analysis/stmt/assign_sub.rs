@@ -22,21 +22,16 @@ pub(crate) fn aug_binop(op: &str) -> Option<BinOp>
 {
     match op
     {
-        "+=" => Some(BinOp::Add), "-=" => Some(BinOp::Sub), "*=" => Some(BinOp::Mult),
-        "/=" => Some(BinOp::Div), "//=" => Some(BinOp::FloorDiv), "%=" => Some(BinOp::Mod),
-        "**=" => Some(BinOp::Pow), "&=" => Some(BinOp::BitAnd), "|=" => Some(BinOp::BitOr),
-        "^=" => Some(BinOp::BitXor), ">>=" => Some(BinOp::RShift), "<<=" => Some(BinOp::LShift),
-        "@=" => Some(BinOp::MatMult),
-        _ => None,
+        "+=" => Some(BinOp::Add), "-=" => Some(BinOp::Sub), "*=" => Some(BinOp::Mult), "/=" => Some(BinOp::Div),
+        "//=" => Some(BinOp::FloorDiv), "%=" => Some(BinOp::Mod), "**=" => Some(BinOp::Pow), "&=" => Some(BinOp::BitAnd),
+        "|=" => Some(BinOp::BitOr), "^=" => Some(BinOp::BitXor), ">>=" => Some(BinOp::RShift), "<<=" => Some(BinOp::LShift),
+        "@=" => Some(BinOp::MatMult), _ => None,
     }
 }
 
-fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
+pub(super) fn record_dict_key(container: &Expr, idx_expr: &Expr, ctx: &mut CheckContext)
 {
-    if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr))
-    {
-        ctx.flow.facts.record_dict_key(dname.clone(), canon);
-    }
+    if let (ExprKind::Name(dname), Some(canon)) = (&container.kind, canonical_key(idx_expr)) { ctx.flow.facts.record_dict_key(dname.clone(), canon); }
 }
 
 fn try_user_setitem(cont_t: &TType, idx_t: &TType, rhs_t: &TType, err_node: &Expr, stmt_span: Span, ctx: &mut CheckContext) -> bool
@@ -62,14 +57,19 @@ pub(super) fn check_assign_subscript(
         if matches!(cont_t, TType::Never) || crate::types::query::contains_unknown(&cont_t, &ctx.type_env) || crate::types::query::is_possibly_none(&cont_t) { return; }
         let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
         let idx_t = ctx.expr_types.get(&idx_expr.id).cloned().unwrap_or(TType::Unknown);
+        let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);
+        if ts.len() > 1 { crate::analysis::stmt::assign_union::check_union_subscript_write(&ts, target, container, slice, idx_expr, &idx_t, &val_t, val_expr, Some(op_s), stmt_span, ctx); return; }
         if try_user_setitem(&cont_t, &idx_t, &res_t, target, stmt_span, ctx) { return; }
         if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, None, stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, &res_t, &ev, val_expr, ctx); }
         return;
     }
     let Some(cont_t) = check_sub_usable(container, "subscript-assign", ctx) else { check_expr(val_expr, ctx, None); return; };
-    let SubscriptSlice::Index(idx_expr) = slice else { check_expr(val_expr, ctx, None); ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
+    if let SubscriptSlice::Slice { lower, upper, step } = slice { let vt = check_expr(val_expr, ctx, None); crate::analysis::stmt::assign_union::check_slice_assign(&cont_t, lower.as_deref(), upper.as_deref(), step.as_deref(), &vt, target, val_expr, stmt_span, ctx); return; }
+    let SubscriptSlice::Index(idx_expr) = slice else { unreachable!(); };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
+    let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);
+    if ts.len() > 1 { let vt = check_expr(val_expr, ctx, None); crate::analysis::stmt::assign_union::check_union_subscript_write(&ts, target, container, slice, idx_expr, &idx_t, &vt, val_expr, None, stmt_span, ctx); return; }
     if matches!(&cont_t, TType::Class(_) | TType::Interface(_)) { let vt = check_expr(val_expr, ctx, None); try_user_setitem(&cont_t, &idx_t, &vt, target, stmt_span, ctx); return; }
     let exp_v = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx);
     let vt = check_expr(val_expr, ctx, exp_v.as_ref());
@@ -86,6 +86,8 @@ pub(super) fn assign_subscript_val(
     let SubscriptSlice::Index(idx_expr) = slice else { ctx.span_error(stmt_span, "TY204", "Slice assignment is not supported"); return; };
     let key_exp = match &cont_t { TType::Dict(dk, _) => Some(dk.as_ref()), _ => None };
     let idx_t = check_expr(idx_expr, ctx, key_exp);
+    let ts = crate::analysis::stmt::assign_union::expand_write_targets(&cont_t, &ctx.type_env);
+    if ts.len() > 1 { crate::analysis::stmt::assign_union::check_union_subscript_write(&ts, val_span_expr, container, slice, idx_expr, &idx_t, val_t, val_span_expr, None, stmt_span, ctx); return; }
     if try_user_setitem(&cont_t, &idx_t, val_t, val_span_expr, stmt_span, ctx) { return; }
     if let Some(ev) = check_slot_and_key(&cont_t, idx_expr, Some(&idx_t), stmt_span, ctx) { check_write_val(&cont_t, container, idx_expr, val_t, &ev, val_span_expr, ctx); }
 }
@@ -104,20 +106,12 @@ fn check_write_val(cont_t: &TType, container: &Expr, idx_expr: &Expr, vt: &TType
     }
 }
 
-fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<&TType>, stmt_span: Span, ctx: &mut CheckContext) -> Option<TType>
+pub(super) fn check_slot_and_key(cont_t: &TType, idx_expr: &Expr, idx_t: Option<&TType>, stmt_span: Span, ctx: &mut CheckContext) -> Option<TType>
 {
     match cont_t
     {
-        TType::List(elem) =>
-        {
-            if let Some(it) = idx_t { if !is_assignable(it, &TType::int(), &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "List index must be int"); } }
-            Some((**elem).clone())
-        }
-        TType::Dict(dk, dv) =>
-        {
-            if let Some(it) = idx_t { if !is_assignable(it, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "Dict key type mismatch"); } }
-            Some((**dv).clone())
-        }
+        TType::List(elem) => { if let Some(it) = idx_t { if !is_assignable(it, &TType::int(), &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "List index must be int"); } } Some((**elem).clone()) }
+        TType::Dict(dk, dv) => { if let Some(it) = idx_t { if !is_assignable(it, dk, &ctx.type_env) { ctx.expr_error(idx_expr, "TY204", "Dict key type mismatch"); } } Some((**dv).clone()) }
         TType::TypedDict(shape) => shape_slot_type(shape, idx_expr, ctx),
         _ => { ctx.span_error(stmt_span, "TY204", format!("Type '{}' is immutable", format_type(cont_t))); None }
     }
@@ -161,12 +155,9 @@ pub(super) fn assign_unpack(elts: &[Expr], val_t: &TType, val_expr: &Expr, span:
             crate::analysis::effects::invalidate_iter(&res, val_expr, false, ctx);
             elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(e.clone()) } else { (**e).clone() }).collect()
         }
-        TType::Tuple { elems, variadic: true } =>
-        {
-            let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) };
-            elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect()
-        }
+        TType::Tuple { elems, variadic: true } => { let u = if elems.is_empty() { TType::Unknown } else { make_union(elems.clone()) }; elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(u.clone())) } else { u.clone() }).collect() }
         TType::Range => elts.iter().map(|sub| if matches!(sub.kind, ExprKind::Starred(_)) { TType::List(Box::new(TType::int())) } else { TType::int() }).collect(),
+        TType::Class(c) if crate::analysis::decls::namedtuple::namedtuple_elems(c).is_some() => { let se = crate::analysis::decls::namedtuple::namedtuple_elems(c).unwrap_or_default(); if se.len() == elts.len() && star_i.is_none() { se } else { se.into_iter().take(elts.len()).collect() } }
         TType::Union(ms) if star_i.is_none() && !ms.is_empty() && ms.iter().all(|m| matches!(resolve_type(m, &ctx.type_env), TType::Tuple { elems, variadic: false } if elems.len() == elts.len())) =>
             (0..elts.len()).map(|i| make_union(ms.iter().filter_map(|m| if let TType::Tuple { elems, .. } = resolve_type(m, &ctx.type_env) { elems.get(i).cloned() } else { None }).collect())).collect(),
         _ =>

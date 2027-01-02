@@ -53,12 +53,19 @@ pub(crate) fn unify_tv(
             for (p, a) in pb.1.iter().zip(ab.1.iter()) { unify_tv(p, a, mapping, locked, true, env); }
         }
         (TType::Iterator(pe), TType::Iterator(ae))
+        | (TType::AsyncIterable(pe), TType::AsyncIterable(ae))
+        | (TType::AsyncIterator(pe), TType::AsyncIterator(ae))
         | (TType::Awaitable(pe), TType::Awaitable(ae)) | (TType::Type(pe), TType::Type(ae)) => unify_tv(pe, ae, mapping, locked, in_invariant, env),
+        (TType::Iterator(pe), ae) => if let Some(ie) = crate::types::protocols::iterator_elem(ae, env) { unify_tv(pe, &ie, mapping, locked, in_invariant, env); },
+        (TType::AsyncIterator(pe), ae) => if let Some(ie) = crate::types::protocols::async_iterator_elem(ae, env) { unify_tv(pe, &ie, mapping, locked, in_invariant, env); },
+        (TType::AsyncIterable(pe), ae) => if let Some(ie) = crate::types::protocols::async_iterable_elem(ae, env) { unify_tv(pe, &ie, mapping, locked, in_invariant, env); },
+        (TType::Generator(pg), TType::Generator(ag)) => { unify_tv(&pg.0, &ag.0, mapping, locked, in_invariant, env); unify_tv(&pg.1, &ag.1, mapping, locked, in_invariant, env); unify_tv(&pg.2, &ag.2, mapping, locked, in_invariant, env); }
+        (TType::AsyncGenerator(pg), TType::AsyncGenerator(ag)) => { unify_tv(&pg.0, &ag.0, mapping, locked, in_invariant, env); unify_tv(&pg.1, &ag.1, mapping, locked, in_invariant, env); }
         (TType::Tuple { elems: pe, .. }, TType::Tuple { elems: ae, .. }) if pe.len() == ae.len() =>
         {
             for (p, a) in pe.iter().zip(ae.iter()) { unify_tv(p, a, mapping, locked, in_invariant, env); }
         }
-        (TType::Func(pf), TType::Func(af)) if pf.params.len() == af.params.len() =>
+        (TType::Func(pf), TType::Func(af)) if pf.param_spec.is_some() || pf.params.len() == af.params.len() =>
         {
             for (p, a) in pf.params.iter().zip(af.params.iter()) { unify_tv(&p.ty, &a.ty, mapping, locked, in_invariant, env); }
             unify_tv(&pf.ret, &af.ret, mapping, locked, in_invariant, env);
@@ -106,7 +113,7 @@ pub(crate) fn check_dataclass_field(call: &Expr, args: &[Expr], keywords: &[(Opt
                 else { None };
                 let res = if let Some(c) = ft { c } else
                 {
-                    let exp_f = expected.map(|e| TType::Func(FuncType { params: Vec::new(), ret: Box::new(e.clone()), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }));
+                    let exp_f = expected.map(|e| TType::Func(FuncType::simple(Vec::new(), e.clone())));
                     match resolve_type(&check_expr(v, ctx, exp_f.as_ref()), &ctx.type_env)
                     {
                         TType::Func(f) => *f.ret,

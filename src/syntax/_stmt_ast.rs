@@ -67,6 +67,7 @@ pub struct TryHandler
     pub exc_type: Option<Expr>,
     pub name: Option<String>,
     pub body: Vec<Stmt>,
+    pub is_star: bool,
     pub span: Span,
 }
 
@@ -108,6 +109,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         value: TypeNode,
         is_private: bool,
     },
@@ -115,6 +117,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         fields: Vec<InterfaceField>,
         methods: Vec<InterfaceMethod>,
         is_private: bool,
@@ -123,6 +126,7 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         params: Vec<ParamNode>,
         ret: Option<TypeNode>,
         body: Vec<Stmt>,
@@ -134,7 +138,9 @@ pub enum StmtKind
     {
         name: String,
         type_params: Vec<String>,
+        type_param_specs: Vec<crate::syntax::TypeParamSpec>,
         bases: Vec<Expr>,
+        keywords: Vec<(Option<String>, Expr)>,
         fields: Vec<InterfaceField>,
         methods: Vec<Stmt>,
         body: Vec<Stmt>,
@@ -148,6 +154,19 @@ pub enum StmtKind
         type_ann: Option<TypeNode>,
         value: Option<Expr>,
         is_private: bool,
+    },
+    VarUnpack
+    {
+        kind: VarKind,
+        target: Expr,
+        value: Expr,
+        is_private: bool,
+    },
+    AnnAssign
+    {
+        target: Expr,
+        type_ann: TypeNode,
+        value: Option<Expr>,
     },
     Assign { target: Expr, value: Expr, op: Option<String> },
     AssignChain { targets: Vec<Expr>, value: Expr },

@@ -11,6 +11,7 @@ pub enum Primitive
 {
     Int,
     Float,
+    Complex,
     Str,
     Bool,
     Bytes,
@@ -51,6 +52,10 @@ pub enum TType
     Range,
     Iterable(Box<TType>),
     Iterator(Box<TType>),
+    AsyncIterable(Box<TType>),
+    AsyncIterator(Box<TType>),
+    Generator(Box<(TType, TType, TType)>),
+    AsyncGenerator(Box<(TType, TType)>),
     DictView(Box<TType>),
     Awaitable(Box<TType>),
     Type(Box<TType>),
@@ -72,6 +77,7 @@ impl TType
 {
     pub fn int() -> Self { Self::Primitive(Primitive::Int) }
     pub fn float() -> Self { Self::Primitive(Primitive::Float) }
+    pub fn complex() -> Self { Self::Primitive(Primitive::Complex) }
     pub fn str() -> Self { Self::Primitive(Primitive::Str) }
     pub fn bool() -> Self { Self::Primitive(Primitive::Bool) }
     pub fn bytes() -> Self { Self::Primitive(Primitive::Bytes) }

@@ -12,6 +12,33 @@ use crate::types::typesys::{ClassType, FieldSpec, FuncType, ParamKind, ParamType
 fn collect_dc_rec(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, fields: &mut Vec<FieldSpec>, frozen: &mut bool)
 {
     let res = match ty { TType::TypeRef(_) | TType::GenericRef(_) => resolve_type(ty, env), _ => ty.clone() };
+    if let TType::Union(ms) = &res
+    {
+        if ms.is_empty() || !ms.iter().all(|m| matches!(resolve_type(m, env), TType::Class(_))) { return; }
+        let mut branch_fs: Vec<Vec<FieldSpec>> = Vec::with_capacity(ms.len());
+        for m in ms
+        {
+            let mut bf = Vec::new();
+            let mut frz = false;
+            collect_dc_rec(m, env, &mut seen.clone(), &mut bf, &mut frz);
+            *frozen |= frz;
+            branch_fs.push(bf);
+        }
+        if let Some((first, rest)) = branch_fs.split_first()
+        {
+            for f0 in first
+            {
+                if rest.iter().all(|bf| bf.iter().any(|x| x.name == f0.name))
+                {
+                    let all_f: Vec<&FieldSpec> = branch_fs.iter().filter_map(|bf| bf.iter().find(|x| x.name == f0.name)).collect();
+                    let ty = if all_f.iter().all(|x| x.ty == f0.ty) { f0.ty.clone() } else { TType::Never };
+                    let m = FieldSpec { name: f0.name.clone(), ty, required: all_f.iter().all(|x| x.required), is_private: all_f.iter().any(|x| x.is_private), has_default: all_f.iter().all(|x| x.has_default), dc_init: all_f.iter().all(|x| x.dc_init), dc_kw_only: if all_f.iter().all(|x| x.dc_kw_only == f0.dc_kw_only) { f0.dc_kw_only } else { None }, dc_compare: all_f.iter().any(|x| x.dc_compare), dc_init_only: all_f.iter().any(|x| x.dc_init_only), is_class_var: all_f.iter().any(|x| x.is_class_var) };
+                    if let Some(pos) = fields.iter().position(|x| x.name == m.name) { fields[pos] = m; } else { fields.push(m); }
+                }
+            }
+        }
+        return;
+    }
     let TType::Class(c) = res else { return; };
     if !seen.insert(c.def_id.clone()) { return; }
     if c.is_frozen { *frozen = true; }
@@ -92,10 +119,16 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
     let mut inh_dc = false;
     for bt in &cls_t.base_types
     {
-        if let TType::Class(bc) = resolve_type(bt, &ctx.type_env)
+        match resolve_type(bt, &ctx.type_env)
         {
-            if bc.is_dataclass { inh_dc = true; }
-            if bc.is_ordered { cls_t.is_ordered = true; }
+            TType::Class(bc) => { if bc.is_dataclass { inh_dc = true; } if bc.is_ordered { cls_t.is_ordered = true; } }
+            TType::Union(ms) if crate::types::_union_base::is_class_union(&TType::Union(ms.clone()), &ctx.type_env) =>
+            {
+                let cs: Vec<_> = ms.iter().filter_map(|m| match resolve_type(m, &ctx.type_env) { TType::Class(c) => Some(c), _ => None }).collect();
+                if cs.iter().any(|c| c.is_dataclass) { inh_dc = true; }
+                if !cs.is_empty() && cs.iter().all(|c| c.is_ordered) { cls_t.is_ordered = true; }
+            }
+            _ => {}
         }
     }
     if !has_dc
@@ -131,6 +164,7 @@ pub(crate) fn synthesize_dataclass(stmt: &Stmt, cls_t: &mut ClassType, has_dc: b
         {
             params: init_params, ret: Box::new(TType::none()),
             type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(),
+            overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new(),
         };
         cls_t.methods.retain(|(mn, _)| mn != "__init__");
         cls_t.methods.push(("__init__".to_string(), init_fn));

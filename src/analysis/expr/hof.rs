@@ -34,7 +34,7 @@ fn resolve_callable_ty(ty: &TType, env: &TypeEnv) -> Option<FuncType>
 
 fn key_expected(elem: &TType) -> TType
 {
-    TType::Func(FuncType { params: vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
+    TType::Func(FuncType::simple(vec![ParamType::with_kind("p0", elem.clone(), false, ParamKind::PosOnly)], TType::Unknown))
 }
 
 fn check_key_arg(kw_val: &Expr, elem: &TType, call_desc: &str, ctx: &mut CheckContext) -> TType
@@ -150,7 +150,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
 {
     if args.len() < 2 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "map() requires a callable and iterable(s)"); return TType::Iterator(Box::new(TType::Unknown)); }
     let elems: Vec<TType> = args[1..].iter().map(|a| { let t = resolve_type(&check_expr(a, ctx, None), &ctx.type_env); if matches!(t, TType::Never | TType::Error) { t } else { iter_elem_type(&t, a, ctx) } }).collect();
-    let exp_fn = TType::Func(FuncType { params: elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), ret: Box::new(TType::Unknown), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
+    let exp_fn = TType::Func(FuncType::simple(elems.iter().enumerate().map(|(i, e)| ParamType::with_kind(format!("p{i}"), e.clone(), false, ParamKind::PosOnly)).collect(), TType::Unknown));
     let fn_t = resolve_type(&check_expr(&args[0], ctx, Some(&exp_fn)), &ctx.type_env);
     let callable = if let Some(f) = resolve_callable_ty(&fn_t, &ctx.type_env) { f } else { match fn_t
     {
@@ -161,7 +161,7 @@ pub(crate) fn check_map_call(call: &Expr, args: &[Expr], keywords: &[(Option<Str
             TType::Class(c) =>
             {
                 let ps = collect_class_members(&TType::Class(c.clone()), &ctx.type_env).1.get("__init__").map(|m| strip_self(m).params).unwrap_or_default();
-                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }
+                FuncType { params: ps, ret: Box::new(TType::Class(c.clone())), type_params: c.type_params, is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: c.tp_bounds }
             }
             _ => { ctx.expr_error(&args[0], "TY204", "map() first argument must be callable"); return TType::Iterator(Box::new(TType::Unknown)); }
         },

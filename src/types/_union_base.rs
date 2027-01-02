@@ -89,6 +89,7 @@ pub fn intersect_member_bundles(bundles: Vec<MemberBundle>) -> MemberBundle
             is_private: bundles.iter().any(|b| b.attrs[name].is_private),
             has_default: bundles.iter().all(|b| b.attrs[name].has_default),
             dc_init: f0.dc_init, dc_kw_only: f0.dc_kw_only, dc_compare: f0.dc_compare, dc_init_only: f0.dc_init_only,
+            is_class_var: bundles.iter().any(|b| b.attrs[name].is_class_var),
         });
     }
     for (name, p0) in &first.properties
@@ -114,18 +115,48 @@ pub fn intersect_member_bundles(bundles: Vec<MemberBundle>) -> MemberBundle
         let ok = rest.iter().all(|b|
         {
             b.methods.get(name).is_some_and(|m| m.params.len() == m0.params.len()
+                && m.params.iter().zip(&m0.params).all(|(x, y)| x.kind == y.kind && x.name == y.name)
                 && b.static_methods.contains(name) == s0 && b.class_methods.contains(name) == c0 && b.private_methods.contains(name) == p0)
         });
         if !ok { continue; }
+        let params = m0.params.iter().enumerate().map(|(i, p0)|
+        {
+            let same_ty = rest.iter().all(|b| b.methods[name].params[i].ty == p0.ty);
+            let all_def = bundles.iter().all(|b| b.methods[name].params[i].has_default);
+            let ty = if same_ty { p0.ty.clone() } else { TType::Never };
+            crate::types::typesys::ParamType::with_kind(p0.name.clone(), ty, all_def, p0.kind)
+        }).collect();
         let rets: Vec<TType> = bundles.iter().map(|b| (*b.methods[name].ret).clone()).collect();
         out.methods.insert(name.clone(), FuncType
         {
-            params: m0.params.clone(), ret: Box::new(make_union(rets)), type_params: m0.type_params.clone(),
+            params, ret: Box::new(make_union(rets)), type_params: m0.type_params.clone(),
             is_async: m0.is_async, any_params: m0.any_params, is_lru_wrapped: m0.is_lru_wrapped, orderable_tps: m0.orderable_tps.clone(),
+            overloads: Vec::new(), param_spec: m0.param_spec.clone(), tp_bounds: m0.tp_bounds.clone(),
         });
         if s0 { out.static_methods.insert(name.clone()); }
         if c0 { out.class_methods.insert(name.clone()); }
         if p0 { out.private_methods.insert(name.clone()); }
     }
     out
+}
+
+/// Return abstract method names left unimplemented on `cls` (unioning across union-base variants).
+pub fn unimplemented_abstract_methods(cls: &ClassType, env: &TypeEnv) -> BTreeSet<String>
+{
+    if let Some(vars) = expand_union_base_classes(cls, env)
+    {
+        let mut out = BTreeSet::new();
+        for v in &vars { out.extend(unimplemented_abstract_methods(v, env)); }
+        return out;
+    }
+    let mut unimpl = BTreeSet::new();
+    for node in crate::types::mro::c3_mro_nodes(&TType::Class(cls.clone()), env, true).into_iter().rev()
+    {
+        let TType::Class(c) = node else { continue; };
+        for (mn, _) in &c.methods { if !c.abstract_methods.contains(mn) { unimpl.remove(mn); } }
+        for p in &c.properties { if !c.abstract_methods.contains(&p.name) { unimpl.remove(&p.name); } }
+        for a in &c.attrs { unimpl.remove(&a.name); }
+        for am in &c.abstract_methods { unimpl.insert(am.clone()); }
+    }
+    unimpl
 }

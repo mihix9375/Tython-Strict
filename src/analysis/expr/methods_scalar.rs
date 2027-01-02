@@ -8,10 +8,7 @@ pub(super) fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamTy
 pub(super) fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::VarArgs) }
 pub(super) fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwArgs) }
 pub(super) fn ko(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwOnly) }
-pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> TType
-{
-    TType::Func(FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() })
-}
+pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> TType { TType::Func(FuncType::simple(params, ret)) }
 
 /// Built-in methods available on `int` and `bool` instances.
 pub(crate) fn int_method(attr: &str) -> Option<TType>
@@ -38,6 +35,19 @@ pub(crate) fn float_method(attr: &str) -> Option<TType>
         "conjugate" | "__abs__" | "__neg__" | "__pos__" | "__float__" => Some(fn_t(vec![], TType::float())),
         "__int__" => Some(fn_t(vec![], TType::int())),
         "as_integer_ratio" => Some(fn_t(vec![], TType::Tuple { elems: vec![TType::int(), TType::int()], variadic: false })),
+        _ => None,
+    }
+}
+
+/// Built-in methods available on `complex` instances.
+pub(crate) fn complex_method(attr: &str) -> Option<TType>
+{
+    match attr
+    {
+        "real" | "imag" => Some(TType::float()),
+        "conjugate" | "__pos__" | "__neg__" => Some(fn_t(vec![], TType::complex())),
+        "__abs__" => Some(fn_t(vec![], TType::float())),
+        "__str__" | "__repr__" => Some(fn_t(vec![], TType::str())),
         _ => None,
     }
 }
@@ -88,7 +98,7 @@ pub(crate) fn unbound_builtin_method(type_name: &str, attr: &str) -> Option<TTyp
 {
     let (recv, tps) = match type_name
     {
-        "int" => (TType::int(), vec![]), "float" => (TType::float(), vec![]), "bool" => (TType::bool(), vec![]),
+        "int" => (TType::int(), vec![]), "float" => (TType::float(), vec![]), "complex" => (TType::complex(), vec![]), "bool" => (TType::bool(), vec![]),
         "str" => (TType::str(), vec![]), "bytes" => (TType::bytes(), vec![]),
         "list" => (TType::List(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),
         "set" => (TType::Set(Box::new(TType::TypeVar { name: "T".into(), bound: None })), vec!["T".into()]),

@@ -15,7 +15,7 @@ pub(super) fn lookup_data_net_stdlib(module: &str) -> Option<ModuleExports>
         "queue" => build_queue(&mut m),
         "sqlite3" => build_sqlite3(&mut m),
         "collections.abc" =>
-            m.cs(&["Callable", "Iterable", "Iterator", "Awaitable", "Sequence", "Mapping", "MutableMapping", "AsyncIterator", "AsyncIterable", "Coroutine"], &TType::Unknown),
+            m.cs(&["Callable", "Iterable", "Iterator", "Awaitable", "Sequence", "MutableSequence", "Mapping", "MutableMapping", "MutableSet", "Set", "AsyncIterator", "AsyncIterable", "Generator", "AsyncGenerator", "Coroutine"], &TType::Unknown),
         "datetime" => build_datetime(&mut m),
         _ => return None,
     }

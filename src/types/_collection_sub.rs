@@ -1,6 +1,6 @@
 //! Subtyping rules for `Range`, `Iterable`, `Iterator`, `DictView`, `Awaitable`, and `Type`.
 
-use crate::types::protocols::{iterable_elem, iterator_elem, mapping_kv, sequence_elem};
+use crate::types::protocols::{async_iterable_elem, async_iterator_elem, iterable_elem, iterator_elem, mapping_kv, sequence_elem};
 use crate::types::subtyping::{is_assignable_inner, TypeEnv, VisitedSet};
 use crate::types::typesys::TType;
 
@@ -47,9 +47,21 @@ pub(crate) fn collection_assignable(
             is_assignable_inner(&sk, &dkv.0, env, visited) && is_assignable_inner(&sv, &dkv.1, env, visited)
         ),
         (s, TType::Iterator(de)) => iterator_elem(s, env).is_some_and(|e| is_assignable_inner(&e, de, env, visited)),
+        (s, TType::AsyncIterable(de)) => async_iterable_elem(s, env).is_some_and(|e| is_assignable_inner(&e, de, env, visited)),
+        (s, TType::AsyncIterator(de)) => async_iterator_elem(s, env).is_some_and(|e| is_assignable_inner(&e, de, env, visited)),
+        (TType::Generator(sg), TType::Generator(dg)) =>
+            is_assignable_inner(&sg.0, &dg.0, env, visited)
+                && is_assignable_inner(&dg.1, &sg.1, env, visited)
+                && is_assignable_inner(&sg.2, &dg.2, env, visited),
+        (TType::AsyncGenerator(sg), TType::AsyncGenerator(dg)) =>
+            is_assignable_inner(&sg.0, &dg.0, env, visited)
+                && is_assignable_inner(&dg.1, &sg.1, env, visited),
         (TType::DictView(se), TType::DictView(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Awaitable(se), TType::Awaitable(de)) => is_assignable_inner(se, de, env, visited),
         (TType::Type(se), TType::Type(de)) => is_assignable_inner(se, de, env, visited),
+        (TType::Class(sc), TType::Tuple { elems: de, variadic: dv }) =>
+            crate::analysis::decls::namedtuple::namedtuple_elems(sc)
+                .is_some_and(|se| tuple_assignable(&se, false, de, *dv, env, visited)),
         _ => false,
     }
 }

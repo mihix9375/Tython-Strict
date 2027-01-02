@@ -6,11 +6,11 @@ use crate::syntax::_vis_decl::{parse_type_alias, split_visibility, with_private}
 use crate::syntax::_stmt_extra::{
     parse_assert, parse_assign_or_chain, parse_del, parse_raise, parse_scope_names,
 };
-use crate::syntax::ast::{NodeId, Stmt, StmtKind, VarKind};
+use crate::syntax::_var_parser::{parse_ann_assign, parse_typed_decl, parse_var_decl};
+use crate::syntax::ast::{Stmt, StmtKind, VarKind};
 use crate::syntax::expr_parser::parse_expr_or_tuple;
 use crate::syntax::stmt_parser::Parser;
-use crate::syntax::token::{find_top_level_op, split_top_level, Span, Token};
-use crate::syntax::type_parser::parse_type_tokens;
+use crate::syntax::token::{find_top_level_op, split_top_level, Token};
 
 const ASSIGN_OPS: &[&str] = &[
     "=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "&=", "|=", "^=", ">>=", "<<=", "@=",
@@ -57,9 +57,22 @@ pub(super) fn parse_simple_stmt(
 
     if kw == "yield"
     {
-        let msg = if toks.get(1).is_some_and(|t| t.is_ident("from")) { "'yield from' is not supported yet" }
-        else { "'yield' is not supported yet" };
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", msg)]);
+        let e = if toks.len() == 1 { crate::syntax::ast::Expr { id: parser.alloc(), span, kind: crate::syntax::ast::ExprKind::Yield(None) } }
+        else if toks[1].is_ident("from")
+        {
+            if toks.len() < 3 { return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected expression after 'yield from'")]); }
+            let sub = crate::syntax::expr_parser::parse_expr(&toks[2..], filename, &mut parser.next_id)?;
+            let id = parser.alloc();
+            crate::syntax::ast::Expr { id, span: span.to(sub.span), kind: crate::syntax::ast::ExprKind::YieldFrom(Box::new(sub)) }
+        }
+        else
+        {
+            let sub = parse_expr_or_tuple(&toks[1..], filename, &mut parser.next_id)?;
+            let id = parser.alloc();
+            crate::syntax::ast::Expr { id, span: span.to(sub.span), kind: crate::syntax::ast::ExprKind::Yield(Some(Box::new(sub))) }
+        };
+        let id = parser.alloc();
+        return Ok(Stmt { id, span: e.span, kind: StmtKind::ExprStmt(e) });
     }
     if matches!(kw, "pass" | "break" | "continue")
     {
@@ -95,6 +108,13 @@ pub(super) fn parse_simple_stmt(
     {
         return Ok(with_private(parse_typed_decl(toks, filename, span, &mut parser.next_id)?, is_priv));
     }
+    if let Some(colon_i) = find_top_level_op(toks, &[":"], 0)
+    {
+        if colon_i >= 2 && find_top_level_op(&toks[..colon_i], ASSIGN_OPS, 0).is_none()
+        {
+            if let Some(st) = parse_ann_assign(toks, colon_i, filename, span, &mut parser.next_id)? { return Ok(st); }
+        }
+    }
     if let Some(assign_idx) = find_top_level_op(toks, ASSIGN_OPS, 0)
     {
         return parse_assign_or_chain(toks, assign_idx, filename, span, &mut parser.next_id);
@@ -106,80 +126,4 @@ pub(super) fn parse_simple_stmt(
     let expr = parse_expr_or_tuple(toks, filename, &mut parser.next_id)?;
     let id = parser.alloc();
     Ok(Stmt { id, span: expr.span, kind: StmtKind::ExprStmt(expr) })
-}
-
-fn parse_var_decl(
-    kind: VarKind,
-    toks: &[Token],
-    filename: &str,
-    span: Span,
-    next_id: &mut NodeId,
-) -> Result<Stmt, Vec<Diagnostic>>
-{
-    let kstr = if kind == VarKind::Const { "const" } else { "let" };
-    if toks.len() < 3 || !toks[1].is_valid_ident()
-    {
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", format!("Invalid {kstr} declaration"))]);
-    }
-    let rest = &toks[2..];
-    let eq_idx = find_top_level_op(rest, &["="], 0);
-    let before_eq = eq_idx.map_or(rest, |i| &rest[..i]);
-    let type_ann = if !before_eq.is_empty()
-    {
-        if !before_eq[0].is_op(":") || before_eq.len() < 2
-        {
-            return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", format!("Invalid type annotation in {kstr}"))]);
-        }
-        Some(parse_type_tokens(&before_eq[1..], filename, next_id)?)
-    }
-    else { None };
-    let value = if let Some(eq_i) = eq_idx
-    {
-        if eq_i + 1 >= rest.len()
-        {
-            return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", format!("Expected value after '=' in {kstr}"))]);
-        }
-        Some(parse_expr_or_tuple(&rest[eq_i + 1..], filename, next_id)?)
-    }
-    else { None };
-    if kind == VarKind::Const && value.is_none()
-    {
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "const declaration requires an initializer")]);
-    }
-    if type_ann.is_none() && value.is_none()
-    {
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "let declaration requires a type or initializer")]);
-    }
-    let id = *next_id;
-    *next_id += 1;
-    Ok(Stmt { id, span, kind: StmtKind::VarDecl { kind, name: toks[1].lexeme.clone(), type_ann, value, is_private: false } })
-}
-
-fn parse_typed_decl(
-    toks: &[Token],
-    filename: &str,
-    span: Span,
-    next_id: &mut NodeId,
-) -> Result<Stmt, Vec<Diagnostic>>
-{
-    let rest = &toks[2..];
-    let eq_idx = find_top_level_op(rest, &["="], 0);
-    let ann_toks = eq_idx.map_or(rest, |i| &rest[..i]);
-    if ann_toks.is_empty()
-    {
-        return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected type annotation after ':'")]);
-    }
-    let type_ann = Some(parse_type_tokens(ann_toks, filename, next_id)?);
-    let value = if let Some(eq_i) = eq_idx
-    {
-        if eq_i + 1 >= rest.len()
-        {
-            return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected value after '='")]);
-        }
-        Some(parse_expr_or_tuple(&rest[eq_i + 1..], filename, next_id)?)
-    }
-    else { None };
-    let id = *next_id;
-    *next_id += 1;
-    Ok(Stmt { id, span, kind: StmtKind::VarDecl { kind: VarKind::Let, name: toks[0].lexeme.clone(), type_ann, value, is_private: false } })
 }

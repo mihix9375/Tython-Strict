@@ -63,7 +63,7 @@ pub(super) fn parse_interface(
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Expected interface name")]);
     }
     let name = header[1].lexeme.clone();
-    let (type_params, idx) = parse_opt_type_params(header, 2, filename)?;
+    let (type_params, type_param_specs, idx) = parse_opt_type_params(header, 2, filename, &mut parser.next_id)?;
     if idx != header.len()
     {
         let t = &header[idx];
@@ -76,7 +76,7 @@ pub(super) fn parse_interface(
             return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Inline interface body only supports 'pass'")]);
         }
         let id = parser.alloc();
-        return Ok(Stmt { id, span, kind: StmtKind::InterfaceDef { name, type_params, fields: vec![], methods: vec![], is_private: false } });
+        return Ok(Stmt { id, span, kind: StmtKind::InterfaceDef { name, type_params, type_param_specs: type_param_specs.clone(), fields: vec![], methods: vec![], is_private: false } });
     }
     let mut fields = Vec::new();
     let mut methods = Vec::new();
@@ -85,7 +85,7 @@ pub(super) fn parse_interface(
     parser.exit_depth();
     res?;
     let id = parser.alloc();
-    Ok(Stmt { id, span, kind: StmtKind::InterfaceDef { name, type_params, fields, methods, is_private: false } })
+    Ok(Stmt { id, span, kind: StmtKind::InterfaceDef { name, type_params, type_param_specs, fields, methods, is_private: false } })
 }
 
 fn parse_interface_body(

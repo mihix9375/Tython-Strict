@@ -56,6 +56,7 @@ pub fn parse_expr_or_tuple(
         return Err(vec![Diagnostic::error(filename, 1, 1, "TY001", "Expected expression")]);
     }
     let mut c = TokCursor::new(tokens, filename, next_id, "Unexpected end of expression");
+    if c.peek_opt().is_some_and(|t| t.is_ident("yield")) { return crate::syntax::_expr_coll::parse_yield_expr(&mut c); }
     let first = parse_tuple_item(&mut c)?;
     if !c.match_op(",")
     {

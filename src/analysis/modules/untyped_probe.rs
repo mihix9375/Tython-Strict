@@ -112,7 +112,10 @@ pub(crate) fn contains_type_ref(ty: &TType) -> bool
         TType::TypeRef(n) => n != "object",
         TType::GenericRef(b) => b.1.iter().any(contains_type_ref),
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e) | TType::Iterator(e)
+        | TType::AsyncIterable(e) | TType::AsyncIterator(e)
         | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => contains_type_ref(e),
+        TType::Generator(g) => contains_type_ref(&g.0) || contains_type_ref(&g.1) || contains_type_ref(&g.2),
+        TType::AsyncGenerator(g) => contains_type_ref(&g.0) || contains_type_ref(&g.1),
         TType::Dict(k, v) => contains_type_ref(k) || contains_type_ref(v),
         TType::Mapping(kv) => contains_type_ref(&kv.0) || contains_type_ref(&kv.1),
         TType::Tuple { elems, .. } | TType::Union(elems) => elems.iter().any(contains_type_ref),

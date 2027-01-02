@@ -17,6 +17,7 @@ pub struct FieldSpec
     pub dc_kw_only: Option<bool>,
     pub dc_compare: bool,
     pub dc_init_only: bool,
+    pub is_class_var: bool,
 }
 
 impl FieldSpec
@@ -24,7 +25,7 @@ impl FieldSpec
     /// Construct a field spec (`has_default` defaults to `false`).
     pub fn new(name: impl Into<String>, ty: TType, required: bool, is_private: bool) -> Self
     {
-        Self { name: name.into(), ty, required, is_private, has_default: false, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false }
+        Self { name: name.into(), ty, required, is_private, has_default: false, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false, is_class_var: false }
     }
 
     /// Construct a field spec with an explicit `has_default` flag.
@@ -36,7 +37,7 @@ impl FieldSpec
         has_default: bool,
     ) -> Self
     {
-        Self { name: name.into(), ty, required, is_private, has_default, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false }
+        Self { name: name.into(), ty, required, is_private, has_default, dc_init: true, dc_kw_only: None, dc_compare: true, dc_init_only: false, is_class_var: false }
     }
 }
 
@@ -111,6 +112,18 @@ pub struct FuncType
     pub any_params: bool,
     pub is_lru_wrapped: bool,
     pub orderable_tps: Vec<String>,
+    pub overloads: Vec<FuncType>,
+    pub param_spec: Option<String>,
+    pub tp_bounds: Vec<(String, Vec<TType>, bool)>,
+}
+
+impl FuncType
+{
+    /// Construct a plain non-generic `FuncType` with default optional metadata.
+    pub fn simple(params: Vec<ParamType>, ret: TType) -> Self
+    {
+        Self { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() }
+    }
 }
 
 /// Structural object interface corresponding to `typing.Protocol`.
@@ -121,6 +134,8 @@ pub struct InterfaceType
     pub attrs: Vec<FieldSpec>,
     pub methods: Vec<(String, FuncType)>,
     pub type_params: Vec<String>,
+    pub tp_defaults: Vec<Option<TType>>,
+    pub tp_bounds: Vec<(String, Vec<TType>, bool)>,
 }
 
 /// Nominal class type with attributes, methods, properties, bases, and modifiers.
@@ -145,6 +160,11 @@ pub struct ClassType
     pub match_args: Option<Vec<String>>,
     pub unsafe_hash: bool,
     pub dc_eq: bool,
+    pub abstract_methods: BTreeSet<String>,
+    pub tp_defaults: Vec<Option<TType>>,
+    pub tp_bounds: Vec<(String, Vec<TType>, bool)>,
+    pub enum_members: Option<Vec<String>>,
+    pub is_enum_flag: bool,
 }
 
 /// Imported module namespace exposing public symbols and types.

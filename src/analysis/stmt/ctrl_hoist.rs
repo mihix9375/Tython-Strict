@@ -83,49 +83,67 @@ pub(crate) fn prebind_if_vars(
         let (mut tv, mut ev, mut tc, mut ec) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         collect_branch_decls(body, &mut tv, &mut tc);
         collect_branch_decls(orelse, &mut ev, &mut ec);
-        for (name, ts) in tv
+        for (name, tss) in tv
         {
-            let Some(es) = ev.get(name) else { continue; };
+            let Some(ess) = ev.get(name) else { continue; };
             if scopes.lookup_local(root, name).is_some() { continue; }
-            let (StmtKind::VarDecl { kind: tk, type_ann: ta, is_private: tp, .. }, StmtKind::VarDecl { kind: ek, type_ann: ea, is_private: ep, .. }) = (&ts.kind, &es.kind) else { continue; };
-            let tt = ta.as_ref().map(|a| resolve_type_node(a, env, diags, filename, &empty_tp, None)).unwrap_or(TType::Unknown);
-            let et = ea.as_ref().map(|a| resolve_type_node(a, env, diags, filename, &empty_tp, None)).unwrap_or(TType::Unknown);
-            let sk = if *tk == VarKind::Const && *ek == VarKind::Const { SymbolKind::Const } else { SymbolKind::Let };
-            scopes.define(root, Symbol::new(name, make_union(vec![tt, et]), sk, ts.span.line, ts.span.col, *tp || *ep));
+            let (mut tys, mut all_const, mut any_priv) = (Vec::new(), true, false);
+            let mut first_span = None;
+            for vs in tss.into_iter().chain(ess.iter().copied())
+            {
+                let StmtKind::VarDecl { kind, type_ann, is_private, .. } = &vs.kind else { continue; };
+                if first_span.is_none() { first_span = Some(vs.span); }
+                tys.push(type_ann.as_ref().map(|a| resolve_type_node(a, env, diags, filename, &empty_tp, None)).unwrap_or(TType::Unknown));
+                all_const &= *kind == VarKind::Const;
+                any_priv |= *is_private;
+            }
+            if let Some(sp) = first_span
+            {
+                let sk = if all_const { SymbolKind::Const } else { SymbolKind::Let };
+                scopes.define(root, Symbol::new(name, make_union(tys), sk, sp.line, sp.col, any_priv));
+            }
         }
-        for (name, ts) in tc
+        for (name, tss) in tc
         {
-            let Some(es) = ec.get(name) else { continue; };
+            let Some(ess) = ec.get(name) else { continue; };
             if scopes.lookup_local(root, name).is_some() { continue; }
-            let (StmtKind::ClassDef { type_params: ttp, bases: tb, fields: tf, methods: tm, body: tbody, decorators: td, is_private: tpriv, .. },
-                 StmtKind::ClassDef { type_params: etp, bases: eb, fields: ef, methods: em, body: ebody, decorators: ed, is_private: epriv, .. }) = (&ts.kind, &es.kind) else { continue; };
-            let c1 = resolve_class_full(name, ttp, tb, tf, tm, tbody, td, env, diags, filename, ts.span, dc_aliases);
-            let c2 = resolve_class_full(name, etp, eb, ef, em, ebody, ed, env, diags, filename, es.span, dc_aliases);
-            let (id1, id2) = (c1.def_id.clone(), c2.def_id.clone());
-            let (t1, t2) = (TType::Class(c1), TType::Class(c2));
-            env.insert(id1, t1.clone()); env.insert(id2, t2.clone());
-            let u = make_union(vec![t1, t2]);
-            env.insert(name.to_string(), u.clone());
-            scopes.define(root, Symbol::new(name, TType::Type(Box::new(u)), SymbolKind::Class, ts.span.line, ts.span.col, *tpriv || *epriv));
+            let (mut tys, mut any_priv, mut first_span) = (Vec::new(), false, None);
+            for cs in tss.into_iter().chain(ess.iter().copied())
+            {
+                let StmtKind::ClassDef { type_params, type_param_specs, bases, fields, methods, body, decorators, is_private, .. } = &cs.kind else { continue; };
+                if first_span.is_none() { first_span = Some(cs.span); }
+                let mut cls = resolve_class_full(name, type_params, type_param_specs, bases, fields, methods, body, decorators, env, diags, filename, cs.span, dc_aliases);
+                crate::analysis::decls::legacy_bind::finalize_special_class(cs, bases, &mut cls, env, diags, filename);
+                let ct = TType::Class(cls.clone());
+                env.insert(cls.def_id, ct.clone());
+                tys.push(ct);
+                any_priv |= *is_private;
+            }
+            if let Some(sp) = first_span
+            {
+                let u = make_union(tys);
+                env.insert(name.to_string(), u.clone());
+                scopes.define(root, Symbol::new(name, TType::Type(Box::new(u)), SymbolKind::Class, sp.line, sp.col, any_priv));
+            }
         }
     }
 }
 
-fn collect_branch_decls<'a>(stmts: &'a [Stmt], vars: &mut HashMap<&'a str, &'a Stmt>, clss: &mut HashMap<&'a str, &'a Stmt>)
+fn collect_branch_decls<'a>(stmts: &'a [Stmt], vars: &mut HashMap<&'a str, Vec<&'a Stmt>>, clss: &mut HashMap<&'a str, Vec<&'a Stmt>>)
 {
     for s in stmts
     {
         match &s.kind
         {
-            StmtKind::VarDecl { name, .. } => { vars.entry(name.as_str()).or_insert(s); }
-            StmtKind::ClassDef { name, .. } => { clss.entry(name.as_str()).or_insert(s); }
-            StmtKind::If { body, orelse, .. } =>
+            StmtKind::VarDecl { name, .. } => { vars.entry(name.as_str()).or_insert_with(|| vec![s]); }
+            StmtKind::ClassDef { name, .. } => { clss.entry(name.as_str()).or_insert_with(|| vec![s]); }
+            StmtKind::If { body, orelse, .. } if !orelse.is_empty() =>
             {
                 let (mut tv, mut ev, mut tc, mut ec) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
                 collect_branch_decls(body, &mut tv, &mut tc);
                 collect_branch_decls(orelse, &mut ev, &mut ec);
-                for (k, st) in tv { if ev.contains_key(k) { vars.entry(k).or_insert(st); } }
-                for (k, st) in tc { if ec.contains_key(k) { clss.entry(k).or_insert(st); } }
+                for (k, mut st) in tv { if let Some(mut es) = ev.remove(k) { st.append(&mut es); vars.entry(k).or_insert(st); } }
+                for (k, mut st) in tc { if let Some(mut es) = ec.remove(k) { st.append(&mut es); clss.entry(k).or_insert(st); } }
             }
             _ => {}
         }

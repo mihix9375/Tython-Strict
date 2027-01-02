@@ -32,7 +32,6 @@ pub(super) fn lookup_runtime_stdlib(module: &str) -> Option<ModuleExports>
         "typing" =>
         {
             for s in TYPING_SYMBOLS { m.c(s, TType::Unknown); }
-            m.cs(&["Iterable", "Iterator", "Awaitable", "Sequence", "Mapping", "MutableMapping", "AsyncIterator", "Protocol", "Final"], &TType::Unknown);
             m.f("cast", vec![p("typ", TType::Unknown, false), p("val", TType::Unknown, false)], TType::Unknown);
             let tv_f = TType::TypeVar { name: "F".into(), bound: None };
             m.gf("overload", &["F"], vec![p("fn", tv_f.clone(), false)], tv_f.clone());
@@ -53,9 +52,10 @@ pub(super) fn lookup_runtime_stdlib(module: &str) -> Option<ModuleExports>
         "functools" =>
         {
             let tv_f = TType::TypeVar { name: "F".into(), bound: None };
-            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() });
+            let id_dec = TType::Func(FuncType { params: vec![p("f", tv_f.clone(), false)], ret: Box::new(tv_f.clone()), type_params: vec!["F".into()], is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() });
             m.vs(&["reduce", "partial", "cmp_to_key"], &TType::Unknown);
             m.gf("cache", &["F"], vec![p("f", tv_f.clone(), false)], tv_f.clone());
+            m.gf("cached_property", &["F"], vec![p("func", tv_f.clone(), false)], tv_f.clone());
             m.gf("total_ordering", &["F"], vec![p("cls", tv_f.clone(), false)], tv_f);
             m.f("lru_cache", vec![p("maxsize", TType::Union(vec![TType::int(), TType::none()]), true), p("typed", TType::bool(), true)], id_dec.clone());
             m.f("wraps", vec![p("wrapped", TType::Unknown, false), va("a", TType::Unknown), kw("kw", TType::Unknown)], id_dec);
@@ -171,15 +171,6 @@ pub(super) fn lookup_runtime_stdlib(module: &str) -> Option<ModuleExports>
             m.fs(&["quote", "unquote", "quote_plus", "unquote_plus"], &[p("s", TType::str(), false)], &TType::str());
             m.f("urljoin", vec![p("base", TType::str(), false), p("url", TType::str(), false)], TType::str());
             m.f("parse_qs", vec![p("qs", TType::str(), false)], TType::Dict(Box::new(TType::str()), Box::new(TType::List(Box::new(TType::str())))));
-        }
-        "asyncio" =>
-        {
-            let tv = TType::TypeVar { name: "T".into(), bound: None };
-            let aw_t = TType::Awaitable(Box::new(tv.clone()));
-            m.gf("run", &["T"], vec![p("main", aw_t.clone(), false)], tv);
-            m.gf("create_task", &["T"], vec![p("coro", aw_t.clone(), false)], aw_t);
-            m.f("sleep", vec![p("delay", TType::float(), false)], TType::Awaitable(Box::new(TType::none())));
-            m.f("gather", vec![va("aws", TType::Unknown)], TType::Awaitable(Box::new(TType::List(Box::new(TType::Unknown)))));
         }
         _ => return None,
     }

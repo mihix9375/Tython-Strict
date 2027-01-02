@@ -51,6 +51,7 @@ fn numeric_dist(ty: &TType) -> Option<TType>
         TType::Never => Some(TType::Never),
         TType::Primitive(Primitive::Int) | TType::Literal(LiteralVal::Int(_)) => Some(TType::int()),
         TType::Primitive(Primitive::Float) => Some(TType::float()),
+        TType::Primitive(Primitive::Complex) => Some(TType::complex()),
         TType::Union(ms) => { let mut out = Vec::with_capacity(ms.len()); for m in ms { out.push(numeric_dist(m)?); } Some(make_union(out)) }
         _ => None,
     }
@@ -66,7 +67,7 @@ fn check_abs(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ct
 {
     if args.len() != 1 || !keywords.is_empty() { ctx.expr_error(call, "TY204", "abs() takes exactly 1 positional argument"); return TType::Never; }
     let Some(t) = check_expr_usable(&args[0], "pass to abs()", ctx) else { return TType::Never; };
-    if let Some(nt) = numeric_dist(&t) { return nt; }
+    if let Some(nt) = numeric_dist(&t) { return if nt == TType::complex() { TType::float() } else { nt }; }
     if let Some(dt) = check_abs_dunder(&t, &args[0], ctx) { return dt; }
     ctx.expr_error(&args[0], "TY204", format!("abs() requires int or float, got '{}'", format_type(&t)));
     TType::Never
@@ -81,7 +82,7 @@ fn check_round(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], 
     }
     else { ctx.expr_error(call, "TY204", "round() expects 1 or 2 arguments"); return TType::Never; };
     let Some(xt) = check_expr_usable(&args[0], "pass to round()", ctx) else { return TType::Never; };
-    let Some(num_t) = numeric_dist(&xt) else { ctx.expr_error(&args[0], "TY204", format!("round() requires int or float, got '{}'", format_type(&xt))); return TType::Never; };
+    let Some(num_t) = numeric_dist(&xt).filter(|t| *t != TType::complex()) else { ctx.expr_error(&args[0], "TY204", format!("round() requires int or float, got '{}'", format_type(&xt))); return TType::Never; };
     let Some(nd) = ndigits else { return TType::int(); };
     let nd_t = resolve_type(&check_expr(nd, ctx, None), &ctx.type_env);
     if matches!(nd_t, TType::Primitive(Primitive::None)) { return TType::int(); }
@@ -145,6 +146,7 @@ fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
     let elem = match it_t
     {
         TType::Iterator(e) => *e,
+        TType::Generator(g) => g.0,
         other @ (TType::Class(_) | TType::Interface(_)) => invoke_dunder(&other, "__next__", &[], &args[0], ctx)
             .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }),
         other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }

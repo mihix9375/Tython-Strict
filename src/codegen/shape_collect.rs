@@ -35,6 +35,7 @@ where
             for p in params { walk_type(p, hoist_fn); }
             walk_type(ret, hoist_fn);
         }
+        TypeNode::Annotated { inner, .. } => walk_type(inner, hoist_fn),
         TypeNode::Literal { .. } | TypeNode::Ellipsis { .. } | TypeNode::EmptyTuple { .. } => {}
     }
 }

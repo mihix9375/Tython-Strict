@@ -115,6 +115,10 @@ fn map_type_rec(ty: &TType, hook: &impl Fn(&TType) -> Option<TType>, enter_nomin
         TType::Sequence(e) => TType::Sequence(go(e)),
         TType::Iterable(e) => TType::Iterable(go(e)),
         TType::Iterator(e) => TType::Iterator(go(e)),
+        TType::AsyncIterable(e) => TType::AsyncIterable(go(e)),
+        TType::AsyncIterator(e) => TType::AsyncIterator(go(e)),
+        TType::Generator(g) => TType::Generator(Box::new((map_type_rec(&g.0, hook, enter_nominal), map_type_rec(&g.1, hook, enter_nominal), map_type_rec(&g.2, hook, enter_nominal)))),
+        TType::AsyncGenerator(g) => TType::AsyncGenerator(Box::new((map_type_rec(&g.0, hook, enter_nominal), map_type_rec(&g.1, hook, enter_nominal)))),
         TType::DictView(e) => TType::DictView(go(e)),
         TType::Awaitable(e) => TType::Awaitable(go(e)),
         TType::Type(e) => TType::Type(go(e)),
@@ -134,6 +138,8 @@ fn map_type_rec(ty: &TType, hook: &impl Fn(&TType) -> Option<TType>, enter_nomin
             attrs: i.attrs.iter().map(|f| map_field(f, |t| map_type_rec(t, hook, enter_nominal))).collect(),
             methods: i.methods.iter().map(|(n, f)| (n.clone(), map_func(f, |t| map_type_rec(t, hook, enter_nominal)))).collect(),
             type_params: i.type_params.clone(),
+            tp_defaults: i.tp_defaults.iter().map(|d| d.as_ref().map(|t| map_type_rec(t, hook, enter_nominal))).collect(),
+            tp_bounds: i.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| map_type_rec(b, hook, enter_nominal)).collect(), *c)).collect(),
         }),
         TType::Class(c) if enter_nominal => TType::Class(ClassType
         {
@@ -153,6 +159,10 @@ fn map_type_rec(ty: &TType, hook: &impl Fn(&TType) -> Option<TType>, enter_nomin
             static_methods: c.static_methods.clone(), class_methods: c.class_methods.clone(),
             is_frozen: c.is_frozen, is_dataclass: c.is_dataclass, is_ordered: c.is_ordered,
             match_args: c.match_args.clone(), unsafe_hash: c.unsafe_hash, dc_eq: c.dc_eq,
+            abstract_methods: c.abstract_methods.clone(),
+            tp_defaults: c.tp_defaults.iter().map(|d| d.as_ref().map(|t| map_type_rec(t, hook, enter_nominal))).collect(),
+            tp_bounds: c.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| map_type_rec(b, hook, enter_nominal)).collect(), *c)).collect(),
+            enum_members: c.enum_members.clone(), is_enum_flag: c.is_enum_flag,
         }),
         _ => ty.clone(),
     }
@@ -164,7 +174,7 @@ fn map_field(f: &FieldSpec, mut m: impl FnMut(&TType) -> TType) -> FieldSpec
     {
         name: f.name.clone(), ty: m(&f.ty), required: f.required, is_private: f.is_private,
         has_default: f.has_default, dc_init: f.dc_init, dc_kw_only: f.dc_kw_only,
-        dc_compare: f.dc_compare, dc_init_only: f.dc_init_only,
+        dc_compare: f.dc_compare, dc_init_only: f.dc_init_only, is_class_var: f.is_class_var,
     }
 }
 
@@ -176,5 +186,13 @@ fn map_func(f: &FuncType, mut m: impl FnMut(&TType) -> TType) -> FuncType
         params, ret: Box::new(m(&f.ret)), type_params: f.type_params.clone(),
         is_async: f.is_async, any_params: f.any_params, is_lru_wrapped: f.is_lru_wrapped,
         orderable_tps: f.orderable_tps.clone(),
+        overloads: f.overloads.iter().map(|o| map_func_ref(o, &mut m)).collect(),
+        param_spec: f.param_spec.clone(),
+        tp_bounds: f.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| m(b)).collect(), *c)).collect(),
     }
+}
+fn map_func_ref(f: &FuncType, m: &mut impl FnMut(&TType) -> TType) -> FuncType
+{
+    let params = f.params.iter().map(|p| ParamType::with_kind(p.name.clone(), m(&p.ty), p.has_default, p.kind)).collect();
+    FuncType { params, ret: Box::new(m(&f.ret)), type_params: f.type_params.clone(), is_async: f.is_async, any_params: f.any_params, is_lru_wrapped: f.is_lru_wrapped, orderable_tps: f.orderable_tps.clone(), overloads: f.overloads.iter().map(|o| map_func_ref(o, m)).collect(), param_spec: f.param_spec.clone(), tp_bounds: f.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| m(b)).collect(), *c)).collect() }
 }

@@ -8,6 +8,7 @@ pub(crate) mod call_args;
 pub(crate) mod call_dispatch;
 pub(crate) mod call_extra;
 pub(crate) mod call_fresh;
+pub(crate) mod call_overload;
 pub mod calls;
 pub mod check;
 pub(crate) mod cmp;

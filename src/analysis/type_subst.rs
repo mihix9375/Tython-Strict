@@ -60,7 +60,16 @@ pub fn instantiate_generic(
     ty: &TType, args: &[TType], diagnostics: &mut Vec<Diagnostic>, filename: &str, name: &str, span: Span,
 ) -> TType
 {
-    if let Some(inst) = apply_generic_args(ty, args) { return inst; }
+    if let Some(inst) = apply_generic_args(ty, args)
+    {
+        match ty
+        {
+            TType::Class(c) => crate::analysis::expr::call_overload::check_explicit_tp_bounds(&c.type_params, &c.tp_bounds, args, &Default::default(), filename, span, diagnostics),
+            TType::Interface(i) => crate::analysis::expr::call_overload::check_explicit_tp_bounds(&i.type_params, &i.tp_bounds, args, &Default::default(), filename, span, diagnostics),
+            _ => {}
+        }
+        return inst;
+    }
     let mut t_params: Vec<String> = match ty
     {
         TType::Class(c) => c.type_params.clone(),

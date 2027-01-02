@@ -2,6 +2,7 @@
 
 pub(crate) mod ast_walk;
 pub mod builtins;
+pub mod builtins_types;
 pub mod check_ctx;
 pub mod checker;
 pub(crate) mod constraints;
@@ -17,6 +18,7 @@ pub mod pattern_match;
 pub mod scope;
 pub mod stmt;
 pub mod type_resolve;
+pub(crate) mod type_resolve_ext;
 pub mod type_subst;
 
 pub use decls::binder;

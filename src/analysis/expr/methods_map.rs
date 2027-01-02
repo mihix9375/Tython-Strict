@@ -1,6 +1,6 @@
 //! Built-in method dispatch for mappings (`dict`, `Mapping`, `TypedDict`) and all container types.
 
-use crate::analysis::expr::methods_scalar::{bytes_method, float_method, fn_t, int_method, p, str_method};
+use crate::analysis::expr::methods_scalar::{bytes_method, complex_method, float_method, fn_t, int_method, p, str_method};
 use crate::analysis::expr::methods_seq::{list_method, range_method, sequence_method, set_method, tuple_method};
 use crate::types::typesys::{make_union, Primitive, TType, TypedDictShape};
 
@@ -11,6 +11,7 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
     {
         TType::Primitive(Primitive::Int | Primitive::Bool) => int_method(attr),
         TType::Primitive(Primitive::Float) => float_method(attr),
+        TType::Primitive(Primitive::Complex) => complex_method(attr),
         TType::Primitive(Primitive::Str) => str_method(attr),
         TType::Primitive(Primitive::Bytes) => bytes_method(attr),
         TType::List(elem) => list_method(elem, attr),
@@ -21,6 +22,12 @@ pub(crate) fn container_method(ty: &TType, attr: &str) -> Option<TType>
         TType::Range => range_method(attr),
         TType::Tuple { elems, .. } => tuple_method(elems, attr),
         TType::TypedDict(shape) => typed_dict_method(ty, shape, attr),
+        TType::Generator(g) => match attr
+        {
+            "send" => Some(fn_t(vec![p("value", g.1.clone(), false)], g.0.clone())),
+            "close" => Some(fn_t(vec![], TType::none())),
+            _ => None,
+        },
         _ => None,
     }
 }

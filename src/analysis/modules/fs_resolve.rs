@@ -120,6 +120,10 @@ fn resolve_deep_ref(ty: &TType, type_env: &TypeEnv, seen: &mut BTreeSet<String>)
         TType::Mapping(kv) => TType::Mapping(Box::new((resolve_deep_ref(&kv.0, type_env, seen), resolve_deep_ref(&kv.1, type_env, seen)))),
         TType::Iterable(e) => TType::Iterable(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Iterator(e) => TType::Iterator(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::AsyncIterable(e) => TType::AsyncIterable(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::AsyncIterator(e) => TType::AsyncIterator(Box::new(resolve_deep_ref(e, type_env, seen))),
+        TType::Generator(g) => TType::Generator(Box::new((resolve_deep_ref(&g.0, type_env, seen), resolve_deep_ref(&g.1, type_env, seen), resolve_deep_ref(&g.2, type_env, seen)))),
+        TType::AsyncGenerator(g) => TType::AsyncGenerator(Box::new((resolve_deep_ref(&g.0, type_env, seen), resolve_deep_ref(&g.1, type_env, seen)))),
         TType::DictView(e) => TType::DictView(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Awaitable(e) => TType::Awaitable(Box::new(resolve_deep_ref(e, type_env, seen))),
         TType::Type(e) => TType::Type(Box::new(resolve_deep_ref(e, type_env, seen))),
@@ -133,7 +137,7 @@ pub(crate) fn resolve_func_refs(fn_t: &FuncType, type_env: &TypeEnv) -> FuncType
 {
     let params = fn_t.params.iter().map(|p| ParamType::with_kind(p.name.clone(), resolve_deep_ref(&p.ty, type_env, &mut BTreeSet::new()), p.has_default, p.kind)).collect();
     let ret = resolve_deep_ref(&fn_t.ret, type_env, &mut BTreeSet::new());
-    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params, is_lru_wrapped: fn_t.is_lru_wrapped, orderable_tps: fn_t.orderable_tps.clone() }
+    FuncType { params, ret: Box::new(ret), type_params: fn_t.type_params.clone(), is_async: fn_t.is_async, any_params: fn_t.any_params, is_lru_wrapped: fn_t.is_lru_wrapped, orderable_tps: fn_t.orderable_tps.clone(), overloads: fn_t.overloads.iter().map(|o| resolve_func_refs(o, type_env)).collect(), param_spec: fn_t.param_spec.clone(), tp_bounds: fn_t.tp_bounds.iter().map(|(n, bs, c)| (n.clone(), bs.iter().map(|b| resolve_deep_ref(b, type_env, &mut BTreeSet::new())).collect(), *c)).collect() }
 }
 
 pub(super) fn bind_typy_fallback(loader: &mut ModuleLoader, src: &str, filename: &str, resolved: &Path, mod_name: String) -> ModuleExports

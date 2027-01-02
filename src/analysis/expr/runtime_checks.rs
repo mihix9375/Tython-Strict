@@ -15,6 +15,12 @@ pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckConte
     let raw = widen_literal(&resolve_type(ty, &ctx.type_env));
     if matches!(raw, TType::Never | TType::Error) { return raw; }
     let Some(res) = require_usable(&raw, expr, "async-iterate over", ctx) else { return TType::Never; };
+    match &res
+    {
+        TType::AsyncIterator(e) | TType::AsyncIterable(e) => return (**e).clone(),
+        TType::AsyncGenerator(g) => return g.0.clone(),
+        _ => {}
+    }
     if let TType::Union(ms) = res
     {
         return make_union(ms.iter().map(|m| async_iter_elem_type(m, expr, ctx)).collect());
@@ -28,7 +34,12 @@ pub(crate) fn async_iter_elem_type(ty: &TType, expr: &Expr, ctx: &mut CheckConte
             return TType::Never;
         };
         let ret = resolve_type(&ai.ret, &ctx.type_env);
-        if let TType::Iterator(e) | TType::Iterable(e) = ret { return *e; }
+        match ret
+        {
+            TType::AsyncIterator(e) | TType::AsyncIterable(e) | TType::Iterator(e) | TType::Iterable(e) => return *e,
+            TType::AsyncGenerator(g) => return g.0,
+            _ => {}
+        }
         if matches!(ret, TType::Class(_) | TType::Interface(_))
         {
             if let Some(an) = lookup_dunder(&ret, "__anext__", &ctx.type_env)
@@ -138,6 +149,10 @@ pub(crate) fn is_hashable_inner(ty: &TType, env: &TypeEnv, seen: &mut std::colle
 
 fn is_hashable_class(cls: &crate::types::typesys::ClassType, env: &TypeEnv, seen: &mut std::collections::BTreeSet<String>) -> bool
 {
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, env)
+    {
+        return vars.iter().all(|v| is_hashable_class(v, env, seen));
+    }
     let order = crate::analysis::type_subst::mro_order(&TType::Class(cls.clone()), env, true);
     for node in order.iter().rev()
     {

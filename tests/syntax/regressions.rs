@@ -70,7 +70,7 @@ fn test_issue_63_common_python_syntax()
         "try:\n    raise ValueError(\"e\") from None\nexcept ValueError:\n    print(\"RAISE_FROM\")\n",
     );
     assert_ok_run("iss63", syn_ok, &["3 4 3 3 7 7 [1, 2]", "FOR_ELSE", "TRY_ELSE", "RAISE_FROM"]);
-    assert_eq!(codes("def gen() -> int:\n    yield 1\n"), vec!["TY001"]);
+    assert_eq!(codes("def gen() -> int:\n    yield 1\n"), vec!["TY204"]);
 }
 
 #[test]
@@ -89,9 +89,9 @@ fn test_issue_94_96_113_122_fstring_octal_and_syntax()
     assert_ok_run_no_ruff("iss122_semi", "const a: int = 1; const b: int = 2\nprint(a, b)\n", &["1 2"]);
     assert_ok_run_no_ruff("iss122_star", "const xs: list[int] = [1, 2, 3]\nlet h: int = 0\nlet r: list[int] = []\nh, *r = xs\nprint(h, r)\n", &["1 [2, 3]"]);
     assert_ok_run_no_ruff("iss122_type", "print(type(1).__name__)\n", &["int"]);
-    assert!(codes("const z = 1.5j\n").contains(&"TY001".to_string()));
-    assert!(codes("def g() -> int:\n    yield 1\n").contains(&"TY001".to_string()));
-    assert!(codes("def g() -> int:\n    yield from [1]\n").contains(&"TY001".to_string()));
+    assert_ok_run("iss122_cplx", "const z = 1.5j\nprint(z)\n", &["1.5j"]);
+    assert!(codes("def g() -> int:\n    yield 1\n").contains(&"TY204".to_string()));
+    assert!(codes("def g() -> int:\n    yield from [1]\n").contains(&"TY204".to_string()));
     assert!(codes("type(\"X\", (), {})\n").contains(&"TY301".to_string()));
 }
 

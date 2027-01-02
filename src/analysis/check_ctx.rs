@@ -29,6 +29,7 @@ pub struct FuncState
     pub in_staticmethod: bool, pub in_lambda: bool, pub fn_scope: ScopeId,
     pub fn_local_decls: HashSet<String>, pub fn_explicit_outer: HashSet<String>,
     pub loop_depth: usize, pub loop_frames: Vec<LoopFrame>, pub checking_top_level: bool,
+    pub(crate) yield_ctx: Option<crate::analysis::decls::gen_check::YieldCtx>,
     pub(crate) flow: FlowState,
     pub(crate) closure_flow: crate::analysis::effects::ClosureFlow,
 }
@@ -62,6 +63,7 @@ pub struct CheckContext
     pub module_deps: ModuleDeps,
     pub(crate) closure_flow: crate::analysis::effects::ClosureFlow,
     pub const_str_values: HashMap<String, String>,
+    pub(crate) yield_ctx: Option<crate::analysis::decls::gen_check::YieldCtx>,
 }
 
 impl CheckContext
@@ -83,7 +85,7 @@ impl CheckContext
             runtime_defined: HashSet::new(), checking_top_level: false,
             dc_aliases: DcAliases::default(), module_deps: ModuleDeps::default(),
             closure_flow: crate::analysis::effects::ClosureFlow::default(),
-            const_str_values: HashMap::new(),
+            const_str_values: HashMap::new(), yield_ctx: None,
         }
     }
 
@@ -169,7 +171,7 @@ impl CheckContext
             fn_scope: std::mem::replace(&mut self.fn_scope, fn_scope), fn_local_decls: std::mem::take(&mut self.fn_local_decls),
             fn_explicit_outer: std::mem::take(&mut self.fn_explicit_outer), loop_depth: std::mem::replace(&mut self.loop_depth, 0),
             loop_frames: std::mem::take(&mut self.loop_frames), checking_top_level: std::mem::replace(&mut self.checking_top_level, false),
-            flow: std::mem::take(&mut self.flow), closure_flow: std::mem::take(&mut self.closure_flow),
+            yield_ctx: self.yield_ctx.take(), flow: std::mem::take(&mut self.flow), closure_flow: std::mem::take(&mut self.closure_flow),
         }
     }
 
@@ -182,7 +184,7 @@ impl CheckContext
         self.fn_scope = prev.fn_scope; self.fn_local_decls = prev.fn_local_decls;
         self.fn_explicit_outer = prev.fn_explicit_outer;
         self.loop_depth = prev.loop_depth; self.loop_frames = prev.loop_frames;
-        self.checking_top_level = prev.checking_top_level;
+        self.checking_top_level = prev.checking_top_level; self.yield_ctx = prev.yield_ctx;
         self.flow = prev.flow; self.closure_flow = prev.closure_flow;
     }
 }

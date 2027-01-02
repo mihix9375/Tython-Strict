@@ -98,6 +98,8 @@ pub(super) fn scan_expr(scan: &mut ScopeScan, root: &Expr)
             ExprKind::Unary { operand, .. }
             | ExprKind::Attribute { value: operand, .. }
             | ExprKind::Await(operand)
+            | ExprKind::Yield(Some(operand))
+            | ExprKind::YieldFrom(operand)
             | ExprKind::Starred(operand) => stack.push(operand),
             ExprKind::Binary { left, right, .. } => { stack.push(left); stack.push(right); }
             ExprKind::BoolOp { values, .. }
@@ -151,14 +153,17 @@ pub(super) fn scan_expr(scan: &mut ScopeScan, root: &Expr)
             {
                 for p in params { if let Some(d) = &p.default { stack.push(d); } }
             }
+            ExprKind::Slice { lower, upper, step } => for e in [lower, upper, step].into_iter().flatten() { stack.push(e); },
             ExprKind::Bool(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
+            | ExprKind::Complex(_)
             | ExprKind::Str(_)
             | ExprKind::RawPyStr(_)
             | ExprKind::Bytes(_)
             | ExprKind::NoneLit
             | ExprKind::Ellipsis
+            | ExprKind::Yield(None)
             | ExprKind::Name(_) => {}
         }
     }

@@ -120,7 +120,9 @@ fn is_assignable_body(src: &TType, dst: &TType, env: &TypeEnv, visited: &mut Vis
         (TType::TypeVar { bound: Some(b), .. }, _) => is_assignable_inner(b, dst, env, visited),
         (TType::Literal(sv), TType::Literal(dv)) => sv == dv,
         (TType::Literal(sv), _) => is_assignable_inner(&literal_primitive(sv), dst, env, visited),
-        (TType::Primitive(sp), TType::Primitive(dp)) => sp == dp || (*sp == Primitive::Int && *dp == Primitive::Float),
+        (TType::Primitive(sp), TType::Primitive(dp)) => sp == dp
+            || (*sp == Primitive::Int && matches!(*dp, Primitive::Float | Primitive::Complex))
+            || (*sp == Primitive::Float && *dp == Primitive::Complex),
         (TType::List(se), TType::List(de)) | (TType::Set(se), TType::Set(de)) => mutable_container_assignable(se, de, env, visited),
         (TType::Dict(sk, sv), TType::Dict(dk, dv)) =>
         {
@@ -135,6 +137,8 @@ fn is_assignable_body(src: &TType, dst: &TType, env: &TypeEnv, visited: &mut Vis
             callable_sig(src, env).is_some_and(|cm| func_assignable(&cm, df, env, visited)),
         (TType::Class(_) | TType::Interface(_), TType::Interface(di)) => interface_assignable(src, di, env, visited),
         (TType::Class(sc), TType::Class(dc)) => is_subclass(sc, dc, env, &mut BTreeSet::new(), visited),
+        (TType::Class(sc), dst_p @ TType::Primitive(_)) =>
+            sc.base_types.iter().any(|bt| is_assignable_inner(bt, dst_p, env, visited)),
         (TType::Super(a), TType::Super(b)) => a == b,
         _ => collection_assignable(src, dst, env, visited),
     }

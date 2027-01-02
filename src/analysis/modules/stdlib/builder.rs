@@ -12,10 +12,7 @@ pub(super) fn p(name: &str, ty: TType, has_default: bool) -> ParamType { ParamTy
 pub(super) fn va(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::VarArgs) }
 pub(super) fn kw(name: &str, ty: TType) -> ParamType { ParamType::with_kind(name, ty, true, ParamKind::KwArgs) }
 pub(super) fn fld(name: &str, ty: TType) -> FieldSpec { FieldSpec::new(name, ty, true, false) }
-pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> FuncType
-{
-    FuncType { params, ret: Box::new(ret), type_params: Vec::new(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }
-}
+pub(super) fn fn_t(params: Vec<ParamType>, ret: TType) -> FuncType { FuncType::simple(params, ret) }
 
 pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, FuncType)>) -> ClassType
 {
@@ -26,6 +23,7 @@ pub(super) fn mk_cls(name: &str, attrs: Vec<FieldSpec>, methods: Vec<(&str, Func
         bases: Vec::new(), base_types: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         is_dataclass: false, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true,
+        abstract_methods: BTreeSet::new(), tp_defaults: Vec::new(), tp_bounds: Vec::new(), enum_members: None, is_enum_flag: false,
     }
 }
 
@@ -48,7 +46,8 @@ impl StubMod
     pub(super) fn c(&mut self, n: &str, t: TType) { self.symbols.insert(n.into(), Symbol::new(n, t, SymbolKind::Const, 1, 1, false)); }
     pub(super) fn cs(&mut self, ns: &[&str], t: &TType) { for n in ns { self.c(n, t.clone()); } }
     pub(super) fn f(&mut self, n: &str, ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(fn_t(ps, r)), SymbolKind::Func, 1, 1, false)); }
-    pub(super) fn gf(&mut self, n: &str, tps: &[&str], ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(FuncType { params: ps, ret: Box::new(r), type_params: tps.iter().map(|s| s.to_string()).collect(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() }), SymbolKind::Func, 1, 1, false)); }
+    pub(super) fn symbols_insert_func(&mut self, n: &str, f: FuncType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(f), SymbolKind::Func, 1, 1, false)); }
+    pub(super) fn gf(&mut self, n: &str, tps: &[&str], ps: Vec<ParamType>, r: TType) { self.symbols.insert(n.into(), Symbol::new(n, TType::Func(FuncType { params: ps, ret: Box::new(r), type_params: tps.iter().map(|s| s.to_string()).collect(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: Vec::new() }), SymbolKind::Func, 1, 1, false)); }
     pub(super) fn fs(&mut self, ns: &[&str], ps: &[ParamType], r: &TType) { for n in ns { self.f(n, ps.to_vec(), r.clone()); } }
     pub(super) fn v(&mut self, n: &str, r: TType) { self.f(n, vec![va("args", TType::Unknown), kw("kwargs", TType::Unknown)], r); }
     pub(super) fn vs(&mut self, ns: &[&str], r: &TType) { for n in ns { self.v(n, r.clone()); } }
@@ -128,7 +127,7 @@ pub(crate) fn supports_write_iface() -> TType
     {
         name: "SupportsWrite".to_string(), attrs: Vec::new(),
         methods: vec![("write".to_string(), fn_t(vec![p("self", TType::Unknown, false), p("s", TType::str(), false)], TType::Unknown))],
-        type_params: Vec::new(),
+        type_params: Vec::new(), tp_defaults: Vec::new(), tp_bounds: Vec::new(),
     })
 }
 

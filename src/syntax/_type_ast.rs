@@ -51,6 +51,13 @@ pub enum TypeNode
         ret: Box<TypeNode>,
         span: Span,
     },
+    Annotated
+    {
+        id: NodeId,
+        inner: Box<TypeNode>,
+        meta: Vec<crate::syntax::ast::Expr>,
+        span: Span,
+    },
     Ellipsis
     {
         id: NodeId,
@@ -75,6 +82,7 @@ impl TypeNode
             | Self::Union { id, .. }
             | Self::DictShape { id, .. }
             | Self::Callable { id, .. }
+            | Self::Annotated { id, .. }
             | Self::Ellipsis { id, .. }
             | Self::EmptyTuple { id, .. } => *id,
         }
@@ -90,6 +98,7 @@ impl TypeNode
             | Self::Union { span, .. }
             | Self::DictShape { span, .. }
             | Self::Callable { span, .. }
+            | Self::Annotated { span, .. }
             | Self::Ellipsis { span, .. }
             | Self::EmptyTuple { span, .. } => *span,
         }

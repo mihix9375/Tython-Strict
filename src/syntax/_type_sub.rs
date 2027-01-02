@@ -48,7 +48,26 @@ fn parse_literal_item(c: &mut TokCursor<'_>) -> Result<TypeNode, Vec<Diagnostic>
     Ok(TypeNode::Literal { id, value: val, span })
 }
 
-/// Parse `Callable[[P1, ...], R]` or `Callable[..., R]`.
+/// Parse `Annotated[T, meta1, ...]` keeping metadata expressions for codegen.
+pub(super) fn parse_annotated(c: &mut TokCursor<'_>, start: Span) -> Result<TypeNode, Vec<Diagnostic>>
+{
+    let inner = Box::new(parse_union(c)?);
+    let mut meta = Vec::new();
+    while c.match_op(",")
+    {
+        if c.match_op("]") { break; }
+        meta.push(crate::syntax::expr_parser::parse_single_expr(c)?);
+    }
+    if meta.is_empty()
+    {
+        return Err(vec![c.err(&c.tokens[c.pos.saturating_sub(1)], "Annotated[...] requires metadata arguments")]);
+    }
+    if !c.tokens.get(c.pos.saturating_sub(1)).is_some_and(|t| t.is_op("]")) { c.expect_op("]")?; }
+    let id = c.alloc();
+    Ok(TypeNode::Annotated { id, inner, meta, span: start.to(c.prev_span()) })
+}
+
+/// Parse `Callable[[P1, ...], R]`, `Callable[..., R]`, `Callable[P, R]`, or `Callable[Concatenate[..., P], R]`.
 pub(super) fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeNode, Vec<Diagnostic>>
 {
     let params = if c.match_op("...")
@@ -56,9 +75,8 @@ pub(super) fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeN
         let id = c.alloc();
         vec![TypeNode::Ellipsis { id, span: c.prev_span() }]
     }
-    else
+    else if c.match_op("[")
     {
-        c.expect_op("[")?;
         let mut ps = Vec::new();
         while !c.match_op("]")
         {
@@ -66,6 +84,10 @@ pub(super) fn parse_callable(c: &mut TokCursor<'_>, start: Span) -> Result<TypeN
             if !c.match_op(",") { c.expect_op("]")?; break; }
         }
         ps
+    }
+    else
+    {
+        vec![parse_union(c)?]
     };
     c.expect_op(",")?;
     let ret = Box::new(parse_union(c)?);

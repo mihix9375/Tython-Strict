@@ -49,6 +49,15 @@ pub(super) fn collect_stmt_self_refs(
                 }
                 collect_expr_self_refs(value, self_name, reads, calls);
             }
+            StmtKind::AnnAssign { target, value, .. } =>
+            {
+                if let ExprKind::Subscript { value: base, slice } = &target.kind
+                {
+                    collect_expr_self_refs(base, self_name, reads, calls);
+                    if let SubscriptSlice::Index(i) = slice.as_ref() { collect_expr_self_refs(i, self_name, reads, calls); }
+                }
+                if let Some(v) = value { collect_expr_self_refs(v, self_name, reads, calls); }
+            }
             StmtKind::AssignChain { targets, value } =>
             {
                 for t in targets { collect_expr_self_refs(t, self_name, reads, calls); }
@@ -98,7 +107,8 @@ fn collect_expr_self_refs(
         }
         ExprKind::Lambda { body, .. } => collect_expr_self_refs(body, self_name, reads, calls),
         ExprKind::Binary { left, right, .. } => { collect_expr_self_refs(left, self_name, reads, calls); collect_expr_self_refs(right, self_name, reads, calls); }
-        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand)
+        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Yield(Some(operand))
+        | ExprKind::YieldFrom(operand) | ExprKind::Starred(operand)
         | ExprKind::NamedExpr { value: operand, .. } => collect_expr_self_refs(operand, self_name, reads, calls),
         ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Tuple(values) | ExprKind::Set(values) =>
             for v in values { collect_expr_self_refs(v, self_name, reads, calls); },

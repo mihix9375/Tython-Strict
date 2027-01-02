@@ -20,6 +20,11 @@ pub(super) fn check_read_in_stmt(
             else { check_target_base_reads(target, self_name, cls_name, assigned, req_own, nested, ic); }
             chk(value, ic);
         }
+        StmtKind::AnnAssign { target, value, .. } =>
+        {
+            check_target_base_reads(target, self_name, cls_name, assigned, req_own, nested, ic);
+            if let Some(v) = value { chk(v, ic); }
+        }
         StmtKind::AssignChain { targets, value } =>
         {
             for t in targets { check_target_base_reads(t, self_name, cls_name, assigned, req_own, nested, ic); }
@@ -133,7 +138,8 @@ fn check_expr_reads(
             for (_, v) in keywords { chk(v, ic); }
         }
         ExprKind::Binary { left, right, .. } => { chk(left, ic); chk(right, ic); }
-        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Starred(operand)
+        ExprKind::Unary { operand, .. } | ExprKind::Await(operand) | ExprKind::Yield(Some(operand))
+        | ExprKind::YieldFrom(operand) | ExprKind::Starred(operand)
         | ExprKind::NamedExpr { value: operand, .. } => chk(operand, ic),
         ExprKind::BoolOp { values, .. } | ExprKind::List(values) | ExprKind::Tuple(values) | ExprKind::Set(values) => for v in values { chk(v, ic); },
         ExprKind::Dict(entries) => for (k, v) in entries { if let Some(ke) = k { chk(ke, ic); } chk(v, ic); },

@@ -46,12 +46,16 @@ pub(super) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     {
         let exc_t = if let Some(exc) = &h.exc_type
         {
-            match check_expr(exc, ctx, None)
+            let et = match check_expr(exc, ctx, None)
             {
                 TType::Tuple { elems, .. } => make_union(elems.into_iter().map(|e| if let TType::Type(i) = e { *i } else { e }).collect()),
                 TType::Type(i) => *i,
                 other => other,
-            }
+            };
+            if !matches!(resolve_type(&et, &ctx.type_env), TType::Unknown | TType::Error | TType::Never)
+                && !crate::analysis::stmt::derives_base_exception(&et, false, &ctx.type_env)
+            { ctx.expr_error(exc, "TY204", format!("Exception type must derive from BaseException, got '{}'", format_type(&et))); }
+            if h.is_star { crate::analysis::builtins::exception_class_type("ExceptionGroup") } else { et }
         }
         else { ctx.span_error(h.span, "TY302", "Bare 'except:' is forbidden; specify exception type"); lookup_builtin_value("Exception").unwrap_or(TType::Unknown) };
         let h_scope = ctx.child_scope();
@@ -116,7 +120,9 @@ fn check_context_manager(ctx_t: &TType, expr: &Expr, is_async: bool, ctx: &mut C
             if let (Some(em), true) = (methods.get(enter_m), methods.contains_key(exit_m))
             {
                 let raw_ret = (*em.ret).clone();
-                match &res { TType::Class(c) => crate::types::unfold::unfold_self_type(&raw_ret, &res, &c.name), _ => raw_ret }
+                let unfolded = match &res { TType::Class(c) => crate::types::unfold::unfold_self_type(&raw_ret, &res, &c.name), _ => raw_ret };
+                if is_async && !em.is_async { if let TType::Awaitable(inner) = resolve_type(&unfolded, &ctx.type_env) { return *inner; } }
+                unfolded
             }
             else
             {

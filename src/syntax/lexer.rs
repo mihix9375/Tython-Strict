@@ -141,9 +141,9 @@ fn next_token(
     let (s_pos, s_line, s_col) = (cur.pos, cur.line, cur.col);
     let ch = cur.peek().unwrap_or('\0');
     if ch == '"' || ch == '\'' { return lex_string(cur, "", s_pos, s_line, s_col); }
-    if ch.is_alphabetic() || ch == '_'
+    if crate::syntax::_xid_ident::is_ident_start(ch)
     {
-        while cur.peek().is_some_and(|c| c.is_alphanumeric() || c == '_') { cur.advance(); }
+        while cur.peek().is_some_and(crate::syntax::_xid_ident::is_ident_continue) { cur.advance(); }
         let ident = &cur.src[s_pos..cur.pos];
         if matches!(cur.peek(), Some('"' | '\'')) && ident.len() <= 2
             && ident.chars().all(|c| matches!(c.to_ascii_lowercase(), 'r' | 'b' | 'f' | 'u'))

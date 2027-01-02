@@ -44,6 +44,7 @@ pub enum TokenKind
     Ident(String),
     Int(String),
     Float(f64),
+    Complex(f64),
     Str
     {
         value: String,

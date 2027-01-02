@@ -43,6 +43,12 @@ pub(super) fn check_class_call(
 ) -> TType
 {
     let cls_t = TType::Class(cls.clone());
+    let unimpl = crate::types::_union_base::unimplemented_abstract_methods(cls, &ctx.type_env);
+    if !unimpl.is_empty()
+    {
+        let names: Vec<String> = unimpl.into_iter().collect();
+        ctx.expr_error(call, "TY204", format!("Cannot instantiate abstract class '{}' with unimplemented abstract method(s): {}", cls.name, names.join(", ")));
+    }
     if let Some((ow_id, ow_name)) = find_private_owner(&cls_t, "__init__", &ctx.type_env)
     {
         if ctx.in_class.as_deref() != Some(ow_id.as_str())
@@ -50,11 +56,31 @@ pub(super) fn check_class_call(
             ctx.expr_error(call, "TY211", format!("Member '__init__' is private to class '{ow_name}'"));
         }
     }
-    let (_, methods) = collect_class_members(&cls_t, &ctx.type_env);
-    let ret_t = if let Some(init) = methods.get("__init__")
+    if let Some(vars) = crate::types::_union_base::expand_union_base_classes(cls, &ctx.type_env)
+    {
+        let mark = ctx.diagnostics.len();
+        let saved_flow = ctx.flow.clone();
+        for (idx, v) in vars.iter().enumerate()
+        {
+            if idx > 0 { ctx.flow = saved_flow.clone(); }
+            check_single_class_init(v, &TType::Class(v.clone()), call, args, keywords, ctx);
+        }
+        crate::analysis::stmt::assign_union::dedup_diags_since(mark, ctx);
+        return finalize_class_type_args(cls_t, cls, expected, &ctx.type_env);
+    }
+    let ret_t = check_single_class_init(cls, &cls_t, call, args, keywords, ctx);
+    finalize_class_type_args(ret_t, cls, expected, &ctx.type_env)
+}
+
+fn check_single_class_init(
+    cls: &ClassType, cls_t: &TType, call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext,
+) -> TType
+{
+    let (_, methods) = collect_class_members(cls_t, &ctx.type_env);
+    if let Some(init) = methods.get("__init__")
     {
         let stripped = strip_self_for(init, cls.static_methods.contains("__init__"));
-        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new() };
+        let init_fn = FuncType { params: stripped.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: init.overloads.iter().map(|o| { let s = strip_self_for(o, cls.static_methods.contains("__init__")); FuncType { params: s.params, ret: Box::new(cls_t.clone()), type_params: cls.type_params.clone(), is_async: false, any_params: false, is_lru_wrapped: false, orderable_tps: Vec::new(), overloads: Vec::new(), param_spec: None, tp_bounds: cls.tp_bounds.clone() } }).collect(), param_spec: init.param_spec.clone(), tp_bounds: cls.tp_bounds.clone() };
         check_func_args(&init_fn, call, args, keywords, ctx)
     }
     else
@@ -65,9 +91,8 @@ pub(super) fn check_class_call(
             for (_, kv) in keywords { check_expr(kv, ctx, None); }
             ctx.expr_error(call, "TY204", format!("{}() takes no arguments", cls.name));
         }
-        cls_t
-    };
-    finalize_class_type_args(ret_t, cls, expected, &ctx.type_env)
+        cls_t.clone()
+    }
 }
 
 fn finalize_class_type_args(ret_t: TType, cls: &ClassType, expected: Option<&TType>, env: &TypeEnv) -> TType
@@ -82,7 +107,14 @@ fn finalize_class_type_args(ret_t: TType, cls: &ClassType, expected: Option<&TTy
             _ => None,
         })
     });
-    rc.type_args = exp_args.unwrap_or_else(|| vec![TType::Unknown; rc.type_params.len()]);
+    rc.type_args = exp_args.unwrap_or_else(||
+    {
+        if rc.tp_defaults.len() == rc.type_params.len() && rc.tp_defaults.iter().all(Option::is_some)
+        {
+            rc.tp_defaults.iter().filter_map(|d| d.clone()).collect()
+        }
+        else { vec![TType::Unknown; rc.type_params.len()] }
+    });
     rc.type_params.clear();
     TType::Class(rc)
 }

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codegen::_ctrl_emit::{emit_class, emit_func, emit_if, emit_match, emit_try};
-use crate::codegen::emit_common::{emit_interface, emit_type_alias, format_import_stmt};
+use crate::codegen::emit_common::{emit_interface_specs, emit_type_alias_specs, format_import_stmt};
 use crate::codegen::expr_emit::emit_expr;
 use crate::codegen::type_emit::TypeEmitContext;
 use crate::syntax::ast::{ExprKind, Stmt, StmtKind};
@@ -51,24 +51,26 @@ impl StmtEmitter<'_, '_>
             {
                 vec![format!("{indent}{}", format_import_stmt(stmt))]
             }
-            StmtKind::TypeAlias { name, type_params, value, .. } =>
+            StmtKind::TypeAlias { name, type_params, type_param_specs, value, .. } =>
             {
-                emit_type_alias(name, type_params, value, self.ctx)
+                emit_type_alias_specs(name, type_params, type_param_specs, value, self.ctx)
                     .into_iter().map(|ln| format!("{indent}{ln}")).collect()
             }
-            StmtKind::InterfaceDef { name, type_params, fields, methods, .. } =>
+            StmtKind::InterfaceDef { name, type_params, type_param_specs, fields, methods, .. } =>
             {
-                emit_interface(name, type_params, fields, methods, self.ctx)
+                emit_interface_specs(name, type_params, type_param_specs, fields, methods, self.ctx)
                     .into_iter().map(|ln| format!("{indent}{ln}")).collect()
             }
             StmtKind::VarDecl { kind, name, type_ann, value, .. } =>
             {
                 let ann = self.ctx.format_var_annotation(stmt.id, *kind, type_ann.as_ref());
-                match value
-                {
-                    Some(v) => vec![format!("{indent}{name}: {ann} = {}", emit_expr(v))],
-                    None => vec![format!("{indent}{name}: {ann}")],
-                }
+                match value { Some(v) => vec![format!("{indent}{name}: {ann} = {}", emit_expr(v))], None => vec![format!("{indent}{name}: {ann}")] }
+            }
+            StmtKind::VarUnpack { target, value, .. } => vec![format!("{indent}{} = {}", emit_expr(target), emit_expr(value))],
+            StmtKind::AnnAssign { target, type_ann, value } =>
+            {
+                let ann = self.ctx.emit_type_node(type_ann);
+                match value { Some(v) => vec![format!("{indent}{}: {ann} = {}", emit_expr(target), emit_expr(v))], None => vec![format!("{indent}{}: {ann}", emit_expr(target))] }
             }
             StmtKind::Assign { target, value, op } =>
             {
@@ -116,7 +118,13 @@ impl StmtEmitter<'_, '_>
                 lines.extend(self.emit_block(body, &format!("{indent}    "), class_tp));
                 lines
             }
-            StmtKind::ExprStmt(e) => vec![format!("{indent}{}", emit_expr(e))],
+            StmtKind::ExprStmt(e) => match &e.kind
+            {
+                ExprKind::Yield(Some(v)) => vec![format!("{indent}yield {}", emit_expr(v))],
+                ExprKind::Yield(None) => vec![format!("{indent}yield")],
+                ExprKind::YieldFrom(v) => vec![format!("{indent}yield from {}", emit_expr(v))],
+                _ => vec![format!("{indent}{}", emit_expr(e))],
+            },
             StmtKind::Pass => vec![format!("{indent}pass")],
             StmtKind::Break => vec![format!("{indent}break")],
             StmtKind::Continue => vec![format!("{indent}continue")],

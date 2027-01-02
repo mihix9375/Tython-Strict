@@ -1,5 +1,6 @@
 //! Cached built-in Python stdlib module stubs (`OnceLock`).
 
+pub(crate) mod async_mod;
 pub(crate) mod builder;
 pub(crate) mod data_net;
 pub(crate) mod io_os;
@@ -15,13 +16,14 @@ const ALL_STDLIB_STUBS: &[&str] = &[
     "re", "threading", "queue", "sqlite3", "collections.abc", "datetime",
     "math", "typing", "collections", "itertools", "functools", "dataclasses", "enum", "abc", "copy",
     "string", "time", "random", "hashlib", "base64", "struct", "tempfile", "shutil", "logging",
-    "argparse", "urllib", "urllib.parse", "asyncio",
+    "argparse", "urllib", "urllib.parse", "asyncio", "contextlib",
 ];
 
 fn build_stdlib_module(module: &str) -> Option<ModuleExports>
 {
     io_os::lookup_io_stdlib(module)
         .or_else(|| data_net::lookup_data_net_stdlib(module))
+        .or_else(|| async_mod::lookup_async_stdlib(module))
         .or_else(|| runtime::lookup_runtime_stdlib(module))
 }
 

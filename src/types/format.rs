@@ -58,7 +58,10 @@ fn collect_class_ids(ty: &TType, env: &TypeEnv, seen: &mut BTreeSet<String>, out
             for a in &c.type_args { collect_class_ids(a, env, seen, out); }
         }
         TType::List(e) | TType::Set(e) | TType::Sequence(e) | TType::Iterable(e)
-        | TType::Iterator(e) | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => collect_class_ids(e, env, seen, out),
+        | TType::Iterator(e) | TType::AsyncIterable(e) | TType::AsyncIterator(e)
+        | TType::DictView(e) | TType::Awaitable(e) | TType::Type(e) => collect_class_ids(e, env, seen, out),
+        TType::Generator(g) => { collect_class_ids(&g.0, env, seen, out); collect_class_ids(&g.1, env, seen, out); collect_class_ids(&g.2, env, seen, out); }
+        TType::AsyncGenerator(g) => { collect_class_ids(&g.0, env, seen, out); collect_class_ids(&g.1, env, seen, out); }
         TType::Dict(k, v) => { collect_class_ids(k, env, seen, out); collect_class_ids(v, env, seen, out); }
         TType::Mapping(kv) => { collect_class_ids(&kv.0, env, seen, out); collect_class_ids(&kv.1, env, seen, out); }
         TType::Tuple { elems, .. } | TType::Union(elems) => for e in elems { collect_class_ids(e, env, seen, out); },
@@ -105,6 +108,7 @@ fn format_type_inner(ty: &TType, ctx: Option<&DisambigCtx<'_>>) -> String
         {
             Primitive::Int => "int".to_string(),
             Primitive::Float => "float".to_string(),
+            Primitive::Complex => "complex".to_string(),
             Primitive::Str => "str".to_string(),
             Primitive::Bool => "bool".to_string(),
             Primitive::Bytes => "bytes".to_string(),
@@ -141,6 +145,10 @@ fn format_type_inner(ty: &TType, ctx: Option<&DisambigCtx<'_>>) -> String
         TType::Range => "range".to_string(),
         TType::Iterable(e) => format!("Iterable[{}]", fmt(e)),
         TType::Iterator(e) => format!("Iterator[{}]", fmt(e)),
+        TType::AsyncIterable(e) => format!("AsyncIterable[{}]", fmt(e)),
+        TType::AsyncIterator(e) => format!("AsyncIterator[{}]", fmt(e)),
+        TType::Generator(g) => format!("Generator[{}, {}, {}]", fmt(&g.0), fmt(&g.1), fmt(&g.2)),
+        TType::AsyncGenerator(g) => format!("AsyncGenerator[{}, {}]", fmt(&g.0), fmt(&g.1)),
         TType::DictView(e) => format!("DictView[{}]", fmt(e)),
         TType::Awaitable(e) => format!("Awaitable[{}]", fmt(e)),
         TType::Type(e) => format!("type[{}]", fmt(e)),
