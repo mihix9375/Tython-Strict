@@ -118,7 +118,7 @@ pub(crate) fn check_func_body(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     if ret.is_some() && (!is_gen || gen_needs_return_check(&ret_t, *is_async, &ctx.type_env))
     {
         let res_ret = resolve_type(&ret_t, &ctx.type_env);
-        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never | TType::Error) && !block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types)
+        if !matches!(res_ret, TType::Primitive(Primitive::None) | TType::Never | TType::Error) && !block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with)
         { ctx.span_error(stmt.span, "TY208", format!("Function '{name}' does not return on all paths")); }
     }
     ctx.exit_func(saved);

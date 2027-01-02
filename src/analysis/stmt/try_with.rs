@@ -14,6 +14,7 @@ use crate::analysis::scope::checks::check_not_const_rebind;
 use crate::analysis::scope::{ScopeId, Symbol, SymbolKind};
 use crate::analysis::stmt::check_block;
 use crate::analysis::stmt::ctrl::{run_branch, run_branch_scoped};
+use crate::analysis::stmt::try_star::{check_except_star_body, cm_can_suppress, is_exc_group_type};
 use crate::analysis::stmt::ctrl_hoist::{bind_target, hoist_try_decls};
 use crate::analysis::type_subst::collect_class_members;
 use crate::syntax::ast::{Expr, Stmt, StmtKind};
@@ -30,17 +31,18 @@ pub(super) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
     let mut body_inv = invalidate_mutations(body, &[], &base.facts);
     invalidate_stmt_effects(body, &mut body_inv, ctx);
     body_inv.intersect_surviving(&try_exit.facts);
-    let mut norm_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
+    let mut norm_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with);
     if !orelse.is_empty() && !norm_t
     {
         try_exit = run_branch(orelse, try_exit.facts.clone(), &try_exit.unassigned, &base.unassigned, ctx, loader);
-        norm_t = block_terminates_with_never(orelse, &ctx.exhausted_matches, &ctx.expr_types);
+        norm_t = block_terminates_with_never(orelse, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with);
     }
 
     let mut exit_facts: Option<NarrowFacts> = if norm_t { None } else { Some(try_exit.facts.clone()) };
     let mut exit_un: BTreeSet<String> = if norm_t { BTreeSet::new() } else { try_exit.unassigned.into_iter().collect() };
     let mut hoist_scopes: Vec<(ScopeId, Option<String>)> = Vec::new();
     if !norm_t { hoist_scopes.push((try_scope, None)); }
+    let (mut star_facts, mut star_un) = (body_inv.clone(), base.unassigned.clone());
 
     for h in handlers
     {
@@ -55,12 +57,18 @@ pub(super) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
             if !matches!(resolve_type(&et, &ctx.type_env), TType::Unknown | TType::Error | TType::Never)
                 && !crate::analysis::stmt::derives_base_exception(&et, false, &ctx.type_env)
             { ctx.expr_error(exc, "TY204", format!("Exception type must derive from BaseException, got '{}'", format_type(&et))); }
-            if h.is_star { crate::analysis::builtins::exception_class_type("ExceptionGroup") } else { et }
+            if h.is_star
+            {
+                if is_exc_group_type(&et, &ctx.type_env) { ctx.expr_error(exc, "TY204", "catching ExceptionGroup or BaseExceptionGroup with 'except*' is not allowed"); }
+                crate::analysis::builtins::exception_group_type("ExceptionGroup", et)
+            }
+            else { et }
         }
         else { ctx.span_error(h.span, "TY302", "Bare 'except:' is forbidden; specify exception type"); lookup_builtin_value("Exception").unwrap_or(TType::Unknown) };
+        if h.is_star { check_except_star_body(&h.body, ctx); }
         let h_scope = ctx.child_scope();
         let shadowed_outer = h.name.as_ref().is_some_and(|n| ctx.scopes.lookup(ctx.scope, n).is_some());
-        ctx.flow.unassigned = base.unassigned.clone();
+        ctx.flow.unassigned = if h.is_star { star_un.clone() } else { base.unassigned.clone() };
         if let Some(h_name) = &h.name
         {
             if check_not_const_rebind(h_name, h.span, ctx)
@@ -69,7 +77,8 @@ pub(super) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
                 ctx.scopes.define(h_scope, Symbol::new(h_name, exc_t, SymbolKind::Let, h.span.line, h.span.col, false));
             }
         }
-        let h_raw = ctx.with_facts_scope(h_scope, body_inv.clone(), |c| { check_block(&h.body, c, loader); save_flow(c) });
+        let h_in = if h.is_star { star_facts.clone() } else { body_inv.clone() };
+        let h_raw = ctx.with_facts_scope(h_scope, h_in, |c| { check_block(&h.body, c, loader); save_flow(c) });
         let mut h_exit: FlowState = filter_flow_to_scope(h_raw, h_scope, &base.unassigned, ctx);
         if shadowed_outer
         {
@@ -79,7 +88,8 @@ pub(super) fn check_try_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
                 h_exit.facts = drop_var_facts(&h_exit.facts, h_name);
             }
         }
-        if !block_terminates_with_never(&h.body, &ctx.exhausted_matches, &ctx.expr_types)
+        if h.is_star { star_facts = join_facts(&star_facts, &h_exit.facts, ctx); star_un.extend(h_exit.unassigned.iter().cloned()); }
+        if !block_terminates_with_never(&h.body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with)
         {
             hoist_scopes.push((h_scope, h.name.clone()));
             exit_un.extend(h_exit.unassigned);
@@ -141,11 +151,13 @@ pub(super) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
     if *is_async && !ctx.in_async { ctx.span_error(stmt.span, "TY204", "'async with' outside async function"); }
     let base = save_flow(ctx);
     let with_scope = ctx.child_scope();
-    let (mut targets, mut cm_types, mut with_facts) = (Vec::new(), Vec::new(), base.facts.clone());
+    let (mut targets, mut cm_types, mut with_facts, mut any_suppress) = (Vec::new(), Vec::new(), base.facts.clone(), false);
+    let prev_scope = std::mem::replace(&mut ctx.scope, with_scope);
     for item in items
     {
         let ctx_t = resolve_type(&check_expr(&item.context, ctx, None), &ctx.type_env);
         let bind_t = check_context_manager(&ctx_t, &item.context, *is_async, ctx);
+        any_suppress |= cm_can_suppress(&ctx_t, *is_async, &ctx.type_env);
         let hook = if *is_async { "__aenter__" } else { "__enter__" };
         invalidate_cm_enter(&ctx_t, hook, ctx);
         with_facts = ctx.flow.facts.clone();
@@ -157,13 +169,20 @@ pub(super) fn check_with_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut 
             ctx.flow.facts = with_facts.clone();
         }
     }
+    ctx.scope = prev_scope;
+    if any_suppress { ctx.can_suppress_with.insert(stmt.id); }
     let after_items = ctx.flow.facts.clone();
     let body_exit = ctx.with_facts_scope(with_scope, with_facts, |c| { check_block(body, c, loader); save_flow(c) });
     let filtered = filter_flow_to_scope(body_exit, with_scope, &base.unassigned, ctx);
-    ctx.flow.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
-    let mut out_facts = invalidate_mutations(body, &targets, &after_items);
-    invalidate_stmt_effects(body, &mut out_facts, ctx);
-    out_facts.intersect_surviving(&filtered.facts);
+    let mut out_facts = if any_suppress
+    {
+        ctx.flow.unassigned = base.unassigned.union(&filtered.unassigned).cloned().collect();
+        let mut f = invalidate_mutations(body, &targets, &after_items);
+        invalidate_stmt_effects(body, &mut f, ctx);
+        f.intersect_surviving(&filtered.facts);
+        f
+    }
+    else { ctx.flow.unassigned = filtered.unassigned; filtered.facts };
     let eff_env = EffectEnv::from_ctx(ctx);
     let mut dropped = Vec::new();
     for ct in &cm_types { dropped.extend(invalidate_cm_hook(ct, if *is_async { "__aexit__" } else { "__exit__" }, &mut out_facts, &eff_env)); }

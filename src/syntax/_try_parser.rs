@@ -22,13 +22,19 @@ pub(super) fn parse_try(
         return Err(vec![Diagnostic::error(filename, span.line, span.col, "TY001", "Invalid try header")]);
     }
     let body = parser.parse_suite(&inline.to_vec())?;
-    let mut handlers = Vec::new();
+    let mut handlers: Vec<TryHandler> = Vec::new();
+    let (mut saw_star, mut saw_plain) = (false, false);
     while !parser.at_end() && !parser.at_dedent() && parser.peek_lexeme() == "except"
     {
         let h_toks = parser.read_logical_line()?.to_vec();
         let h_span = h_toks[0].span;
         let (h_hdr, h_inl) = split_header_and_suite(&h_toks, filename)?;
         let (is_star, clause) = if h_hdr.get(1).is_some_and(|t| t.is_op("*")) { (true, &h_hdr[2..]) } else { (false, &h_hdr[1..]) };
+        if is_star { saw_star = true; } else { saw_plain = true; }
+        if saw_star && saw_plain
+        {
+            return Err(vec![Diagnostic::error(filename, h_span.line, h_span.col, "TY001", "cannot have both 'except' and 'except*' on the same 'try'")]);
+        }
         if is_star && clause.is_empty()
         {
             return Err(vec![Diagnostic::error(filename, h_span.line, h_span.col, "TY001", "except* requires an exception type")]);

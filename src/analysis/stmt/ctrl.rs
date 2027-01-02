@@ -78,8 +78,8 @@ pub(crate) fn check_if_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut Mo
         let (ex, es) = run_branch_scoped(orelse, combine_facts(&base.facts, &ef), &base.unassigned, &base.unassigned, ctx, loader);
         (ex, Some(es))
     };
-    let then_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
-    let else_t = !orelse.is_empty() && block_terminates_with_never(orelse, &ctx.exhausted_matches, &ctx.expr_types);
+    let then_t = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with);
+    let else_t = !orelse.is_empty() && block_terminates_with_never(orelse, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with);
     hoist_if_decls(then_scope, else_scope, then_t, else_t, ctx);
     ctx.flow = if then_t && !else_t { else_exit } else if else_t && !then_t { then_exit } else { join_flow(&then_exit, &else_exit, ctx) };
 }
@@ -109,7 +109,7 @@ pub(crate) fn check_while_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut
         });
         let frame = ctx.loop_frames.pop().unwrap_or_default();
         let filtered = filter_flow_to_scope(body_exit, loop_scope, &base.unassigned, ctx);
-        let body_term = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
+        let body_term = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with);
         let mut next_un = loop_un.clone();
         if !body_term { next_un.extend(filtered.unassigned.iter().cloned()); }
         next_un.extend(frame.continue_unassigned.into_iter().filter(|k| ctx.scopes.lookup(ctx.scope, k).is_some()));
@@ -159,7 +159,7 @@ pub(crate) fn check_for_stmt(stmt: &Stmt, ctx: &mut CheckContext, loader: &mut M
         });
         let frame = ctx.loop_frames.pop().unwrap_or_default();
         let filtered = filter_flow_to_scope(body_exit, loop_scope, &base.unassigned, ctx);
-        let body_term = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types);
+        let body_term = block_terminates_with_never(body, &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with);
         let mut next_un = loop_un.clone();
         if !body_term { next_un.extend(filtered.unassigned.iter().cloned()); }
         next_un.extend(frame.continue_unassigned.into_iter().filter(|k| ctx.scopes.lookup(ctx.scope, k).is_some()));

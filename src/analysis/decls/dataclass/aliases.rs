@@ -1,6 +1,6 @@
 //! `@dataclass` import alias resolution and decorator flag queries (`#87`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::syntax::ast::{Expr, ExprKind, ModuleNode, StmtKind};
 
@@ -13,6 +13,8 @@ pub struct DcAliases
     pub modules: HashSet<String>,
     pub field_names: HashSet<String>,
     pub replace_names: HashSet<String>,
+    pub cm_direct: HashMap<String, bool>,
+    pub cm_mods: HashSet<String>,
 }
 
 impl DcAliases
@@ -32,7 +34,18 @@ impl DcAliases
                         out.saw_dc_import = true;
                         out.modules.insert(a.clone().unwrap_or_else(|| "dataclasses".to_string()));
                     }
+                    else if n == "contextlib" { out.cm_mods.insert(a.clone().unwrap_or_else(|| "contextlib".to_string())); }
                 },
+                StmtKind::ImportFrom { module: m, names, level: 0 } if m == "contextlib" =>
+                {
+                    for (n, a) in names
+                    {
+                        let bound = a.clone().unwrap_or_else(|| n.clone());
+                        if n == "contextmanager" { out.cm_direct.insert(bound, false); }
+                        else if n == "asynccontextmanager" { out.cm_direct.insert(bound, true); }
+                        else if n == "*" { out.cm_direct.insert("contextmanager".into(), false); out.cm_direct.insert("asynccontextmanager".into(), true); }
+                    }
+                }
                 StmtKind::ImportFrom { module: m, names, level: 0 } if m == "dataclasses" =>
                 {
                     out.saw_dc_import = true;

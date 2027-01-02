@@ -32,7 +32,8 @@ pub(crate) fn check_num_builtin(
         "map" => Some(check_map_call(call, args, keywords, ctx)),
         "filter" => Some(check_filter_call(call, args, keywords, ctx)),
         "iter" => Some(check_iter(call, args, keywords, ctx)),
-        "next" => Some(check_next(call, args, keywords, ctx, expected)),
+        "next" => Some(check_next(call, args, keywords, ctx, expected, false)),
+        "anext" => Some(check_next(call, args, keywords, ctx, expected, true)),
         "open" => Some(check_open(call, args, keywords, ctx)),
         "callable" =>
         {
@@ -139,19 +140,25 @@ fn check_iter(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], c
     TType::Iterator(Box::new(match ft { TType::Func(f) => *f.ret, _ => TType::Unknown }))
 }
 
-fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext, expected: Option<&TType>) -> TType
+fn check_next(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext, expected: Option<&TType>, is_async: bool) -> TType
 {
-    if !(1..=2).contains(&args.len()) || !keywords.is_empty() { ctx.expr_error(call, "TY204", "next() expects 1 or 2 positional arguments"); return TType::Never; }
-    let Some(it_t) = check_expr_usable(&args[0], "pass to next()", ctx) else { return TType::Never; };
-    let elem = match it_t
+    let fname = if is_async { "anext" } else { "next" };
+    let wrap = |t: TType| if is_async { TType::Awaitable(Box::new(t)) } else { t };
+    if !(1..=2).contains(&args.len()) || !keywords.is_empty() { ctx.expr_error(call, "TY204", format!("{fname}() expects 1 or 2 positional arguments")); return wrap(TType::Never); }
+    let Some(it_t) = check_expr_usable(&args[0], &format!("pass to {fname}()"), ctx) else { return wrap(TType::Never); };
+    let elem = match (is_async, it_t)
     {
-        TType::Iterator(e) => *e,
-        TType::Generator(g) => g.0,
-        other @ (TType::Class(_) | TType::Interface(_)) => invoke_dunder(&other, "__next__", &[], &args[0], ctx)
+        (false, TType::Iterator(e)) | (true, TType::AsyncIterator(e)) => *e,
+        (false, TType::Generator(g)) => g.0,
+        (true, TType::AsyncGenerator(g)) => g.0,
+        (false, other @ (TType::Class(_) | TType::Interface(_))) => invoke_dunder(&other, "__next__", &[], &args[0], ctx)
             .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }),
-        other => { ctx.expr_error(&args[0], "TY204", format!("next() requires Iterator, got '{}'", format_type(&other))); TType::Never }
+        (true, other @ (TType::Class(_) | TType::Interface(_))) => invoke_dunder(&other, "__anext__", &[], &args[0], ctx)
+            .map(|rt| match resolve_type(&rt, &ctx.type_env) { TType::Awaitable(i) => *i, o => o })
+            .unwrap_or_else(|| { ctx.expr_error(&args[0], "TY204", format!("anext() requires AsyncIterator, got '{}'", format_type(&other))); TType::Never }),
+        (_, other) => { let exp = if is_async { "AsyncIterator" } else { "Iterator" }; ctx.expr_error(&args[0], "TY204", format!("{fname}() requires {exp}, got '{}'", format_type(&other))); TType::Never }
     };
-    if args.len() == 2 { check_with_default(&args[1], &elem, expected, ctx) } else { elem }
+    wrap(if args.len() == 2 { check_with_default(&args[1], &elem, expected, ctx) } else { elem })
 }
 
 fn check_open(call: &Expr, args: &[Expr], keywords: &[(Option<String>, Expr)], ctx: &mut CheckContext) -> TType

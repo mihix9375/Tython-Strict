@@ -17,19 +17,17 @@ use crate::types::typesys::{FieldSpec, ParamKind, TType};
 
 fn is_stdlib_dec_expr(dec: &Expr, ctx: &CheckContext) -> bool
 {
-    if is_dc_dec(dec, &ctx.dc_aliases) { return true; }
+    if is_dc_dec(dec, &ctx.dc_aliases) || cm_dec_kind(dec, ctx).is_some() { return true; }
     let target = match &dec.kind { ExprKind::Call { func, .. } => func.as_ref(), _ => dec };
     match &target.kind
     {
         ExprKind::Name(id) =>
         {
-            if matches!(id.as_str(), "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod" | "contextmanager" | "asynccontextmanager" | "cached_property")
-            {
-                return ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import);
-            }
+            if matches!(id.as_str(), "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod" | "cached_property")
+            { return ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import); }
             BUILTIN_DECORATORS.contains(&id.as_str())
         }
-        ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter" | "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod" | "contextmanager" | "asynccontextmanager" | "cached_property"),
+        ExprKind::Attribute { attr, .. } => matches!(attr.as_str(), "setter" | "deleter" | "cache" | "lru_cache" | "wraps" | "total_ordering" | "overload" | "final" | "unique" | "abstractmethod" | "cached_property"),
         _ => false,
     }
 }
@@ -38,9 +36,9 @@ fn cm_dec_kind(dec: &Expr, ctx: &CheckContext) -> Option<bool>
 {
     match &dec.kind
     {
-        ExprKind::Name(id) if matches!(id.as_str(), "contextmanager" | "asynccontextmanager")
-            && ctx.scopes.lookup(ctx.scope, id).is_some_and(|s| s.kind == SymbolKind::Import) => Some(id == "asynccontextmanager"),
-        ExprKind::Attribute { attr, .. } if matches!(attr.as_str(), "contextmanager" | "asynccontextmanager") => Some(attr == "asynccontextmanager"),
+        ExprKind::Name(id) => ctx.dc_aliases.cm_direct.get(id).copied(),
+        ExprKind::Attribute { value, attr } if matches!(attr.as_str(), "contextmanager" | "asynccontextmanager")
+            && matches!(&value.kind, ExprKind::Name(m) if ctx.dc_aliases.cm_mods.contains(m)) => Some(attr == "asynccontextmanager"),
         _ => None,
     }
 }
@@ -181,6 +179,15 @@ fn apply_single_dec(dec: &Expr, dec_t: &TType, cur: &TType, ctx: &mut CheckConte
                     }
                 }
                 return res;
+            }
+            ctx.expr_error(dec, "TY204", format!("Decorator '{}' is not callable", format_type(dec_t)));
+            TType::Unknown
+        }
+        TType::Class(_) | TType::Interface(_) =>
+        {
+            if let Some(cm) = collect_class_members(dec_t, &ctx.type_env).1.get("__call__").cloned()
+            {
+                return apply_single_dec(dec, &TType::Func(strip_self_for(&cm, false)), cur, ctx);
             }
             ctx.expr_error(dec, "TY204", format!("Decorator '{}' is not callable", format_type(dec_t)));
             TType::Unknown

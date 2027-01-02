@@ -5,6 +5,7 @@ pub(crate) mod assign_sub;
 pub(crate) mod assign_union;
 pub(crate) mod ctrl;
 pub(crate) mod ctrl_hoist;
+pub(crate) mod try_star;
 pub(crate) mod try_with;
 pub(crate) mod var_unpack;
 
@@ -40,7 +41,14 @@ use crate::types::typesys::{ClassType, Primitive, TType};
 /// Check a sequence of statements, propagating early-exit narrowing facts.
 pub fn check_block(stmts: &[Stmt], ctx: &mut CheckContext, loader: &mut ModuleLoader)
 {
-    for stmt in stmts { check_stmt(stmt, ctx, loader); }
+    let prev = ctx.in_unreachable;
+    for stmt in stmts
+    {
+        check_stmt(stmt, ctx, loader);
+        if !ctx.in_unreachable && crate::analysis::narrowing::block_terminates_with_never(std::slice::from_ref(stmt), &ctx.exhausted_matches, &ctx.expr_types, &ctx.can_suppress_with)
+        { ctx.in_unreachable = true; }
+    }
+    ctx.in_unreachable = prev;
 }
 
 /// Check a single Tython statement and update `ctx`.

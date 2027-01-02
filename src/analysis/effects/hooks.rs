@@ -80,7 +80,7 @@ pub(crate) fn invalidate_iter(ty: &TType, iter_expr: &Expr, is_async: bool, ctx:
             }
         }
         TType::Interface(_) => invalidate_dunders(&res, &[it_m], ctx),
-        TType::Iterator(_) | TType::Iterable(_) =>
+        TType::Iterator(_) | TType::Iterable(_) | TType::Generator(_) =>
             if !is_eager_builtin_iter_arg(iter_expr, &EffectEnv::from_ctx(ctx)) { invalidate_all_nl_gl(ctx); },
         _ => {}
     }

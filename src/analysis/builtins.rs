@@ -10,6 +10,7 @@ use crate::types::struct_sub::strip_self_for;
 use crate::types::subtyping::{resolve_type, TypeEnv};
 use crate::types::typesys::{make_union, ClassType, FuncType, ParamKind, ParamType, TType};
 
+pub use crate::analysis::builtins_types::exception_group_type;
 pub use crate::analysis::expr::attr::resolve_attribute;
 
 /// Dynamic builtins forbidden in Tython Strict (`TY301`).
@@ -30,8 +31,8 @@ pub const EXCEPTION_NAMES: &[&str] = &[
     "RecursionError", "TypeError", "ValueError", "UnicodeError", "UnicodeDecodeError",
     "UnicodeEncodeError", "OSError", "FileNotFoundError", "PermissionError",
     "TimeoutError", "ImportError", "ModuleNotFoundError", "AssertionError",
-    "StopIteration", "EOFError", "MemoryError", "SyntaxError", "IndentationError",
-    "SyntaxError", "IndentationError", "KeyboardInterrupt", "SystemExit", "Warning", "DeprecationWarning", "UserWarning",
+    "StopIteration", "StopAsyncIteration", "EOFError", "MemoryError", "SyntaxError", "IndentationError",
+    "KeyboardInterrupt", "SystemExit", "Warning", "DeprecationWarning", "UserWarning",
     "BaseExceptionGroup", "ExceptionGroup",
 ];
 
@@ -64,13 +65,15 @@ fn exception_parent(name: &str) -> Option<&'static str>
 /// Construct the `TType::Class` representation for a built-in exception name.
 pub fn exception_class_type(name: &str) -> TType
 {
+    if matches!(name, "BaseExceptionGroup" | "ExceptionGroup") { return crate::analysis::builtins_types::mk_exc_group(name, TType::TypeVar { name: "E".into(), bound: None }, true); }
     let init = FuncType::simple(vec![p("self", TType::Unknown, false), va("args", TType::Unknown)], TType::none());
     let bases = exception_parent(name).map(|b| vec![b.to_string()]).unwrap_or_default();
     let base_types = exception_parent(name).into_iter().map(exception_class_type).collect();
-    let args_fld = crate::types::typesys::FieldSpec::new("args", TType::Tuple { elems: vec![TType::Unknown], variadic: true }, true, false);
+    let mut attrs = vec![crate::types::typesys::FieldSpec::new("args", TType::Tuple { elems: vec![TType::Unknown], variadic: true }, true, false)];
+    if name == "StopIteration" { attrs.push(crate::types::typesys::FieldSpec::new("value", TType::Unknown, true, false)); }
     TType::Class(ClassType
     {
-        def_id: format!("builtin::{name}"), name: name.to_string(), attrs: vec![args_fld], methods: vec![("__init__".to_string(), init)],
+        def_id: format!("builtin::{name}"), name: name.to_string(), attrs, methods: vec![("__init__".to_string(), init)],
         bases, base_types, type_params: Vec::new(), type_args: Vec::new(), private_methods: BTreeSet::new(),
         properties: Vec::new(), static_methods: BTreeSet::new(), class_methods: BTreeSet::new(), is_frozen: false,
         is_dataclass: false, is_ordered: false, match_args: None, unsafe_hash: false, dc_eq: true,
